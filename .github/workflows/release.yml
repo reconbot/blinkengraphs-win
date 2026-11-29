@@ -32,6 +32,8 @@ jobs:
 
   build:
     runs-on: windows-latest
+    # Azure trusts this environment's OIDC token to sign (docs/signing.md).
+    environment: release
     strategy:
       matrix:
         include:
@@ -51,10 +53,71 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs -p blinkengraphs-tray
+      # Signing runs once the release environment has its variables (docs/signing.md, ADR 0026).
+      - if: vars.SIGNING_ACCOUNT != ''
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - if: vars.SIGNING_ACCOUNT != ''
+        name: sign the exes
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\target\${{ matrix.target }}\release\blinkengraphs.exe
+            ${{ github.workspace }}\target\${{ matrix.target }}\release\blinkengraphs-tray.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
       - shell: bash
         run: |
           mkdir dist
           installer/build.sh ${{ matrix.arch }} target/${{ matrix.target }}/release dist
+      - if: vars.SIGNING_ACCOUNT != ''
+        name: sign the MSI
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\blinkengraphs-${{ matrix.arch }}.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - if: vars.SIGNING_ACCOUNT != ''
+        name: every signature is valid and timestamped
+        shell: pwsh
+        run: |
+          $bin = "target/${{ matrix.target }}/release"
+          foreach ($f in "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe", "dist/blinkengraphs-${{ matrix.arch }}.msi") {
+            $s = Get-AuthenticodeSignature $f
+            if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "$f`: $($s.Status) $($s.StatusMessage)" }
+            "$f`: signed by $($s.SignerCertificate.Subject)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          }
       # Portable: both programs, which must sit side by side (ADR 0024).
       - shell: pwsh
         run: |
