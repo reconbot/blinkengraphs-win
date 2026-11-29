@@ -21,4 +21,4 @@ Spec 5.0.0 measures each active Link (Ethernet, Wi-Fi, a VPN) on its own, keeps 
 - Whether every VPN adapter shows as `IF_TYPE_PROP_VIRTUAL`, `IF_TYPE_PPP` or `IF_TYPE_TUNNEL`. Only the Link's kind depends on it.
 - What a VPN's firewall does to the Links it doesn't carry. Tailscale with an exit node blocks every physical adapter except DNS through WFP, so the Verdict's Gateway Probes may read as loss (research 08).
 
-`tools/linkcheck` measures all four on a machine (research 08 §3).
+`blinkengraphs linkcheck` measures all four on a machine (research 08 §3).

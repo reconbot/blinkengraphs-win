@@ -2,7 +2,7 @@
 
 Researched 2026-11-23. Question: when Tailscale runs on Windows, does each Link still measure what ADR 0020 says it does? This covers no exit node, an exit node with LAN access off, an exit node with LAN access on, and MagicDNS. Tailscale's docs give the behaviour; its Windows client source gives the mechanism. Source line numbers are at commit `af9bfa0` [S1].
 
-Markers as in 07: **(verified)** means read in a primary source, **(inferred)** means my reasoning from the sources, **(low confidence)** means `tools/linkcheck` must settle it.
+Markers as in 07: **(verified)** means read in a primary source, **(inferred)** means my reasoning from the sources, **(low confidence)** means `blinkengraphs linkcheck` must settle it.
 
 ## 1. What Tailscale changes
 
@@ -50,9 +50,9 @@ Every column below is inferred from §1 and unverified on a machine.
 
 **Without an exit node, nothing changes.** Only subnet routes and the tailnet ranges go to the tunnel.
 
-## 3. What `tools/linkcheck` measures
+## 3. What `blinkengraphs linkcheck` measures
 
-`tools/linkcheck` reads the error codes that the app's Transport discards. Each run prints:
+`blinkengraphs linkcheck` reads the error codes that the app's Transport discards. Each run prints:
 - the adapters with `IfType`, metric and weak host send;
 - the app's Links, the followed one and the Gateway-Probe Link;
 - `GetBestRoute2`, unconstrained and constrained to each Link;
@@ -65,18 +65,18 @@ On Tailscale it answers:
 3. Whether `GetBestRoute2` constrained to the physical Link still answers through it under an exit node (research 07 §4).
 4. Whether ICMP from the physical Link's source address follows the source or the default route (research 07 §3).
 
-`linkcheck --resume` reports, per wake, how far each clock moved and how long each Link took to answer. That covers research 07 §1 (the unbiased clock under Modern Standby) and the settle time in ADR 0019.
+`blinkengraphs linkcheck --resume` reports, per wake, how far each clock moved and how long each Link took to answer. That covers research 07 §1 (the unbiased clock under Modern Standby) and the settle time in ADR 0019.
 
 ### How to run it
 
-Download `linkcheck.exe` from the CI artifact `blinkengraphs-x86_64-pc-windows-msvc` (or `aarch64`), or run `cargo run --release -p linkcheck --`. It needs no admin rights. Run it once per state, saving each report:
+It is part of the command line installed with the app, and needs no admin rights. Run it once per state, saving each report:
 
 ```
-linkcheck --label "Tailscale off"                  > 1-off.md
-linkcheck --label "Tailscale on, no exit node"     > 2-on.md
-linkcheck --label "exit node, LAN access off"      > 3-exit.md
-linkcheck --label "exit node, LAN access on"       > 4-exit-lan.md
-linkcheck --resume 3 --label "Wi-Fi, lid close"    > 5-resume.md
+blinkengraphs linkcheck --label "Tailscale off"                  > 1-off.md
+blinkengraphs linkcheck --label "Tailscale on, no exit node"     > 2-on.md
+blinkengraphs linkcheck --label "exit node, LAN access off"      > 3-exit.md
+blinkengraphs linkcheck --label "exit node, LAN access on"       > 4-exit-lan.md
+blinkengraphs linkcheck --resume 3 --label "Wi-Fi, lid close"    > 5-resume.md
 ```
 
 Reports hide public and Tailscale addresses, NRPT domains and the device bytes of MACs. `--raw` keeps them, so don't post a `--raw` report.

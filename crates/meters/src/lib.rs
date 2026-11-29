@@ -243,19 +243,35 @@ pub fn tooltip(
     findings: &[verdict::Finding],
     now: u64,
 ) -> String {
+    let body = detail(section, h, config, now);
+    let headline = findings.first().map(|f| f.headline.as_str()).unwrap_or("");
+    let mut t = format!("{body}\n{headline}");
+    if t.len() > 127 {
+        let mut cut = 124;
+        while !t.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        t.truncate(cut);
+        t.push_str("...");
+    }
+    t
+}
+
+/// A Section's one-line summary: the tooltip without the Verdict.
+pub fn detail(section: Section, h: &History, config: &Config, now: u64) -> String {
     let s = h.last_sample();
     let get = |m| s.map(|s| s.get(m)).unwrap_or(0.0);
-    let body = match section {
+    match section {
         Section::Cpu => format!(
             "CPU {:.0}%  kernel {:.0}%",
             get(Metric::CpuBusy),
             get(Metric::CpuKernel)
         ),
         Section::Memory => format!(
-            "Commit {:.0}%  RAM {:.0}%  {:.0} faults/s",
+            "Commit {:.0}%  RAM {:.0}%  paging in {}/s",
             get(Metric::MemCommit),
             get(Metric::MemPhysical),
-            get(Metric::MemPageIns)
+            verdict::bytes(get(Metric::MemPageIns))
         ),
         Section::Network => format!(
             "Down {}/s  Up {}/s",
@@ -281,18 +297,96 @@ pub fn tooltip(
                 config::ProbeView::window_label(v.window_secs)
             )
         }
-    };
-    let headline = findings.first().map(|f| f.headline.as_str()).unwrap_or("");
-    let mut t = format!("{body}\n{headline}");
-    if t.len() > 127 {
-        let mut cut = 124;
-        while !t.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        t.truncate(cut);
-        t.push_str("...");
     }
-    t
+}
+
+/// What the command line's `status` prints (ADR 0024): the Verdict, each Section's readout,
+/// and each Link's Probe stats over the recent window.
+pub fn status(
+    h: &History,
+    config: &Config,
+    findings: &[verdict::Finding],
+    links: &[model::Link],
+    public: Vec<String>,
+    paused: bool,
+    now: u64,
+) -> ipc::Status {
+    let lower = |d: &dyn std::fmt::Debug| format!("{d:?}").to_lowercase();
+    let probes_on = |id: Option<&model::LinkId>| -> Vec<ipc::ProbeStatus> {
+        let mut probes: Vec<model::Probe> = h
+            .series_keys()
+            .into_iter()
+            .filter(|(l, _)| l.as_ref() == id)
+            .map(|(_, p)| p)
+            .collect();
+        probes.dedup();
+        probes
+            .into_iter()
+            .filter_map(|p| {
+                let st = h.now_on(id, &p, now)?;
+                Some(ipc::ProbeStatus {
+                    probe: p.to_string(),
+                    loss: st.loss,
+                    rtt_ms: st.rtt_ms,
+                    baseline_ms: st.baseline_ms,
+                    jitter_ms: st.jitter_ms,
+                })
+            })
+            .collect()
+    };
+    let links = if links.is_empty() {
+        vec![ipc::LinkStatus {
+            followed: true,
+            probes: probes_on(None),
+            ..Default::default()
+        }]
+    } else {
+        links
+            .iter()
+            .map(|l| ipc::LinkStatus {
+                alias: l.alias.clone(),
+                kind: match l.kind {
+                    model::LinkKind::Ethernet => "ethernet",
+                    model::LinkKind::WiFi => "wifi",
+                    model::LinkKind::Vpn => "vpn",
+                    model::LinkKind::Other => "other",
+                }
+                .into(),
+                followed: h.followed() == Some(&l.id),
+                probes: probes_on(Some(&l.id)),
+            })
+            .collect()
+    };
+    ipc::Status {
+        at: now,
+        paused,
+        findings: findings
+            .iter()
+            .map(|f| ipc::Finding {
+                severity: lower(&f.severity),
+                domain: lower(&f.domain),
+                headline: f.headline.clone(),
+            })
+            .collect(),
+        sections: Section::ALL
+            .into_iter()
+            .map(|s| {
+                // The Strip's readout, else the tray icon's, as the Menu Icon picks.
+                let c = config.section(s);
+                let shown = [&c.strip, &c.tray, &c.panel]
+                    .into_iter()
+                    .find(|l| !l.is_empty())
+                    .map_or(&[][..], |l| l);
+                ipc::SectionStatus {
+                    section: s.label().into(),
+                    value: value_text(s, h, config, shown, now),
+                    detail: detail(s, h, config, now),
+                }
+            })
+            .collect(),
+        links,
+        public,
+    }
 }
 
 #[cfg(test)]
@@ -336,6 +430,38 @@ mod tests {
         forced.appearance.taskbar = config::Mode::Dark;
         assert_eq!(draw(&dark_panel).pixels(), draw(&light).pixels());
         assert_ne!(draw(&dark_panel).pixels(), draw(&forced).pixels());
+    }
+
+    #[test]
+    fn status_carries_the_verdict_readouts_and_probes() {
+        let mut h = History::open(None, Config::default().history_limits());
+        let at = 1_800_000_000;
+        fixtures::populate(&mut h, &fixtures::all().remove(2), at);
+        let c = Config::default();
+        let findings = vec![verdict::Finding {
+            domain: verdict::FaultDomain::Isp,
+            severity: verdict::Severity::Crit,
+            headline: "ISP dropping packets".into(),
+        }];
+        let s = status(&h, &c, &findings, &[], vec![], false, at);
+        assert_eq!(s.at, at);
+        assert_eq!(s.findings[0].severity, "crit");
+        assert_eq!(s.findings[0].domain, "isp");
+        let labels: Vec<&str> = s.sections.iter().map(|x| x.section.as_str()).collect();
+        assert_eq!(labels, ["CPU", "MEM", "NET", "HD", "PING"]);
+        assert!(s.sections.iter().all(|x| !x.detail.is_empty()));
+        assert!(
+            s.sections.iter().all(|x| !x.value.is_empty()),
+            "a Section off the Strip still has a readout: {:?}",
+            s.sections
+        );
+        let mem = &s.sections[1].detail;
+        assert!(mem.contains("paging in") && mem.ends_with("/s"), "{mem}");
+        assert_eq!(s.links.len(), 1);
+        assert!(!s.links[0].probes.is_empty(), "fixture Probes have stats");
+        // It survives the pipe.
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<ipc::Status>(&json).unwrap(), s);
     }
 
     #[test]

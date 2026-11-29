@@ -50,12 +50,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs
+      - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs -p blinkengraphs-tray
       - shell: bash
         run: |
           mkdir dist
-          cp target/${{ matrix.target }}/release/blinkengraphs.exe dist/blinkengraphs-${{ matrix.arch }}.exe
-          installer/build.sh ${{ matrix.arch }} target/${{ matrix.target }}/release/blinkengraphs.exe dist
+          installer/build.sh ${{ matrix.arch }} target/${{ matrix.target }}/release dist
+      # Portable: both programs, which must sit side by side (ADR 0024).
+      - shell: pwsh
+        run: |
+          $bin = "target/${{ matrix.target }}/release"
+          Compress-Archive -Path "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe" -DestinationPath dist/blinkengraphs-${{ matrix.arch }}.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-${{ matrix.arch }}
@@ -77,7 +81,7 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
-            dist/*.exe
+            dist/*.zip
             dist/*.msi
       - name: Rolling main-latest prerelease
         if: github.event_name == 'push'
@@ -87,14 +91,18 @@ jobs:
           git tag -f main-latest "$GITHUB_SHA"
           git push -f origin refs/tags/main-latest
           gh release view main-latest >/dev/null 2>&1 || gh release create main-latest --prerelease \
-            --title "main (rolling)" --notes "Latest build of main. Unsigned; verify with: gh attestation verify <exe> -R ${{ github.repository }}"
+            --title "main (rolling)" --notes "Latest build of main. Unsigned; verify with: gh attestation verify <file> -R ${{ github.repository }}"
           gh release edit main-latest --target "$GITHUB_SHA"
-          gh release upload main-latest dist/*.exe dist/*.msi --clobber
+          gh release upload main-latest dist/*.zip dist/*.msi --clobber
+          # Before the command line (ADR 0024) the portable download was a lone exe.
+          for a in $(gh release view main-latest --json assets -q '.assets[].name' | grep '\.exe$' || true); do
+            gh release delete-asset main-latest "$a" -y
+          done
       - if: needs.release-please.outputs.created == 'true' || inputs.tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
-        run: gh release upload "$TAG" dist/*.exe dist/*.msi --clobber
+        run: gh release upload "$TAG" dist/*.zip dist/*.msi --clobber
 
   screenshots:
     needs: [release-please, publish]

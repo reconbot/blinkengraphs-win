@@ -11,6 +11,23 @@ Download the x64 or ARM64 MSI from the [latest release](https://github.com/recon
 | Per-user | `msiexec /i blinkengraphs-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` | `msiexec /x blinkengraphs-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` |
 | Per-machine | `msiexec /i blinkengraphs-x64.msi /qn /norestart ALLUSERS=1` | `msiexec /x blinkengraphs-x64.msi /qn /norestart ALLUSERS=1` |
 
+The installer also puts `blinkengraphs` on your PATH. The portable zip holds the same two programs; keep them together.
+
+## Command line
+
+`blinkengraphs.exe` is the command line; `blinkengraphs-tray.exe` is the app it starts (ADR 0024).
+
+| Command | Does |
+|---|---|
+| `blinkengraphs` | start the tray if it isn't running |
+| `blinkengraphs status` | the verdict, each readout and every Link's Probes; `--json` for scripts |
+| `blinkengraphs watch` | `status` every second until Ctrl+C; `--every S`, `--json` (one object per line) |
+| `blinkengraphs linkcheck` | test routes and pinned sends on each network Link ([research 08](docs/research/08-tailscale.md)) |
+| `blinkengraphs version` | its version and the running tray's |
+| `blinkengraphs quit` | save and close the tray |
+
+A newer command line restarts an older tray from the same folder, so an update that didn't restart the tray fixes itself.
+
 ## What it shows
 
 | Section | Meter (always visible) | Panel (on click) |

@@ -44,6 +44,8 @@ enum UiEvent {
     Relaunched,
     /// An installer's Restart Manager, or sign-out, asked the app to close.
     EndSession,
+    /// The command line asked the tray to quit (ADR 0024).
+    Quit,
 }
 
 const SHOW_EVENT: &str = "Local\\blinkengraphs-show\0";
@@ -175,6 +177,8 @@ pub(crate) struct App {
     elevated: bool,
     db: PathBuf,
     export: Arc<Mutex<Option<String>>>,
+    /// The Config the command line's `status` reads.
+    served: Arc<Mutex<Config>>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,6 +210,7 @@ impl App {
         watch_relaunch(move || relaunch(UiEvent::Relaunched));
         let end = forward(tx.clone(), ctx.clone());
         watch_session_end(move || end(UiEvent::EndSession));
+        let quit = forward(tx.clone(), ctx.clone());
         let f = forward(tx, ctx.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e| f(UiEvent::Hotkey(e))));
 
@@ -219,6 +224,10 @@ impl App {
             Box::new(idle),
         );
         watch_power(engine.commands());
+        let served = Arc::new(Mutex::new(config.clone()));
+        serve_cli(engine.shared.clone(), served.clone(), move || {
+            quit(UiEvent::Quit)
+        });
 
         let px = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16) as u32;
         let mut menu = Vec::new();
@@ -271,6 +280,7 @@ impl App {
             elevated: elevated(),
             db,
             export: Arc::default(),
+            served,
         };
         app.apply_visibility();
         app.register_hotkey();
@@ -496,7 +506,7 @@ impl App {
                 UiEvent::Hotkey(_) => {}
                 UiEvent::StripClick => self.toggle(ctx, None),
                 UiEvent::Relaunched => self.show(ctx, None, None),
-                UiEvent::EndSession => self.quit(),
+                UiEvent::EndSession | UiEvent::Quit => self.quit(),
             }
         }
         self.redraw_icons();
@@ -539,6 +549,7 @@ impl App {
                     }
                     self.engine
                         .send(Command::Reconfigure(Box::new(self.config.clone())));
+                    *self.served.lock().unwrap() = self.config.clone();
                     self.apply_visibility();
                     self.register_hotkey();
                     self.drawn_samples = u64::MAX;
@@ -741,6 +752,60 @@ fn watch_relaunch(on_show: impl Fn() + Send + 'static) {
                 return;
             }
             on_show();
+        }
+    });
+}
+
+/// Answers the command line over the pipe (ADR 0024). Without the pipe, which only fails if
+/// another process holds its name, the tray runs on and the command line reports it.
+fn serve_cli(
+    shared: Arc<Mutex<engine::Shared>>,
+    config: Arc<Mutex<Config>>,
+    quit: impl Fn() + Send + Sync + Clone + 'static,
+) {
+    std::thread::spawn(move || {
+        let me = ipc::Hello::me(ipc::Role::Tray);
+        let r = ipc::pipe::serve(
+            move |file| {
+                let mut w = match file.try_clone() {
+                    Ok(w) => w,
+                    Err(_) => return,
+                };
+                let mut r = std::io::BufReader::new(file);
+                let answered = ipc::serve(&mut r, &mut w, &me, |req| match req {
+                    ipc::Request::Status => {
+                        let config = config.lock().unwrap().clone();
+                        let s = shared.lock().unwrap();
+                        let public = s
+                            .public
+                            .iter()
+                            .flat_map(|[v4, v6]| {
+                                [
+                                    panel::public_line(false, v4).0,
+                                    panel::public_line(true, v6).0,
+                                ]
+                            })
+                            .collect();
+                        ipc::Response::Status(Box::new(meters::status(
+                            &s.history,
+                            &config,
+                            &s.findings,
+                            &s.links,
+                            public,
+                            s.paused,
+                            model::now(),
+                        )))
+                    }
+                    ipc::Request::Quit => ipc::Response::Quitting,
+                });
+                if matches!(answered, Ok(true)) {
+                    quit();
+                }
+            },
+            |e| crash_log(&format!("command-line pipe: {e}")),
+        );
+        if let Err(e) = r {
+            crash_log(&format!("command-line pipe unavailable: {e}"));
         }
     });
 }

@@ -542,7 +542,8 @@ fn public_card(ui: &mut Ui, readings: &[probe::public::Reading; 2]) {
 
 /// One IP version's reading as text, and whether it is flagged (spec
 /// `rules/public-address.md`, Reading the answers).
-fn public_line(v6: bool, r: &probe::public::Reading) -> (String, bool) {
+/// A Public Address reading as one line, and whether it needs attention.
+pub fn public_line(v6: bool, r: &probe::public::Reading) -> (String, bool) {
     use probe::public::{Reading, Source};
     let asn = |a: &Option<String>| a.as_ref().map(|a| format!(" · AS{a}")).unwrap_or_default();
     match r {

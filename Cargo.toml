@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tools/*", "spikes/*", "app"]
+members = ["crates/*", "tools/*", "spikes/*", "app", "cli"]
 
 [workspace.package]
 version = "4.2.1" # x-release-please-version
@@ -20,6 +20,8 @@ probe = { path = "crates/probe" }
 panel = { path = "crates/panel" }
 meters = { path = "crates/meters" }
 engine = { path = "crates/engine" }
+ipc = { path = "crates/ipc" }
+linkcheck = { path = "crates/linkcheck" }
 tiny-skia = "0.11"
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
