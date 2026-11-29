@@ -91,6 +91,6 @@ foreach ($i in 1..120) {
 }
 if (-not $proc.WaitForExit(120000)) { throw 'installer still running after Finish' }
 if ($proc.ExitCode -ne 0) { Get-Content gui.log -Tail 60; throw "msiexec exited $($proc.ExitCode)" }
-$exe = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe"
+$exe = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs-tray.exe"
 if (-not (Test-Path $exe)) { throw "GUI install did not create $exe" }
 Write-Host "GUI install OK: $exe"

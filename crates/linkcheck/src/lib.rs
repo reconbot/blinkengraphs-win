@@ -1,4 +1,4 @@
-//! Usage: linkcheck [--label TEXT] [--raw] [--resume [N]]
+//! `blinkengraphs linkcheck [--label TEXT] [--raw] [--resume [N]]`
 //!
 //! Answers on a real machine what ADR 0019, ADR 0020 and research 07 leave unverified, and
 //! prints a Markdown report to stdout:
@@ -50,7 +50,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(out)
 }
 
-const USAGE: &str = "usage: linkcheck [--label TEXT] [--raw] [--resume [N]]";
+pub const USAGE: &str = "usage: blinkengraphs linkcheck [--label TEXT] [--raw] [--resume [N]]";
 
 /// One send's result.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,12 +195,13 @@ pub fn table(head: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-fn main() {
-    let args = match parse(std::env::args().skip(1)) {
+/// Runs `blinkengraphs linkcheck` with the arguments after it; returns the exit code.
+pub fn run(args: Vec<String>) -> i32 {
+    let args = match parse(args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
-            std::process::exit(2);
+            return 2;
         }
     };
     #[cfg(windows)]
@@ -210,12 +211,13 @@ fn main() {
         } else {
             print!("{}", win::snapshot(&args));
         }
+        0
     }
     #[cfg(not(windows))]
     {
         let _ = args;
         eprintln!("linkcheck measures Windows networking and runs only on Windows");
-        std::process::exit(2);
+        2
     }
 }
 

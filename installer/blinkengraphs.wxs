@@ -26,7 +26,7 @@
 
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch blinkengraphs" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
-    <Property Id="WixShellExecTarget" Value="[#exe]" />
+    <Property Id="WixShellExecTarget" Value="[#tray]" />
     <CustomAction Id="Launch" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" />
     <UI>
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="Launch"
@@ -44,17 +44,30 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="APPLICATIONFOLDER" Name="blinkengraphs">
+        <!-- The tray measures and draws; the command line talks to it (ADR 0024). -->
         <Component Id="App">
-          <File Id="exe" Source="$(Exe)" KeyPath="yes" />
+          <File Id="tray" Source="$(Bin)\blinkengraphs-tray.exe" KeyPath="yes" />
           <!-- HKMU follows the install scope: HKCU for Just me, HKLM for Everyone. -->
           <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
-                         Name="blinkengraphs" Type="string" Value="&quot;[#exe]&quot;" />
+                         Name="blinkengraphs" Type="string" Value="&quot;[#tray]&quot;" />
+        </Component>
+        <Component Id="Cli">
+          <File Id="cli" Source="$(Bin)\blinkengraphs.exe" KeyPath="yes" />
+        </Component>
+        <!-- `blinkengraphs` on PATH: the user's for Just me, the machine's for Everyone. -->
+        <Component Id="PathUser" Condition="NOT ALLUSERS = 1">
+          <Environment Id="PathUser" Name="PATH" Value="[APPLICATIONFOLDER]" Part="last" Action="set" System="no" />
+          <RegistryValue Root="HKCU" Key="Software\blinkengraphs" Name="path" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+        <Component Id="PathMachine" Condition="ALLUSERS = 1">
+          <Environment Id="PathMachine" Name="PATH" Value="[APPLICATIONFOLDER]" Part="last" Action="set" System="yes" />
+          <RegistryValue Root="HKLM" Key="Software\blinkengraphs" Name="path" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="Shortcut">
-        <Shortcut Id="StartMenu" Name="blinkengraphs" Target="[#exe]" WorkingDirectory="APPLICATIONFOLDER" Icon="app.ico" />
+        <Shortcut Id="StartMenu" Name="blinkengraphs" Target="[#tray]" WorkingDirectory="APPLICATIONFOLDER" Icon="app.ico" />
         <RegistryValue Root="HKMU" Key="Software\blinkengraphs" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>

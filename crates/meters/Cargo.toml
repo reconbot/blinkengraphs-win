@@ -11,6 +11,8 @@ render.workspace = true
 config.workspace = true
 history.workspace = true
 verdict.workspace = true
+ipc.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 fixtures.workspace = true

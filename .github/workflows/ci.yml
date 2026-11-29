@@ -77,29 +77,26 @@ jobs:
       - if: matrix.target == 'x86_64-pc-windows-msvc'
         name: linkcheck (research 08)
         shell: bash
-        run: ./target/${{ matrix.target }}/release/linkcheck.exe --label "CI runner" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: exe size (ADR 0007)
+        run: ./target/${{ matrix.target }}/release/blinkengraphs.exe linkcheck --label "CI runner" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: exe sizes (ADR 0007)
         shell: bash
         run: |
-          size=$(stat -c %s target/${{ matrix.target }}/release/blinkengraphs.exe)
-          echo "blinkengraphs.exe (${{ matrix.target }}): $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
-          # A guideline, not a limit: flag it for review, never fail.
-          if [ "$size" -gt 7340032 ]; then
-            echo "::warning title=exe size::blinkengraphs.exe (${{ matrix.target }}) is $size bytes, over the 7 MiB guideline (ADR 0007); say in the PR what the bytes buy"
-          fi
+          for exe in blinkengraphs-tray blinkengraphs; do
+            echo "$exe.exe (${{ matrix.target }}): $(stat -c %s target/${{ matrix.target }}/release/$exe.exe) bytes"
+          done | tee -a "$GITHUB_STEP_SUMMARY"
       - if: matrix.target == 'x86_64-pc-windows-msvc'
         name: footprint
         shell: bash
         run: |
           {
             echo "## Footprint (60 s, default config, Panel closed)"
-            cargo run -q --release -p footprint -- 60 target/x86_64-pc-windows-msvc/release/blinkengraphs.exe
+            cargo run -q --release -p footprint -- 60 target/x86_64-pc-windows-msvc/release/blinkengraphs-tray.exe
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: blinkengraphs-${{ matrix.target }}
           path: |
             target/${{ matrix.target }}/release/blinkengraphs.exe
+            target/${{ matrix.target }}/release/blinkengraphs-tray.exe
             target/${{ matrix.target }}/release/tcp-hop.exe
-            target/${{ matrix.target }}/release/linkcheck.exe
 
