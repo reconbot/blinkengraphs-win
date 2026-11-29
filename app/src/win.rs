@@ -765,42 +765,45 @@ fn serve_cli(
 ) {
     std::thread::spawn(move || {
         let me = ipc::Hello::me(ipc::Role::Tray);
-        let r = ipc::pipe::serve(move |file| {
-            let mut w = match file.try_clone() {
-                Ok(w) => w,
-                Err(_) => return,
-            };
-            let mut r = std::io::BufReader::new(file);
-            let answered = ipc::serve(&mut r, &mut w, &me, |req| match req {
-                ipc::Request::Status => {
-                    let config = config.lock().unwrap().clone();
-                    let s = shared.lock().unwrap();
-                    let public = s
-                        .public
-                        .iter()
-                        .flat_map(|[v4, v6]| {
-                            [
-                                panel::public_line(false, v4).0,
-                                panel::public_line(true, v6).0,
-                            ]
-                        })
-                        .collect();
-                    ipc::Response::Status(Box::new(meters::status(
-                        &s.history,
-                        &config,
-                        &s.findings,
-                        &s.links,
-                        public,
-                        s.paused,
-                        model::now(),
-                    )))
+        let r = ipc::pipe::serve(
+            move |file| {
+                let mut w = match file.try_clone() {
+                    Ok(w) => w,
+                    Err(_) => return,
+                };
+                let mut r = std::io::BufReader::new(file);
+                let answered = ipc::serve(&mut r, &mut w, &me, |req| match req {
+                    ipc::Request::Status => {
+                        let config = config.lock().unwrap().clone();
+                        let s = shared.lock().unwrap();
+                        let public = s
+                            .public
+                            .iter()
+                            .flat_map(|[v4, v6]| {
+                                [
+                                    panel::public_line(false, v4).0,
+                                    panel::public_line(true, v6).0,
+                                ]
+                            })
+                            .collect();
+                        ipc::Response::Status(Box::new(meters::status(
+                            &s.history,
+                            &config,
+                            &s.findings,
+                            &s.links,
+                            public,
+                            s.paused,
+                            model::now(),
+                        )))
+                    }
+                    ipc::Request::Quit => ipc::Response::Quitting,
+                });
+                if matches!(answered, Ok(true)) {
+                    quit();
                 }
-                ipc::Request::Quit => ipc::Response::Quitting,
-            });
-            if matches!(answered, Ok(true)) {
-                quit();
-            }
-        });
+            },
+            |e| crash_log(&format!("command-line pipe: {e}")),
+        );
         if let Err(e) = r {
             crash_log(&format!("command-line pipe unavailable: {e}"));
         }

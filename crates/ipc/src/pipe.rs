@@ -101,8 +101,12 @@ pub fn name() -> io::Result<String> {
 }
 
 /// Serves the pipe on this thread, forever, handing each connection to `handle` on its own
-/// thread. Errors when the pipe can't be created, as when another process holds the name.
-pub fn serve(handle: impl Fn(File) + Send + Sync + Clone + 'static) -> io::Result<()> {
+/// thread. Errors when the pipe can't be created, as when another process holds the name;
+/// later failures go to `log` and are retried.
+pub fn serve(
+    handle: impl Fn(File) + Send + Sync + Clone + 'static,
+    log: impl Fn(&str),
+) -> io::Result<()> {
     let me = Me::get()?;
     let name = wide(&name()?);
     // Owned by this user, who alone may open it or create more instances (GW includes
@@ -146,26 +150,46 @@ pub fn serve(handle: impl Fn(File) + Send + Sync + Clone + 'static) -> io::Resul
             Ok(h)
         }
     };
-    let mut waiting = create(true)?;
+    // The first instance holds the name for as long as the tray runs. Connecting a client of
+    // our own to it keeps real clients off it, so they always reach an instance below. This is
+    // go-winio's approach: https://github.com/microsoft/go-winio/blob/main/pipe.go
+    let _first = create(true)?;
+    let _holder = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ,
+            0,
+            null(),
+            OPEN_EXISTING,
+            SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            null_mut(),
+        )
+    };
+    if _holder == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
     loop {
-        let ok = unsafe { ConnectNamedPipe(waiting, null_mut()) } != 0
-            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-        // The next instance exists before this one is handed off, so the name is never free
-        // for another process to take.
-        let next = loop {
-            match create(false) {
-                Ok(h) => break h,
-                Err(_) => thread::sleep(Duration::from_millis(100)),
+        let h = match create(false) {
+            Ok(h) => h,
+            Err(e) => {
+                log(&format!("creating a pipe instance: {e}"));
+                thread::sleep(Duration::from_secs(1));
+                continue;
             }
         };
-        if ok {
-            let file = unsafe { File::from_raw_handle(waiting as _) };
-            let handle = handle.clone();
-            thread::spawn(move || handle(file));
-        } else {
-            unsafe { CloseHandle(waiting) };
+        let connected = unsafe { ConnectNamedPipe(h, null_mut()) } != 0
+            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+        if !connected {
+            log(&format!(
+                "accepting a client: {}",
+                io::Error::last_os_error()
+            ));
+            unsafe { CloseHandle(h) };
+            continue;
         }
-        waiting = next;
+        let file = unsafe { File::from_raw_handle(h as _) };
+        let handle = handle.clone();
+        thread::spawn(move || handle(file));
     }
 }
 

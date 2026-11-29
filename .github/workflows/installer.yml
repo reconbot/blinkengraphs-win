@@ -61,6 +61,7 @@ jobs:
             "$($c.name): installed to $($c.dir), Run = $run, on the $($c.env) PATH, uninstalled" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           }
       - name: the command line starts the tray, reads its status and closes it (ADR 0024)
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $msi = (Resolve-Path dist/blinkengraphs-x64.msi).Path
@@ -83,6 +84,7 @@ jobs:
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart $scope" -PassThru
           $p.WaitForExit()
       - name: upgrading from 4.2.1, the last release without a command line, ends with the new tray running
+        timeout-minutes: 8
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -163,6 +165,10 @@ jobs:
         run: |
           installer/gui-test.ps1 -Msi (Resolve-Path dist/blinkengraphs-x64.msi).Path -Out shots
           Start-Process msiexec -ArgumentList "/x `"$((Resolve-Path dist/blinkengraphs-x64.msi).Path)`" /qn /norestart" -Wait
+      - if: failure()
+        name: the tray's log
+        shell: pwsh
+        run: Get-Content "$env:APPDATA\blinkengraphs\crash.log" -ErrorAction SilentlyContinue
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

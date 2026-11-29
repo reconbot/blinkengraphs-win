@@ -5,9 +5,8 @@ use ipc::{Hello, Meeting, Request, Response, Role, pipe};
 use std::{
     fs::File,
     io::{BufReader, IsTerminal, Write},
-    os::windows::process::CommandExt,
+    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
-    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -26,6 +25,33 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_ENDSESSION},
 };
 
+/// How long the tray gets to answer one request.
+const ANSWER: Duration = Duration::from_secs(15);
+
+/// Runs `f`, exiting with an error naming `what` if the tray hasn't answered within
+/// [`ANSWER`]: a stuck tray must not hang the shell or a script.
+fn bounded<T>(what: &str, f: impl FnOnce() -> T) -> T {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let done = Arc::new(AtomicBool::new(false));
+    let (flag, what) = (done.clone(), what.to_string());
+    thread::spawn(move || {
+        thread::sleep(ANSWER);
+        if !flag.load(Ordering::SeqCst) {
+            eprintln!(
+                "blinkengraphs: the tray took over {} s {what}; see %APPDATA%\\blinkengraphs\\crash.log",
+                ANSWER.as_secs()
+            );
+            std::process::exit(1);
+        }
+    });
+    let r = f();
+    done.store(true, Ordering::SeqCst);
+    r
+}
+
 /// How long a tray gets to start, or to save and exit.
 const START: Duration = Duration::from_secs(20);
 const EXIT: Duration = Duration::from_secs(20);
@@ -38,8 +64,10 @@ struct Session {
 
 impl Session {
     fn ask(&mut self, req: &Request) -> Result<Response, String> {
-        ipc::ask(&mut self.r, &mut self.w, req)
-            .map_err(|e| format!("the tray stopped answering: {e}"))
+        bounded(&format!("answering {req:?}"), || {
+            ipc::ask(&mut self.r, &mut self.w, req)
+        })
+        .map_err(|e| format!("the tray stopped answering: {e}"))
     }
 
     fn status(&mut self) -> Result<Box<ipc::Status>, String> {
@@ -170,7 +198,7 @@ fn connect(start: bool) -> Result<Session, String> {
         let w = conn.file.try_clone().map_err(|e| e.to_string())?;
         let mut r = BufReader::new(conn.file);
         let mut w = w;
-        let tray = ipc::greet(&mut r, &mut w, &me)
+        let tray = bounded("saying hello", || ipc::greet(&mut r, &mut w, &me))
             .map_err(|e| format!("the tray did not say hello: {e}"))?;
         if conn.server_pid != tray.pid {
             return Err(format!(
@@ -206,20 +234,54 @@ fn connect(start: bool) -> Result<Session, String> {
     }
 }
 
-/// Starts the tray next to this command line, detached from this console.
+/// Starts the tray next to this command line, detached from this console. It inherits no
+/// handles: `Command::spawn` would pass on this process's inheritable ones, and a tray holding
+/// the shell's output pipe makes `$x = blinkengraphs status` wait for the tray to exit.
 fn launch() -> Result<(), String> {
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
     let exe = here()?.join(ipc::TRAY_EXE);
     if !exe.is_file() {
         return Err(format!("{} not found", exe.display()));
     }
-    std::process::Command::new(&exe)
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("starting {}: {e}", exe.display()))
+    let app: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut cmd: Vec<u16> = format!("\"{}\"", exe.display())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let dir: Vec<u16> = here()?.as_os_str().encode_wide().chain(Some(0)).collect();
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..unsafe { std::mem::zeroed() }
+    };
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        CreateProcessW(
+            app.as_ptr(),
+            cmd.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            std::ptr::null(),
+            dir.as_ptr(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "starting {}: {}",
+            exe.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    unsafe {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    Ok(())
 }
 
 fn wait_for_pipe() -> Result<pipe::Conn, String> {
