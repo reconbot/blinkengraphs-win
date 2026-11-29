@@ -268,10 +268,10 @@ pub fn detail(section: Section, h: &History, config: &Config, now: u64) -> Strin
             get(Metric::CpuKernel)
         ),
         Section::Memory => format!(
-            "Commit {:.0}%  RAM {:.0}%  {:.0} faults/s",
+            "Commit {:.0}%  RAM {:.0}%  paging in {}/s",
             get(Metric::MemCommit),
             get(Metric::MemPhysical),
-            get(Metric::MemPageIns)
+            verdict::bytes(get(Metric::MemPageIns))
         ),
         Section::Network => format!(
             "Down {}/s  Up {}/s",
@@ -370,10 +370,18 @@ pub fn status(
             .collect(),
         sections: Section::ALL
             .into_iter()
-            .map(|s| ipc::SectionStatus {
-                section: s.label().into(),
-                value: value_text(s, h, config, &config.section(s).strip, now),
-                detail: detail(s, h, config, now),
+            .map(|s| {
+                // The Strip's readout, else the tray icon's, as the Menu Icon picks.
+                let c = config.section(s);
+                let shown = [&c.strip, &c.tray, &c.panel]
+                    .into_iter()
+                    .find(|l| !l.is_empty())
+                    .map_or(&[][..], |l| l);
+                ipc::SectionStatus {
+                    section: s.label().into(),
+                    value: value_text(s, h, config, shown, now),
+                    detail: detail(s, h, config, now),
+                }
             })
             .collect(),
         links,
@@ -442,6 +450,13 @@ mod tests {
         let labels: Vec<&str> = s.sections.iter().map(|x| x.section.as_str()).collect();
         assert_eq!(labels, ["CPU", "MEM", "NET", "HD", "PING"]);
         assert!(s.sections.iter().all(|x| !x.detail.is_empty()));
+        assert!(
+            s.sections.iter().all(|x| !x.value.is_empty()),
+            "a Section off the Strip still has a readout: {:?}",
+            s.sections
+        );
+        let mem = &s.sections[1].detail;
+        assert!(mem.contains("paging in") && mem.ends_with("/s"), "{mem}");
         assert_eq!(s.links.len(), 1);
         assert!(!s.links[0].probes.is_empty(), "fixture Probes have stats");
         // It survives the pipe.

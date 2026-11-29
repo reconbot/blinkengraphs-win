@@ -119,7 +119,6 @@ jobs:
           "upgrade from 4.2.1: closed pid $($before.Id), tray now pid $($tray.Id)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           & "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe" quit
           Msi "/x `"$new`" /qn /norestart /l*v msi.log $scope"
-          }
       - name: build a newer MSI for the upgrade test
         shell: bash
         run: installer/build.sh x64 target/release dist-next 255.0.0
