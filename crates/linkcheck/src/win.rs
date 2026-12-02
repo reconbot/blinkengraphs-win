@@ -423,7 +423,7 @@ pub fn snapshot(args: &Args) -> String {
             .as_ref()
             .map_or(String::new(), |l| format!(": {l}")),
         windows_version(),
-        env!("CARGO_PKG_VERSION"),
+        model::VERSION,
         slept_s(),
     );
 
@@ -730,7 +730,7 @@ pub fn resume(args: &Args, n: u32) {
             .as_ref()
             .map_or(String::new(), |l| format!(": {l}")),
         windows_version(),
-        env!("CARGO_PKG_VERSION"),
+        model::VERSION,
     );
     eprintln!("linkcheck: waiting for the machine to sleep {n} times; Ctrl+C to stop.");
     let tick = Duration::from_millis(250);

@@ -989,6 +989,6 @@ pub(crate) fn crash_log(msg: &str) {
         .append(true)
         .open(config::dir().join("crash.log"))
     {
-        let _ = writeln!(f, "{} v{} {msg}", model::now(), env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(f, "{} v{} {msg}", model::now(), model::VERSION);
     }
 }

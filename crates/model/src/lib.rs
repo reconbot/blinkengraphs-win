@@ -481,6 +481,13 @@ pub struct ProbeStat {
     pub jitter_ms: Option<f32>,
 }
 
+/// This build's version: `BLINKENGRAPHS_VERSION` when the release workflow sets it, such as
+/// `5.0.0` or `5.0.0-prerelease.123` (ADR 0027), else the crate's.
+pub const VERSION: &str = match option_env!("BLINKENGRAPHS_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Unix time in fractional seconds, for Round and Pause bounds (spec `rules/history.md`).
 pub fn now_f64() -> f64 {
     std::time::SystemTime::now()

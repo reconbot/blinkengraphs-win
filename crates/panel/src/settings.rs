@@ -205,7 +205,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, export: &mut bool) ->
 
 /// The workspace version, which release-please sets for every crate at once.
 fn version() -> String {
-    format!("blinkengraphs {}", env!("CARGO_PKG_VERSION"))
+    format!("blinkengraphs {}", model::VERSION)
 }
 
 const MONITOR_WIDTHS: [f32; 3] = [0.0, 64.0, 44.0];

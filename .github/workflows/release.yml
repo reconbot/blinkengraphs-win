@@ -30,10 +30,53 @@ jobs:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
         id: rp
 
+  # One version for the exes, the MSI, the file names and the tag (ADR 0027): a release's own,
+  # or for a push to main, the version release-please has pending plus this run's number.
+  version:
+    needs: release-please
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    outputs:
+      semver: ${{ steps.v.outputs.semver }}
+      msi: ${{ steps.v.outputs.msi }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+          CREATED: ${{ needs.release-please.outputs.created }}
+          RUN: ${{ github.run_number }}
+        run: |
+          if [ "$CREATED" = true ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            semver="${TAG#v}"; msi="$semver"; pre=false
+          else
+            v=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+                  --jq '.[] | select(.head.ref == "release-please--branches--main") | .title' \
+                | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+            # Nothing pending: the next patch after the last release.
+            [ -n "$v" ] || v=$(jq -r '."."' .release-please-manifest.json | awk -F. '{print $1"."$2"."$3+1}')
+            # Windows Installer versions are numbers only; its fourth field is the build.
+            semver="$v-prerelease.$RUN"; msi="$v.$RUN"; pre=true
+          fi
+          echo "semver=$semver" >> "$GITHUB_OUTPUT"
+          echo "msi=$msi" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          echo "Version $semver (MSI $msi)" | tee -a "$GITHUB_STEP_SUMMARY"
+
   build:
+    needs: version
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: windows-latest
     # Azure trusts this environment's OIDC token to sign (docs/signing.md).
     environment: release
+    env:
+      # model::VERSION: what `blinkengraphs version`, Settings and the pipe's Hello report.
+      BLINKENGRAPHS_VERSION: ${{ needs.version.outputs.semver }}
+      SEMVER: ${{ needs.version.outputs.semver }}
     strategy:
       matrix:
         include:
@@ -88,7 +131,8 @@ jobs:
       - shell: bash
         run: |
           mkdir dist
-          installer/build.sh ${{ matrix.arch }} target/${{ matrix.target }}/release dist
+          installer/build.sh ${{ matrix.arch }} target/${{ matrix.target }}/release dist ${{ needs.version.outputs.msi }}
+          mv dist/blinkengraphs-${{ matrix.arch }}.msi "dist/blinkengraphs-$SEMVER-${{ matrix.arch }}.msi"
       - if: vars.SIGNING_ACCOUNT != ''
         name: sign the MSI
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
@@ -96,7 +140,7 @@ jobs:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\dist\blinkengraphs-${{ matrix.arch }}.msi
+          files: ${{ github.workspace }}\dist\blinkengraphs-${{ env.SEMVER }}-${{ matrix.arch }}.msi
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -115,7 +159,7 @@ jobs:
         shell: pwsh
         run: |
           $bin = "target/${{ matrix.target }}/release"
-          foreach ($f in "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe", "dist/blinkengraphs-${{ matrix.arch }}.msi") {
+          foreach ($f in "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe", "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.msi") {
             $s = Get-AuthenticodeSignature $f
             if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "$f`: $($s.Status) $($s.StatusMessage)" }
             "$f`: signed by $($s.SignerCertificate.Subject)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
@@ -124,16 +168,19 @@ jobs:
       - shell: pwsh
         run: |
           $bin = "target/${{ matrix.target }}/release"
-          Compress-Archive -Path "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe" -DestinationPath dist/blinkengraphs-${{ matrix.arch }}.zip
+          Compress-Archive -Path "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe" -DestinationPath "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-${{ matrix.arch }}
           path: dist/
 
   publish:
-    needs: [release-please, build]
+    needs: [release-please, version, build]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.version.outputs.semver }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -148,25 +195,17 @@ jobs:
           subject-path: |
             dist/*.zip
             dist/*.msi
-      - name: Rolling main-latest prerelease
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: publish the prerelease, keep the newest five
+        if: needs.version.outputs.prerelease == 'true'
         run: |
-          git tag -f main-latest "$GITHUB_SHA"
-          git push -f origin refs/tags/main-latest
-          gh release view main-latest >/dev/null 2>&1 || gh release create main-latest --prerelease \
-            --title "main (rolling)" --notes "Latest build of main. Unsigned; verify with: gh attestation verify <file> -R ${{ github.repository }}"
-          gh release edit main-latest --target "$GITHUB_SHA"
-          gh release upload main-latest dist/*.zip dist/*.msi --clobber
-          # Before the command line (ADR 0024) the portable download was a lone exe.
-          for a in $(gh release view main-latest --json assets -q '.assets[].name' | grep '\.exe$' || true); do
-            gh release delete-asset main-latest "$a" -y
-          done
-      - if: needs.release-please.outputs.created == 'true' || inputs.tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+          gh release create "$TAG" dist/*.zip dist/*.msi --prerelease --target "$GITHUB_SHA" --title "$TAG" \
+            --notes "Prerelease of main at ${GITHUB_SHA:0:7}: the newest changes, before they are released. Pick the MSI for your processor (x64 for Intel and AMD, arm64 for Arm). Signed builds show the publisher under the file's Properties → Digital Signatures; \`gh attestation verify <file> -R $GITHUB_REPOSITORY\` checks where it was built."
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '[.[] | select(.prerelease and (.tag_name | test("-prerelease\\.")))] | sort_by(.created_at) | reverse | .[5:] | .[].tag_name' \
+            | while read -r old; do gh release delete "$old" --cleanup-tag -y; done
+          # The single rolling prerelease these replace (ADR 0027).
+          gh release delete main-latest --cleanup-tag -y 2>/dev/null || true
+      - if: needs.version.outputs.prerelease != 'true'
         run: gh release upload "$TAG" dist/*.zip dist/*.msi --clobber
 
   screenshots:

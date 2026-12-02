@@ -460,6 +460,7 @@ version = "4.2.1"
 dependencies = [
  "ipc",
  "linkcheck",
+ "model",
  "serde_json",
  "windows-sys 0.61.2",
 ]
@@ -1999,6 +2000,7 @@ dependencies = [
 name = "ipc"
 version = "4.2.1"
 dependencies = [
+ "model",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",

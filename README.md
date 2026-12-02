@@ -4,19 +4,19 @@ Live CPU, memory, disk, network and latency graphs in the Windows 11 taskbar, in
 
 ## Install
 
-Download the MSI for your PC's processor from the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest) (or the [`main-latest`](https://github.com/reconbot/blinkengraphs-win/releases/tag/main-latest) prerelease, rebuilt on every push), run it, and choose **Just me** or **Everyone**. Settings survive uninstall. Builds are unsigned, so SmartScreen warns; `gh attestation verify <file> -R reconbot/blinkengraphs-win` checks provenance.
+Download the MSI for your PC's processor from the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest), run it, and choose **Just me** or **Everyone**. Every push to `main` also publishes a prerelease of the next version, such as `5.0.0-prerelease.123`, on the [Releases page](https://github.com/reconbot/blinkengraphs-win/releases). Settings survive uninstall. Builds are signed with Azure Artifact Signing (ADR 0026); a new certificate can still meet a SmartScreen warning until it builds reputation. `gh attestation verify <file> -R reconbot/blinkengraphs-win` checks where a file was built.
 
 | Your PC | File |
 |---|---|
-| Intel or AMD (most PCs) | `blinkengraphs-x64.msi` |
-| Snapdragon or other Arm | `blinkengraphs-arm64.msi` |
+| Intel or AMD (most PCs) | `blinkengraphs-<version>-x64.msi` |
+| Snapdragon or other Arm | `blinkengraphs-<version>-arm64.msi` |
 
 **Settings → System → About → System type** says which: "x64-based processor" or "ARM-based processor". The Arm installer on an Intel or AMD PC stops with "not supported by this processor type".
 
 | Scope | Install | Uninstall |
 |---|---|---|
-| Per-user | `msiexec /i blinkengraphs-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` | `msiexec /x blinkengraphs-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` |
-| Per-machine | `msiexec /i blinkengraphs-x64.msi /qn /norestart ALLUSERS=1` | `msiexec /x blinkengraphs-x64.msi /qn /norestart ALLUSERS=1` |
+| Per-user | `msiexec /i blinkengraphs-<version>-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` | `msiexec /x blinkengraphs-<version>-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` |
+| Per-machine | `msiexec /i blinkengraphs-<version>-x64.msi /qn /norestart ALLUSERS=1` | `msiexec /x blinkengraphs-<version>-x64.msi /qn /norestart ALLUSERS=1` |
 
 The installer also puts `blinkengraphs` on your PATH. The portable zip holds the same two programs; keep them together.
 
