@@ -410,10 +410,10 @@ impl App {
         }
     }
 
+    /// Opens the Panel on `tab`, or on Overview: a click on a graph, the Strip or the hotkey
+    /// always starts there, whatever tab it was closed on.
     fn show(&mut self, ctx: &egui::Context, anchor: Option<Rect>, tab: Option<Tab>) {
-        if let Some(t) = tab {
-            self.panel.tab = t;
-        }
+        self.panel.tab = tab.unwrap_or(Tab::Overview);
         let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)
@@ -567,7 +567,7 @@ impl App {
                 Action::ConfigChanged => {
                     if dragged.is_some() && self.config.panel_height.is_none() {
                         // Reset in Settings: back to the default height, in place.
-                        self.show(ui.ctx(), self.anchor, None);
+                        self.show(ui.ctx(), self.anchor, Some(self.panel.tab));
                     }
                     if let Err(e) = self.config.save(&self.path) {
                         self.error = Some(e.to_string());

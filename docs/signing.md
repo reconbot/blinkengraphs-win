@@ -2,7 +2,7 @@
 
 Releases are signed by Azure Artifact Signing from GitHub Actions (ADR 0026). This is the one-time setup on the Azure and GitHub side. Until it's done, the release workflow skips signing and publishes unsigned builds as before.
 
-Steps follow Microsoft's [Quickstart: Set up Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/quickstart), [Assign roles](https://learn.microsoft.com/azure/artifact-signing/tutorial-assign-roles) and the [artifact-signing-action OIDC guide](https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md), as of November 2026. Portal labels move; if one doesn't match, the linked page is current.
+Steps follow Microsoft's [Quickstart: Set up Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/quickstart), [Assign roles](https://learn.microsoft.com/azure/artifact-signing/tutorial-assign-roles) and the [artifact-signing-action OIDC guide](https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md), as of December 2026. Portal labels move; if one doesn't match, the linked page is current.
 
 ## What you need first
 
@@ -64,19 +64,38 @@ Signing account → **Objects → Certificate profiles** → **Create → Public
 
 ## 6. Let GitHub Actions sign, without a secret
 
-GitHub proves which workflow is asking with a short-lived OIDC token; Azure trusts tokens from this repository's `release` environment and nothing else.
+GitHub proves which workflow is asking with a short-lived OIDC token. A user-assigned managed identity trusts tokens from this repository's `release` environment alone, and holds the one role that can sign. It lives in the signing account's resource group, needs no app registration, and has no secret. This step needs only the account from step 2, so it can be done while identity validation is pending.
 
-1. Portal → **Microsoft Entra ID → App registrations → New registration.** Name it `blinkengraphs-signing`, single tenant, no redirect URI. From its **Overview** note the **Application (client) ID** and **Directory (tenant) ID**.
-2. The app → **Certificates & secrets → Federated credentials → Add credential.**
-   - **Scenario:** GitHub Actions deploying Azure resources.
+Follows [Connect GitHub and Azure](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect) (option 2) and [Configure a user-assigned managed identity to trust an external identity provider](https://learn.microsoft.com/entra/workload-id/workload-identity-federation-create-trust-user-assigned-managed-identity). You need Owner on the resource group: Contributor can create the identity but not assign it a role. A personal subscription's owner has it.
+
+1. **Create the identity.** Portal → **Managed Identities** → **Create**. Same subscription and resource group as the signing account (`rg-blinkengraphs-signing`), same region, name `id-blinkengraphs-signing`. From its **Overview** note the **Client ID**.
+2. **Trust the release environment.** The identity → **Settings → Federated credentials → Add credential.**
+   - **Federated credential scenario:** GitHub Actions deploying Azure resources.
    - **Organization:** `reconbot`. **Repository:** `blinkengraphs-win`.
-   - **Entity type:** Environment. **Name:** `release`.
-   - **Credential name:** `release`.
+   - **Entity type:** Environment. **GitHub environment name:** `release`.
+   - **Name:** `github-release`.
 
-   The subject it shows is `repo:reconbot/blinkengraphs-win:environment:release`.
-3. Signing account → **Access control (IAM)** → **Add role assignment** → **Artifact Signing Certificate Profile Signer** → **User, group, or service principal** → search for `blinkengraphs-signing` (service principals aren't listed until you search) → **Review + assign.**
+   Issuer, audience and subject fill themselves in. The subject must read `repo:reconbot/blinkengraphs-win:environment:release`.
+3. **Let it sign.** Signing account → **Access control (IAM)** → **Add role assignment** → **Artifact Signing Certificate Profile Signer** → **Next** → **Assign access to: Managed identity** → **Select members** → **User-assigned managed identity** → `id-blinkengraphs-signing` → **Review + assign.** Granted on the account, it covers the certificate profile you create in step 5.
 
-No client secret is created.
+The same with the Azure CLI, if you prefer (`az login` first; replace the region):
+
+```bash
+rg=rg-blinkengraphs-signing
+az identity create -g $rg -n id-blinkengraphs-signing -l eastus
+az identity federated-credential create -g $rg --identity-name id-blinkengraphs-signing \
+  --name github-release \
+  --issuer https://token.actions.githubusercontent.com \
+  --subject repo:reconbot/blinkengraphs-win:environment:release \
+  --audiences api://AzureADTokenExchange
+az role assignment create \
+  --assignee-object-id "$(az identity show -g $rg -n id-blinkengraphs-signing --query principalId -o tsv)" \
+  --assignee-principal-type ServicePrincipal \
+  --role "Artifact Signing Certificate Profile Signer" \
+  --scope "$(az resource show -g $rg -n <account name> --resource-type Microsoft.CodeSigning/codeSigningAccounts --query id -o tsv)"
+az identity show -g $rg -n id-blinkengraphs-signing --query clientId -o tsv   # AZURE_CLIENT_ID
+az account show --query "{tenant: tenantId, subscription: id}"               # the other two IDs
+```
 
 ## 7. Configure the GitHub environment
 
@@ -87,8 +106,8 @@ Repository → **Settings → Environments** → **New environment** `release`.
 
    | Name | Value |
    |---|---|
-   | `AZURE_CLIENT_ID` | Application (client) ID from step 6 |
-   | `AZURE_TENANT_ID` | Directory (tenant) ID from step 6 |
+   | `AZURE_CLIENT_ID` | the managed identity's Client ID from step 6 |
+   | `AZURE_TENANT_ID` | your Directory (tenant) ID: **Microsoft Entra ID → Overview** |
    | `AZURE_SUBSCRIPTION_ID` | the subscription from step 2 |
    | `SIGNING_ENDPOINT` | the region's endpoint from step 2 |
    | `SIGNING_ACCOUNT` | the account name from step 2 |
