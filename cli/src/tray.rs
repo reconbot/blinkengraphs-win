@@ -60,6 +60,8 @@ struct Session {
     r: BufReader<File>,
     w: File,
     tray: Hello,
+    /// This command line started (or restarted) the tray.
+    started: bool,
 }
 
 impl Session {
@@ -82,11 +84,11 @@ impl Session {
 pub fn run(cmd: Cmd) -> Result<(), String> {
     match cmd {
         Cmd::Start => {
+            // The banner is already out; say only what changed.
             let s = connect(true)?;
-            println!(
-                "blinkengraphs tray {} is running (pid {})",
-                s.tray.version, s.tray.pid
-            );
+            if s.started {
+                println!("\nStarted the tray ({}).", s.tray.version);
+            }
             Ok(())
         }
         Cmd::Status { json } => {
@@ -180,6 +182,7 @@ fn sibling(exe: Option<&Path>) -> bool {
 fn connect(start: bool) -> Result<Session, String> {
     let me = Hello::me(Role::Cli);
     let mut restarted = false;
+    let mut launched = false;
     loop {
         let conn = match pipe::connect(Duration::from_secs(5)) {
             Ok(c) => c,
@@ -191,6 +194,7 @@ fn connect(start: bool) -> Result<Session, String> {
                     return Err("the tray is not running; run `blinkengraphs` to start it".into());
                 }
                 launch()?;
+                launched = true;
                 wait_for_pipe()?
             }
             Err(e) => return Err(e.to_string()),
@@ -206,7 +210,12 @@ fn connect(start: bool) -> Result<Session, String> {
                 conn.server_pid, tray.pid
             ));
         }
-        let mut session = Session { r, w, tray };
+        let mut session = Session {
+            r,
+            w,
+            tray,
+            started: launched,
+        };
         match ipc::meet(&me, &session.tray, sibling(conn.server_exe.as_deref())) {
             Meeting::Proceed => return Ok(session),
             Meeting::Warn(m) => {

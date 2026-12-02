@@ -10,7 +10,7 @@ use std::time::Duration;
 const USAGE: &str = "\
 usage: blinkengraphs [command]
 
-  (none)                      start the tray if it isn't running
+  (none)                      this version and help; starts the tray if it isn't running
   status [--json]             what the tray measures now
   watch [--json] [--every S]  status, again every S seconds (default 1) until Ctrl+C
   linkcheck [--label TEXT] [--raw] [--resume [N]]
@@ -71,6 +71,11 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
         "help" | "--help" | "-h" | "/?" => Cmd::Help,
         other => return Err(format!("unknown command {other}\n\n{USAGE}")),
     })
+}
+
+/// What a bare `blinkengraphs` prints first.
+fn banner() -> String {
+    format!("blinkengraphs {}\n\n{USAGE}\n", model::VERSION)
 }
 
 /// `status` as text: the Verdict, each Section, then each Link's Probes.
@@ -136,6 +141,12 @@ fn main() {
             println!("{USAGE}");
             0
         }
+        Cmd::Start => {
+            // Bare `blinkengraphs` shows what it is, and still starts the tray: an upgrade from
+            // 4.2, whose tray had this name, relaunches it with no arguments (ADR 0024).
+            print!("{}", banner());
+            run(Cmd::Start)
+        }
         Cmd::Linkcheck(args) => linkcheck::run(args),
         other => run(other),
     };
@@ -155,6 +166,9 @@ fn run(cmd: Cmd) -> i32 {
 
 #[cfg(not(windows))]
 fn run(cmd: Cmd) -> i32 {
+    if cmd == Cmd::Start {
+        return 0;
+    }
     if cmd == Cmd::Version {
         println!("blinkengraphs {}", model::VERSION);
         return 0;
@@ -194,6 +208,17 @@ mod tests {
         assert!(args("status --every 2").is_err());
         assert!(args("watch --every 0").is_err());
         assert!(args("frobnicate").is_err());
+    }
+
+    #[test]
+    fn a_bare_run_shows_the_version_then_the_help() {
+        let b = banner();
+        assert!(
+            b.starts_with(&format!("blinkengraphs {}\n\n", model::VERSION)),
+            "{b}"
+        );
+        assert!(b.contains("usage: blinkengraphs [command]"), "{b}");
+        assert!(b.contains("status [--json]"), "{b}");
     }
 
     #[test]

@@ -26,7 +26,7 @@ The installer also puts `blinkengraphs` on your PATH. The portable zip holds the
 
 | Command | Does |
 |---|---|
-| `blinkengraphs` | start the tray if it isn't running |
+| `blinkengraphs` | its version and help; starts the tray if it isn't running |
 | `blinkengraphs status` | the verdict, each readout and every Link's Probes; `--json` for scripts |
 | `blinkengraphs watch` | `status` every second until Ctrl+C; `--every S`, `--json` (one object per line) |
 | `blinkengraphs linkcheck` | test routes and pinned sends on each network Link ([research 08](docs/research/08-tailscale.md)) |
