@@ -13,16 +13,17 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  pull-requests: write
-  id-token: write
-  attestations: write
+# Each job names what it needs. Only the two signing jobs can request the OIDC token Azure
+# trusts, and they run no code but the signing actions (research 09).
+permissions: {}
 
 jobs:
   release-please:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     outputs:
       created: ${{ steps.rp.outputs.release_created }}
       tag: ${{ steps.rp.outputs.tag_name }}
@@ -36,6 +37,9 @@ jobs:
     needs: release-please
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       semver: ${{ steps.v.outputs.semver }}
       msi: ${{ steps.v.outputs.msi }}
@@ -67,16 +71,17 @@ jobs:
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
           echo "Version $semver (MSI $msi)" | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # Compiles both exes. All of Cargo's build scripts and proc-macros run here, so this job
+  # has no environment and no OIDC token: nothing here can sign.
   build:
     needs: version
     if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: windows-latest
-    # Azure trusts this environment's OIDC token to sign (docs/signing.md).
-    environment: release
+    permissions:
+      contents: read
     env:
       # model::VERSION: what `blinkengraphs version`, Settings and the pipe's Hello report.
       BLINKENGRAPHS_VERSION: ${{ needs.version.outputs.semver }}
-      SEMVER: ${{ needs.version.outputs.semver }}
     strategy:
       matrix:
         include:
@@ -96,6 +101,30 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs -p blinkengraphs-tray
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: exe-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.target }}/release/blinkengraphs.exe
+            target/${{ matrix.target }}/release/blinkengraphs-tray.exe
+
+  # Signs the exes. Runs no checkout and no build: only the Azure actions see the token.
+  sign-exes:
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: windows-latest
+    # Azure trusts this environment's OIDC token to sign (docs/signing.md).
+    environment: release
+    permissions:
+      id-token: write
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: exe-${{ matrix.arch }}
+          path: bin
       # Signing runs once the release environment has its variables (docs/signing.md, ADR 0026).
       - if: vars.SIGNING_ACCOUNT != ''
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -113,8 +142,8 @@ jobs:
           signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
           files: |
-            ${{ github.workspace }}\target\${{ matrix.target }}\release\blinkengraphs.exe
-            ${{ github.workspace }}\target\${{ matrix.target }}\release\blinkengraphs-tray.exe
+            ${{ github.workspace }}\bin\blinkengraphs.exe
+            ${{ github.workspace }}\bin\blinkengraphs-tray.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -128,11 +157,79 @@ jobs:
           exclude-azure-powershell-credential: true
           exclude-azure-developer-cli-credential: true
           exclude-interactive-browser-credential: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-exe-${{ matrix.arch }}
+          path: bin/
+
+  # Builds the MSI and the portable zip from the signed exes. WiX and the icon renderer run
+  # here, without the token.
+  package:
+    needs: [version, sign-exes]
+    if: ${{ !cancelled() && needs.sign-exes.result == 'success' }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      SEMVER: ${{ needs.version.outputs.semver }}
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+          submodules: true
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-exe-${{ matrix.arch }}
+          path: bin
       - shell: bash
         run: |
           mkdir dist
-          installer/build.sh ${{ matrix.arch }} target/${{ matrix.target }}/release dist ${{ needs.version.outputs.msi }}
+          installer/build.sh ${{ matrix.arch }} bin dist ${{ needs.version.outputs.msi }}
           mv dist/blinkengraphs-${{ matrix.arch }}.msi "dist/blinkengraphs-$SEMVER-${{ matrix.arch }}.msi"
+          rm -rf dist/brand
+      # Portable: both programs, which must sit side by side (ADR 0024).
+      - shell: pwsh
+        run: Compress-Archive -Path bin/blinkengraphs.exe, bin/blinkengraphs-tray.exe -DestinationPath "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-msi-${{ matrix.arch }}
+          path: dist/
+
+  # Signs the MSI and checks every signature. As in sign-exes, only the Azure actions run here.
+  sign-msi:
+    needs: [version, package]
+    if: ${{ !cancelled() && needs.package.result == 'success' }}
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      id-token: write
+    env:
+      SEMVER: ${{ needs.version.outputs.semver }}
+    strategy:
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-msi-${{ matrix.arch }}
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-exe-${{ matrix.arch }}
+          path: bin
+      - if: vars.SIGNING_ACCOUNT != ''
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
       - if: vars.SIGNING_ACCOUNT != ''
         name: sign the MSI
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
@@ -158,26 +255,26 @@ jobs:
         name: every signature is valid and timestamped
         shell: pwsh
         run: |
-          $bin = "target/${{ matrix.target }}/release"
-          foreach ($f in "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe", "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.msi") {
+          foreach ($f in "bin/blinkengraphs.exe", "bin/blinkengraphs-tray.exe", "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.msi") {
             $s = Get-AuthenticodeSignature $f
             if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "$f`: $($s.Status) $($s.StatusMessage)" }
             "$f`: signed by $($s.SignerCertificate.Subject)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           }
-      # Portable: both programs, which must sit side by side (ADR 0024).
-      - shell: pwsh
-        run: |
-          $bin = "target/${{ matrix.target }}/release"
-          Compress-Archive -Path "$bin/blinkengraphs.exe", "$bin/blinkengraphs-tray.exe" -DestinationPath "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-${{ matrix.arch }}
           path: dist/
 
   publish:
-    needs: [release-please, version, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [release-please, version, sign-msi]
+    if: ${{ !cancelled() && needs.sign-msi.result == 'success' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Build-provenance attestations sign with GitHub's own OIDC token, outside the release
+      # environment, so Azure never trusts it.
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: v${{ needs.version.outputs.semver }}
@@ -210,6 +307,8 @@ jobs:
 
   screenshots:
     needs: [release-please, publish]
+    permissions:
+      contents: write
     if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.release-please.outputs.created == 'true' || inputs.tag) }}
     uses: ./.github/workflows/release-screenshots.yml
     with:

@@ -1,10 +1,28 @@
 # blinkengraphs
 
-Live CPU, memory, disk, network and latency graphs in the Windows 11 taskbar, inspired by iStat Menus, MenuMeters, gping and mtr. Click a graph to see a plain-language verdict on why the machine is slow or the network isn't responding.
+Live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. When something feels slow, click a graph: the Panel says in plain words whether it's this PC, your Wi-Fi or router, or your internet provider.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/strip-upload-saturation.png" width="402" alt="The Taskbar Strip on a dark and a light taskbar: CPU, memory, network and ping graphs">
+</p>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-overview.png" width="280" alt="The Panel's Overview during ISP packet loss: the verdict reads Gateway OK, 1.1.1.1 losing 23%: ISP problem">
+  &nbsp;
+  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-network.png" width="280" alt="The Panel's Network tab with per-Probe latency and a hop trace">
+</p>
+
+- **Always visible.** Meters sit in the taskbar as a Strip, or as tray icons.
+- **A verdict, not just numbers.** Probes to your gateway, Cloudflare and Quad9 over ICMP, TCP and DNS separate local trouble from upstream trouble; a hop trace shows where loss starts.
+- **History.** Up to a year of rollups, browsable from one minute to all time.
+- **Light on the machine.** Native Rust, no Administrator rights, no account, no telemetry.
+- **Scriptable.** `blinkengraphs status --json` reads the same numbers.
+
+Inspired by iStat Menus, MenuMeters, gping and mtr. Screenshots are rendered by CI from fixture data on every push to `main`.
 
 ## Install
 
-Download the MSI for your PC's processor from the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest), run it, and choose **Just me** or **Everyone**. Every push to `main` also publishes a prerelease of the next version, such as `5.0.0-prerelease.123`, on the [Releases page](https://github.com/reconbot/blinkengraphs-win/releases). Settings survive uninstall. Builds are signed with Azure Artifact Signing (ADR 0026); a new certificate can still meet a SmartScreen warning until it builds reputation. `gh attestation verify <file> -R reconbot/blinkengraphs-win` checks where a file was built.
+Download the MSI for your PC's processor from the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest), run it, and choose **Just me** or **Everyone**. Every push to `main` also publishes a prerelease of the next version, such as `5.0.0-prerelease.123`, on the [Releases page](https://github.com/reconbot/blinkengraphs-win/releases). Settings survive uninstall. Builds are signed with Azure Artifact Signing ([ADR 0026](docs/adr/0026-artifact-signing.md)); a new certificate can still meet a SmartScreen warning until it builds reputation. `gh attestation verify <file> -R reconbot/blinkengraphs-win` checks where a file was built.
 
 | Your PC | File |
 |---|---|
@@ -13,10 +31,14 @@ Download the MSI for your PC's processor from the [latest release](https://githu
 
 **Settings → System → About → System type** says which: "x64-based processor" or "ARM-based processor". The Arm installer on an Intel or AMD PC stops with "not supported by this processor type".
 
+<details><summary>Silent install and uninstall</summary>
+
 | Scope | Install | Uninstall |
 |---|---|---|
 | Per-user | `msiexec /i blinkengraphs-<version>-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` | `msiexec /x blinkengraphs-<version>-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` |
 | Per-machine | `msiexec /i blinkengraphs-<version>-x64.msi /qn /norestart ALLUSERS=1` | `msiexec /x blinkengraphs-<version>-x64.msi /qn /norestart ALLUSERS=1` |
+
+</details>
 
 The installer also puts `blinkengraphs` on your PATH. The portable zip holds the same two programs; keep them together.
 
@@ -47,21 +69,6 @@ A newer command line restarts an older tray from the same folder, so an update t
 
 Every metric, Probe, interval, color and aggregate is configurable. Nothing needs Administrator.
 
-## Screenshots
-
-Rendered by CI from fixture data on every push to `main`.
-
-![Panel during ISP packet loss](https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-overview.png)
-![Network tab with hop trace](https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-network.png)
-
-Taskbar Strip:
-
-![Taskbar Strip during upload saturation](https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/strip-upload-saturation.png)
-
-Tray Icons (actual size, then 4× zoom):
-
-![Tray Icons and Menu Icon](https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/tray-icons.png)
-
 ## Usage
 
 - Click any Meter, or press `Ctrl+Alt+B`, to open the Panel. Click away or press `Esc` to close it.
@@ -71,7 +78,7 @@ Tray Icons (actual size, then 4× zoom):
 
 ## Milestones
 
-- [x] **M0: skeleton.** Cargo workspace, Windows CI for x64 and ARM64, screenshots from fixtures, release-please, rolling `main-latest`, TCP hop-trace spike ([ADR 0006](docs/adr/0006-tcp-hop-traces-experimental.md))
+- [x] **M0: skeleton.** Cargo workspace, Windows CI for x64 and ARM64, screenshots from fixtures, release-please, rolling prereleases, TCP hop-trace spike ([ADR 0006](docs/adr/0006-tcp-hop-traces-experimental.md))
 - [x] **M1: Tray Icons, Probes, Panel.**
   - Collectors (PDH, IP Helper) and ICMP/TCP/DNS probes with an ICMP hop trace
   - Verdict
@@ -80,11 +87,11 @@ Tray Icons (actual size, then 4× zoom):
   - Pause while locked, display off or screen saver running
 - [x] **M2: Taskbar Strip and History.**
   - Strip docked in the taskbar, falling back to Tray Icons
-  - 7 days of one-minute Rollups in SQLite, browsable in the Panel's history ranges
-- [x] **Themes.** Per-Probe colors, time windows and aggregates (p99, p95, p50, avg, max)
+  - History in SQLite: raw samples, then 5-minute, hourly and daily Rollups for a year, browsable in the Panel
+- [x] **Customizing.** Per-Probe colors, time windows and aggregates (p99, p95, p50, avg, max)
 - [x] **M3: Distribution.** One MSI for per-user or per-machine installs, starting at sign-in ([ADR 0010](docs/adr/0010-single-dual-mode-msi.md))
+- [x] **5.0: command line and signing.** `blinkengraphs` command line over a named pipe ([ADR 0024](docs/adr/0024-command-line-and-tray.md)), signed builds ([ADR 0026](docs/adr/0026-artifact-signing.md))
 - [ ] **Next:** text labels on Tray Icons and Strip cells where the graph alone doesn't say what it shows
-- [ ] **Later: code signing** with Azure Artifact Signing ([ADR 0009](docs/adr/0009-azure-artifact-signing.md), deferred)
 - [ ] **M4: Elevated Extras.** Optional LocalSystem companion service for per-process network bytes and UDP hop traces ([ADR 0008](docs/adr/0008-elevated-extras-via-companion-service.md))
 
 ## Repositories
