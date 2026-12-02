@@ -5,8 +5,17 @@ use model::Aggregate;
 use model::{Probe, Readout, Section, Target};
 use palette::{Palette, Preset, Rgb, Shade};
 
-/// Returns true when `config` changed. Sets `export` when the user asks for a CSV.
-pub fn show(ui: &mut Ui, config: &mut Config, view: &View, export: &mut bool) -> bool {
+/// What the user asked for that isn't a Config change.
+#[derive(Default)]
+pub struct Asked {
+    /// Every stored row as CSV.
+    pub export: bool,
+    /// Forget all history; already confirmed.
+    pub clear_history: bool,
+}
+
+/// Returns true when `config` changed.
+pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) -> bool {
     let before = config.clone();
 
     group(ui, "General", |ui| {
@@ -141,7 +150,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, export: &mut bool) ->
                 )
                 .clicked()
             {
-                *export = true;
+                asked.export = true;
             }
             if let Some(n) = view.notice {
                 ui.label(RichText::new(n).small().weak());
@@ -197,10 +206,53 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, export: &mut bool) ->
             .push(ProbeGroup::new(format!("Group {n}"), vec![row]));
     }
 
+    group(ui, "Start over", |ui| {
+        if confirmed(
+            ui,
+            "Clear history",
+            "Delete every recorded measurement? Graphs start empty. This can't be undone.",
+            "Delete history",
+        ) {
+            asked.clear_history = true;
+        }
+        if confirmed(
+            ui,
+            "Reset settings",
+            "Put every setting back to its default, including colors, Probes and the Panel's height? History is kept.",
+            "Reset settings",
+        ) {
+            *config = Config::default();
+        }
+    });
     ui.add_space(12.0);
     ui.label(RichText::new(version()).small().weak());
 
     *config != before
+}
+
+/// A button that asks before it acts: the first click shows `question` with `yes` and Cancel
+/// beneath it, and only `yes` returns true.
+fn confirmed(ui: &mut Ui, label: &str, question: &str, yes: &str) -> bool {
+    let id = ui.make_persistent_id(("confirm", label));
+    let asking = ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let mut done = false;
+    if !asking {
+        if ui.button(label).clicked() {
+            ui.data_mut(|d| d.insert_temp(id, true));
+        }
+        return false;
+    }
+    ui.label(question);
+    ui.horizontal(|ui| {
+        let warn = theme::crit();
+        if ui.button(RichText::new(yes).color(warn).strong()).clicked() {
+            done = true;
+        }
+        if done || ui.button("Cancel").clicked() {
+            ui.data_mut(|d| d.insert_temp(id, false));
+        }
+    });
+    done
 }
 
 /// The workspace version, which release-please sets for every crate at once.

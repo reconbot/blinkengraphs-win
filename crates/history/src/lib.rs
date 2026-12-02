@@ -615,6 +615,28 @@ impl History {
     }
 
     /// Writes what is due and saves Raw, as a shutdown must.
+    /// Forgets everything recorded, in memory and on disk. The followed Link stays, so
+    /// recording goes on as before.
+    pub fn clear(&mut self) {
+        self.store.clear();
+        self.raw.clear();
+        self.pauses.clear();
+        self.hops.clear();
+        self.link_changes.clear();
+        self.last_sample = None;
+        self.unwritten.clear();
+        self.unwritten_pauses.clear();
+        self.unwritten_hops.clear();
+        self.unwritten_links.clear();
+        self.cursors = [None; 3];
+        self.generation += 1;
+        self.cache.borrow_mut().clear();
+        self.storage = self
+            .store
+            .measure()
+            .map(|(bytes, rows)| Storage { bytes, rows });
+    }
+
     pub fn close(&mut self, now: u64) {
         self.maintain(now);
         self.write_raw();
@@ -1098,6 +1120,32 @@ mod tests {
         assert!(
             day.iter()
                 .all(|p| p.value == Some(12.0) || p.state == State::Paused)
+        );
+    }
+
+    #[test]
+    fn clearing_empties_memory_and_disk() {
+        let db = TempDb::new("clear");
+        let t0 = recent_start();
+        {
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            feed(&mut h, t0, t0 + 900, |_| Some(12.0));
+            h.clear();
+            assert!(h.recent(&key(), usize::MAX).is_empty());
+            assert!(h.oldest().is_none());
+            // Recording goes on after a clear.
+            feed(&mut h, t0 + 1000, t0 + 1010, |_| Some(7.0));
+            assert_eq!(h.recent(&key(), usize::MAX).len(), 10);
+            h.close(t0 + 1010);
+        }
+        let h = History::open_at(Some(&db.0), limits(), (t0 + 1011) as f64);
+        let kept = h.recent(&key(), usize::MAX);
+        assert_eq!(kept.len(), 10, "only what came after the clear");
+        assert!(kept.iter().all(|v| *v == Some(7.0)));
+        let day = h.series(&key(), Range::Day, t0 + 1011, Aggregate::Max);
+        assert!(
+            day.iter().all(|p| p.value != Some(12.0)),
+            "no Archive rows from before"
         );
     }
 

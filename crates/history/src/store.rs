@@ -94,6 +94,25 @@ impl Store {
         }
     }
 
+    /// Deletes everything recorded; the schema stays.
+    pub fn clear(&mut self) {
+        let Some(db) = self.db.as_mut() else { return };
+        let Ok(tx) = db.transaction() else { return };
+        for t in [
+            "raw",
+            "pause",
+            "row",
+            "paused",
+            "cursor",
+            "mark",
+            "hop",
+            "link_change",
+        ] {
+            let _ = tx.execute(&format!("DELETE FROM {t}"), []);
+        }
+        let _ = tx.commit();
+    }
+
     pub fn persistent(&self) -> bool {
         self.db.is_some()
     }
