@@ -75,7 +75,7 @@ Follows [Connect GitHub and Azure](https://learn.microsoft.com/azure/developer/g
    - **Entity type:** Environment. **GitHub environment name:** `release`.
    - **Name:** `github-release`.
 
-   Issuer, audience and subject fill themselves in. The subject must read `repo:reconbot/blinkengraphs-win:environment:release`.
+   Issuer, audience and subject fill themselves in. The subject must match what GitHub sends, which for this repository carries its owner and repository IDs: `repo:reconbot@25966/blinkengraphs-win@1466144742:environment:release`. The release job's *Azure login* step prints it as `subject claim`; on a mismatch Azure refuses the token with `AADSTS70021`.
 3. **Let it sign.** Signing account → **Access control (IAM)** → **Add role assignment** → **Artifact Signing Certificate Profile Signer** → **Next** → **Assign access to: Managed identity** → **Select members** → **User-assigned managed identity** → `id-blinkengraphs-signing` → **Review + assign.** Granted on the account, it covers the certificate profile you create in step 5.
 
 The same with the Azure CLI, if you prefer (`az login` first; replace the region):
@@ -86,7 +86,7 @@ az identity create -g $rg -n id-blinkengraphs-signing -l eastus
 az identity federated-credential create -g $rg --identity-name id-blinkengraphs-signing \
   --name github-release \
   --issuer https://token.actions.githubusercontent.com \
-  --subject repo:reconbot/blinkengraphs-win:environment:release \
+  --subject 'repo:reconbot@25966/blinkengraphs-win@1466144742:environment:release' \
   --audiences api://AzureADTokenExchange
 az role assignment create \
   --assignee-object-id "$(az identity show -g $rg -n id-blinkengraphs-signing --query principalId -o tsv)" \
@@ -94,7 +94,7 @@ az role assignment create \
   --role "Artifact Signing Certificate Profile Signer" \
   --scope "$(az resource show -g $rg -n <account name> --resource-type Microsoft.CodeSigning/codeSigningAccounts --query id -o tsv)"
 az identity show -g $rg -n id-blinkengraphs-signing --query clientId -o tsv   # AZURE_CLIENT_ID
-az account show --query "{tenant: tenantId, subscription: id}"               # the other two IDs
+az account show --query tenantId -o tsv                                     # AZURE_TENANT_ID
 ```
 
 ## 7. Configure the GitHub environment
@@ -108,7 +108,6 @@ Repository → **Settings → Environments** → **New environment** `release`.
    |---|---|
    | `AZURE_CLIENT_ID` | the managed identity's Client ID from step 6 |
    | `AZURE_TENANT_ID` | your Directory (tenant) ID: **Microsoft Entra ID → Overview** |
-   | `AZURE_SUBSCRIPTION_ID` | the subscription from step 2 |
    | `SIGNING_ENDPOINT` | the region's endpoint from step 2 |
    | `SIGNING_ACCOUNT` | the account name from step 2 |
    | `SIGNING_PROFILE` | the profile name from step 5 |

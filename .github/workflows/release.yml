@@ -59,7 +59,9 @@ jobs:
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          # The identity holds only the Signer role on the signing account, no subscription
+          # access, so `az login` must not require one.
+          allow-no-subscriptions: true
       - if: vars.SIGNING_ACCOUNT != ''
         name: sign the exes
         uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
