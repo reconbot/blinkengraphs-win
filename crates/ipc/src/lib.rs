@@ -48,7 +48,7 @@ impl Hello {
         Hello {
             role,
             protocols: [OLDEST, PROTOCOL],
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: model::VERSION.into(),
             build: env!("BLINKENGRAPHS_BUILD").into(),
             pid: std::process::id(),
         }
@@ -205,10 +205,21 @@ pub fn newer(a: &str, b: &str) -> bool {
     }
 }
 
-fn semver(v: &str) -> Option<(u64, u64, u64)> {
-    let core = v.split(['-', '+']).next()?;
+/// The release numbers, then the prerelease's build number: a release sorts above every
+/// prerelease of it (`u64::MAX`), and a prerelease with no number below numbered ones.
+fn semver(v: &str) -> Option<(u64, u64, u64, u64)> {
+    let v = v.split('+').next()?;
+    let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
     let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
-    Some((it.next()??, it.next()??, it.next()??))
+    let build = match pre {
+        None => u64::MAX,
+        Some(p) => p
+            .rsplit('.')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0),
+    };
+    Some((it.next()??, it.next()??, it.next()??, build))
 }
 
 /// Answers one client: Hellos, then each request until it hangs up. Returns after a Quit
@@ -314,6 +325,15 @@ mod tests {
         assert!(!newer("4.2.0", "4.2.1"));
         assert!(!newer("dev", "4.2.1"));
         assert!(newer("4.3.0-rc.1", "4.2.1"));
+    }
+
+    #[test]
+    fn a_prerelease_sorts_below_its_release_and_above_earlier_builds() {
+        assert!(newer("5.0.0-prerelease.124", "5.0.0-prerelease.123"));
+        assert!(newer("5.0.0-prerelease.9", "4.2.1"));
+        assert!(newer("5.0.0", "5.0.0-prerelease.124"));
+        assert!(!newer("5.0.0-prerelease.124", "5.0.0"));
+        assert!(!newer("5.0.0-prerelease.7", "5.0.0-prerelease.7"));
     }
 
     #[test]

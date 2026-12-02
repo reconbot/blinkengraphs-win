@@ -25,7 +25,7 @@ Budget: under 1% CPU and about 30 MB RAM when idle with the Panel closed. These 
 | Alerts | None in v1; Meters change color when thresholds are crossed |
 | Panel UI | egui + egui_plot with a custom dark theme and Mica; opens with a configurable global hotkey |
 | Dev loop | Cross-compile on Linux (`cargo-xwin`); GitHub Actions on Windows builds, tests and takes screenshots; no local Windows builds |
-| Releases | release-please plus a rolling `main-latest` prerelease; build attestations; SignPath later ([ADR 0005](adr/0005-release-please-and-rolling-prerelease.md)) |
+| Releases | release-please, a versioned prerelease per push, build attestations, Artifact Signing ([ADR 0005](adr/0005-release-please-and-rolling-prerelease.md), [0026](adr/0026-artifact-signing.md), [0027](adr/0027-one-version-everywhere.md)) |
 | Screenshots | Rendered headless from fixtures. Shown in a sticky PR comment and the job summary, and fetched here from the `ci-screenshots` branch ([ADR 0004](adr/0004-ci-screenshots-from-headless-rendering.md)) |
 | License | MIT OR Apache-2.0. GPL tools (mtr, WinMTR, MenuMeters, Rainmeter) are studied for technique only |
 

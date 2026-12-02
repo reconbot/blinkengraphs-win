@@ -156,7 +156,7 @@ fn run(cmd: Cmd) -> i32 {
 #[cfg(not(windows))]
 fn run(cmd: Cmd) -> i32 {
     if cmd == Cmd::Version {
-        println!("blinkengraphs {}", env!("CARGO_PKG_VERSION"));
+        println!("blinkengraphs {}", model::VERSION);
         return 0;
     }
     eprintln!("blinkengraphs: the tray runs only on Windows");

@@ -111,7 +111,7 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             }
         }
         Cmd::Version => {
-            println!("blinkengraphs {}", env!("CARGO_PKG_VERSION"));
+            println!("blinkengraphs {}", model::VERSION);
             match connect(false) {
                 Ok(s) => println!(
                     "tray {} (pid {}){}",

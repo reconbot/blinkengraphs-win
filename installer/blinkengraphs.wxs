@@ -6,7 +6,9 @@
            Version="$(Version)"
            UpgradeCode="6f3b5c2e-8d41-4a7e-9b2a-1c0de5b16a70"
            Scope="perUserOrMachine">
-    <MajorUpgrade DowngradeErrorMessage="A newer blinkengraphs is already installed." />
+    <!-- Prereleases are x.y.z.N, and Windows Installer ignores the fourth field when comparing:
+         same-version upgrades let each build, and then the release, replace the last (ADR 0027). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer blinkengraphs is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/reconbot/blinkengraphs-win" />
     <!-- Rendered by tools/brand from the spec's brand/icon.svg. -->
