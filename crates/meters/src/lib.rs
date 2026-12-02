@@ -98,12 +98,18 @@ pub fn draw(
     taskbar: Taskbar,
     now: u64,
 ) -> Image {
-    meter(
+    let pal = config.appearance.taskbar_palette(taskbar);
+    let img = meter(
         section,
         &series(section, h, config, shown, px as usize, now).meter(),
         px,
-        &config.appearance.taskbar_palette(taskbar),
-    )
+        &pal,
+    );
+    if pal.shade == taskbar {
+        img
+    } else {
+        render::backed(img, &pal)
+    }
 }
 
 fn normalize(m: Metric, raw: &[Option<f32>]) -> Vec<f32> {
@@ -192,13 +198,9 @@ pub fn strip(
             meter: series.meter(),
         })
         .collect();
-    render::strip(
-        &cells,
-        height,
-        scale,
-        font,
-        &config.appearance.taskbar_palette(taskbar),
-    )
+    let pal = config.appearance.taskbar_palette(taskbar);
+    let backed = pal.shade != taskbar;
+    render::strip(&cells, height, scale, font, &pal, backed)
 }
 
 /// The Menu Icon drawn while the Strip is attached.
@@ -462,6 +464,25 @@ mod tests {
         // It survives the pipe.
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<ipc::Status>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn a_dark_strip_on_a_light_taskbar_brings_its_own_background() {
+        let mut h = History::open(None, Config::default().history_limits());
+        let at = 1_800_000_000;
+        fixtures::populate(&mut h, &fixtures::all().remove(2), at);
+        let corner = |c: &Config| {
+            let img = strip(&h, c, 40, 1.0, None, Taskbar::Light, at);
+            // A cell's top-left pixel, inside the padding band, above any graph bar.
+            img.pixel(0, 4).unwrap().alpha()
+        };
+        let mut forced = Config::default();
+        forced.appearance.taskbar = config::Mode::Dark;
+        assert_eq!(corner(&forced), 0xff, "opaque dark backing");
+        assert!(
+            corner(&Config::default()) < 0x20,
+            "a matching taskbar keeps its tint"
+        );
     }
 
     #[test]
