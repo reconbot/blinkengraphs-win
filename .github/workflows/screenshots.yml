@@ -49,14 +49,19 @@ jobs:
         run: |
           git init -q pub && cd pub
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}"
-          git fetch -q --depth 1 origin ci-screenshots && git checkout -q FETCH_HEAD || git checkout -q --orphan ci-screenshots
-          mkdir -p "$SHA" && cp ../out/*.png "$SHA/"
-          git add "$SHA"
-          if [ "${{ github.event_name }}" = push ]; then
-            rm -rf main && mkdir main && cp ../out/*.png main/ && git add -A main
-          fi
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "screenshots $SHA"
-          git push -q origin HEAD:ci-screenshots
+          # Runs for a PR and for main can push at once; on a rejected push, redo the commit on the new tip.
+          for attempt in 1 2 3 4 5; do
+            git fetch -q --depth 1 origin ci-screenshots && git checkout -q --detach -f FETCH_HEAD || git checkout -q --orphan ci-screenshots
+            mkdir -p "$SHA" && cp ../out/*.png "$SHA/"
+            git add "$SHA"
+            if [ "${{ github.event_name }}" = push ]; then
+              rm -rf main && mkdir main && cp ../out/*.png main/ && git add -A main
+            fi
+            git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "screenshots $SHA"
+            git push -q origin HEAD:ci-screenshots && break
+            [ "$attempt" = 5 ] && exit 1
+            sleep $((attempt * 3))
+          done
           prefix="https://raw.githubusercontent.com/${{ github.repository }}/ci-screenshots/$SHA/"
           sed "s#](\([^)]*\.png\))#](${prefix}\1)#" ../out/index.md > ../index.md
           { echo "## Screenshots"; cat ../index.md; } >> "$GITHUB_STEP_SUMMARY"
