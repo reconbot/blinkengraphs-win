@@ -580,6 +580,10 @@ impl App {
                     self.drawn_samples = u64::MAX;
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
+                Action::ClearHistory => {
+                    self.engine.send(Command::ClearHistory);
+                    self.drawn_samples = u64::MAX;
+                }
                 Action::Quit => {
                     self.keep_dragged_height(ui.ctx());
                     self.quit()

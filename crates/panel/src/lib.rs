@@ -30,6 +30,8 @@ pub enum Action {
     ConfigChanged,
     /// Write all stored history to a CSV file.
     ExportHistory,
+    /// Forget all recorded history; the user confirmed it.
+    ClearHistory,
     Quit,
 }
 
@@ -154,12 +156,15 @@ impl Panel {
                     Tab::Overview => self.overview(ui, view, config),
                     Tab::Network => self.network(ui, view, config),
                     Tab::Settings => {
-                        let mut export = false;
-                        if settings::show(ui, config, view, &mut export) {
+                        let mut asked = settings::Asked::default();
+                        if settings::show(ui, config, view, &mut asked) {
                             actions.push(Action::ConfigChanged);
                         }
-                        if export {
+                        if asked.export {
                             actions.push(Action::ExportHistory);
+                        }
+                        if asked.clear_history {
+                            actions.push(Action::ClearHistory);
                         }
                     }
                 });

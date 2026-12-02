@@ -48,6 +48,8 @@ pub enum Command {
     Suspend(f64),
     /// The machine woke at this Unix time: measuring resumes, and the Pause ends a settle time later.
     Resume(f64),
+    /// Forget all recorded history; recording goes on.
+    ClearHistory,
 }
 
 pub struct Engine {
@@ -372,6 +374,7 @@ impl<S: Sensors> Monitor<S> {
             }
             Command::PanelOpen(open) => self.panel_open = open,
             Command::Shutdown(_) => {}
+            Command::ClearHistory => self.shared.lock().unwrap().history.clear(),
             Command::Suspend(at) => {
                 if self.measuring() {
                     self.stop(at);
