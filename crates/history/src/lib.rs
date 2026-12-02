@@ -1081,12 +1081,14 @@ mod tests {
     fn raw_and_archives_survive_a_kill() {
         let db = TempDb::new("kill");
         let t0 = recent_start();
+        // Both launches at fixed times: one at the wall clock could land past Raw's two hours
+        // when the test starts in an hour's last seconds.
         {
-            let mut h = History::open(Some(&db.0), limits());
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
             feed(&mut h, t0, t0 + 900, |_| Some(12.0));
             // Dropped without close, as a kill or hibernate leaves it.
         }
-        let h = History::open(Some(&db.0), limits());
+        let h = History::open_at(Some(&db.0), limits(), (t0 + 901) as f64);
         // Raw reached disk within RAW_WRITE_S of the last result.
         let kept = h.recent(&key(), usize::MAX).len() as u64;
         assert!(kept + RAW_WRITE_S >= 900, "{kept}");
@@ -1104,11 +1106,11 @@ mod tests {
         let db = TempDb::new("restart");
         let t0 = recent_start();
         {
-            let mut h = History::open(Some(&db.0), limits());
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
             feed(&mut h, t0, t0 + 250, |_| Some(5.0));
             h.close(t0 + 250);
         }
-        let mut h = History::open(Some(&db.0), limits());
+        let mut h = History::open_at(Some(&db.0), limits(), (t0 + 700) as f64);
         feed(&mut h, t0 + 700, t0 + 701, |_| Some(5.0));
         let day = h.series(&key(), Range::Day, t0 + 701, Aggregate::Max);
         let first = day.first().unwrap();

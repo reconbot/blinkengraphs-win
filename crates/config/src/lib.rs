@@ -33,8 +33,8 @@ pub struct Config {
 
 /// The Panel's width in points; only its height can be dragged.
 pub const PANEL_WIDTH: f32 = 460.0;
-/// The Panel's default height in points.
-pub const PANEL_HEIGHT: f32 = 760.0;
+/// The Panel's default height in points, when the screen has room for it.
+pub const PANEL_HEIGHT: f32 = 780.0;
 /// The shortest the Panel can be dragged.
 pub const PANEL_MIN_HEIGHT: f32 = 400.0;
 

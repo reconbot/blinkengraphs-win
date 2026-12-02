@@ -418,11 +418,10 @@ impl App {
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(egui::vec2(1920.0, 1080.0));
-        // Room for the taskbar and the gaps either side of the Panel.
-        let panel = egui::vec2(
-            config::PANEL_WIDTH,
-            self.config.panel_height(monitor.y - 88.0),
-        );
+        // The work area excludes the taskbar; less the 12-point gaps either side of the Panel.
+        let at = anchor.map(|r| (r.position.x as i32, r.position.y as i32));
+        let room = work_height(at).map_or(monitor.y - 88.0, |h| h / scale - 24.0);
+        let panel = egui::vec2(config::PANEL_WIDTH, self.config.panel_height(room));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(panel));
         self.height = panel.y;
         self.anchor = anchor;
@@ -609,6 +608,25 @@ impl App {
             self.error = Some(e.to_string());
         }
         *self.served.lock().unwrap() = self.config.clone();
+    }
+}
+
+/// The usable height, in physical pixels, of the monitor holding `at` (the primary one
+/// without it): the screen less the taskbar and any docked app bars.
+/// https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getmonitorinfow
+fn work_height(at: Option<(i32, i32)>) -> Option<f32> {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint},
+    };
+    let (x, y) = at.unwrap_or((0, 0));
+    unsafe {
+        let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..std::mem::zeroed()
+        };
+        (GetMonitorInfoW(m, &mut info) != 0).then(|| (info.rcWork.bottom - info.rcWork.top) as f32)
     }
 }
 
