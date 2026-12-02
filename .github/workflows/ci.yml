@@ -13,6 +13,9 @@ env:
 
 jobs:
   lint:
+    # A release-please release commit changes only the version and changelog of code that
+    # passed on its own merge; the release workflow builds it again (ADR 0027).
+    if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ')) }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -28,6 +31,9 @@ jobs:
 
   # The `spec` submodule is the pin; it must sit on a spec release tag.
   spec:
+    # A release-please release commit changes only the version and changelog of code that
+    # passed on its own merge; the release workflow builds it again (ADR 0027).
+    if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ')) }}"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -46,6 +52,9 @@ jobs:
         run: cargo test -p conformance
 
   windows:
+    # A release-please release commit changes only the version and changelog of code that
+    # passed on its own merge; the release workflow builds it again (ADR 0027).
+    if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ')) }}"
     runs-on: windows-latest
     strategy:
       matrix:
