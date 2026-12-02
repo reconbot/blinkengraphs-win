@@ -74,6 +74,21 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, export: &mut bool) ->
         .response
         .on_hover_text("How each point of a history graph sums up the samples it covers");
         ui.horizontal(|ui| {
+            ui.label("Panel height");
+            let dragged = config.panel_height.is_some();
+            ui.label(
+                RichText::new(if dragged {
+                    "as you dragged it"
+                } else {
+                    "default; drag the Panel's top or bottom edge"
+                })
+                .weak(),
+            );
+            if dragged && ui.small_button("Reset").clicked() {
+                config.panel_height = None;
+            }
+        });
+        ui.horizontal(|ui| {
             ui.label("Panel hotkey");
             ui.text_edit_singleline(&mut config.hotkey);
         });
@@ -193,7 +208,7 @@ fn version() -> String {
     format!("blinkengraphs {}", env!("CARGO_PKG_VERSION"))
 }
 
-const MONITOR_WIDTHS: [f32; 4] = [0.0, 44.0, 44.0, 44.0];
+const MONITOR_WIDTHS: [f32; 3] = [0.0, 64.0, 44.0];
 
 /// One card per Section: which Readouts each Surface shows.
 fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
@@ -233,8 +248,11 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
                     });
             });
         }
+        // Only one Surface is on the taskbar at a time, so only its Readouts are offered; the
+        // other keeps its own for when the user switches back.
+        let strip = config.surface == Surface::TaskbarStrip;
         crate::table_cells(ui, &MONITOR_WIDTHS, false, |i, ui| {
-            let h = ["", "Tray", "Strip", "Panel"][i];
+            let h = ["", if strip { "Strip" } else { "Tray icon" }, "Panel"][i];
             ui.label(RichText::new(h).small().weak());
         });
         let c = config.section_mut(section);
@@ -247,8 +265,8 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
                 0 => {
                     ui.label(r.label());
                 }
+                1 if strip => toggle(ui, &mut c.strip, r),
                 1 => toggle(ui, &mut c.tray, r),
-                2 => toggle(ui, &mut c.strip, r),
                 _ => toggle(ui, &mut c.panel, r),
             });
         }

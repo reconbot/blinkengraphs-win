@@ -27,7 +27,16 @@ pub struct Config {
     pub hotkey: String,
     pub history: HistoryConfig,
     pub pause_when_idle: bool,
+    /// The Panel's height in points once the user has dragged it; `None` is [`PANEL_HEIGHT`].
+    pub panel_height: Option<f32>,
 }
+
+/// The Panel's width in points; only its height can be dragged.
+pub const PANEL_WIDTH: f32 = 460.0;
+/// The Panel's default height in points.
+pub const PANEL_HEIGHT: f32 = 760.0;
+/// The shortest the Panel can be dragged.
+pub const PANEL_MIN_HEIGHT: f32 = 400.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -382,6 +391,15 @@ impl HistoryConfig {
 }
 
 impl Config {
+    /// The Panel's height in points: the dragged one, or the default, never taller than
+    /// `room` (the screen's height less the taskbar's) nor shorter than the minimum.
+    pub fn panel_height(&self, room: f32) -> f32 {
+        self.panel_height
+            .unwrap_or(PANEL_HEIGHT)
+            .min(room)
+            .max(PANEL_MIN_HEIGHT)
+    }
+
     /// What every Probe Group shares, from the merged defaults.
     pub fn probe_limits(&self) -> probe::Limits {
         let d = defaults::get();
@@ -461,6 +479,7 @@ impl Default for Config {
             hotkey: "Ctrl+Alt+B".into(),
             history: HistoryConfig::default(),
             pause_when_idle: true,
+            panel_height: None,
         }
     }
 }
@@ -761,6 +780,24 @@ mod tests {
         let c = Config::parse("[appearance]\nmode = \"dark\"\n").unwrap();
         assert_eq!(c.appearance.mode, Mode::Dark);
         assert_eq!(c.appearance.taskbar, Mode::System);
+    }
+
+    #[test]
+    fn the_panel_keeps_a_dragged_height_within_the_screen() {
+        let mut c = Config::default();
+        assert_eq!(c.panel_height(2000.0), PANEL_HEIGHT);
+        assert_eq!(c.panel_height(600.0), 600.0, "never taller than the screen");
+        c.panel_height = Some(900.0);
+        assert_eq!(c.panel_height(2000.0), 900.0);
+        c.panel_height = Some(100.0);
+        assert_eq!(c.panel_height(2000.0), PANEL_MIN_HEIGHT);
+        let text = Config {
+            panel_height: Some(812.0),
+            ..Config::default()
+        }
+        .to_toml();
+        assert_eq!(Config::parse(&text).unwrap().panel_height, Some(812.0));
+        assert_eq!(Config::parse("").unwrap().panel_height, None);
     }
 
     #[test]
