@@ -18,13 +18,16 @@ pub fn width(n: usize) -> f32 {
     n as f32 * (CELL_W + GAP) - GAP
 }
 
-/// One rounded cell per Section: graph behind, label top-left, value bottom-right.
+/// One rounded cell per Section: graph behind, label top-left, value bottom-right. `backed`
+/// fills each cell with the palette's background, for a palette whose shade isn't the
+/// taskbar's: dark colors on a light taskbar are unreadable without it.
 pub fn strip(
     cells: &[Cell],
     height: u32,
     scale: f32,
     font: Option<&FontRef>,
     pal: &Palette,
+    backed: bool,
 ) -> Image {
     let light = pal.shade == Taskbar::Light;
     let w = (width(cells.len()) * scale).ceil().max(1.0) as u32;
@@ -35,7 +38,9 @@ pub fn strip(
     for (i, c) in cells.iter().enumerate() {
         let x = (i as f32 * (CELL_W + GAP) * scale).round() as i32;
         let mut cell = Pixmap::new(cell_w, graph_h).unwrap();
-        cell.fill(if light {
+        cell.fill(if backed {
+            Color::from_rgba8(pal.bg.0, pal.bg.1, pal.bg.2, 0xff)
+        } else if light {
             Color::from_rgba8(0, 0, 0, 0x0c)
         } else {
             Color::from_rgba8(0xff, 0xff, 0xff, 0x0c)

@@ -41,6 +41,24 @@ pub fn cube_root(value: f64, max: f64) -> f32 {
     (value.max(0.0) / max).cbrt().min(1.0) as f32
 }
 
+/// `img` over an opaque square of the palette's background, for a tray icon whose palette
+/// shade isn't the taskbar's (see [`strip`]'s `backed`).
+pub fn backed(img: Image, pal: &Palette) -> Image {
+    let mut out = Pixmap::new(img.width(), img.height()).expect("non-zero size");
+    out.fill(tiny_skia::Color::from_rgba8(
+        pal.bg.0, pal.bg.1, pal.bg.2, 0xff,
+    ));
+    out.draw_pixmap(
+        0,
+        0,
+        img.as_ref(),
+        &tiny_skia::PixmapPaint::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    out
+}
+
 pub fn meter(section: Section, meter: &Meter, px: u32, pal: &Palette) -> Image {
     let mut img = Pixmap::new(px, px).expect("non-zero size");
     let h = px as f32;
