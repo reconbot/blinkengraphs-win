@@ -56,25 +56,71 @@ pub enum Shade {
     Light,
 }
 
+/// A Theme (spec `CONTEXT.md`): a named set of colors. Ids are the spec's file names in
+/// `tokens/themes/`; High contrast and Color-blind safe are this app's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Preset {
     #[default]
+    #[serde(rename = "blinkengraphs", alias = "default")]
     Default,
     HighContrast,
     /// Okabe–Ito hues, distinguishable with the common color-vision deficiencies.
     ColorBlind,
+    Hacker,
+    Miami,
+    Solarized,
+    Kanagawa,
+    Nord,
+    Everforest,
+    CatppuccinFrappe,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::Default, Preset::HighContrast, Preset::ColorBlind];
+    pub const ALL: [Preset; 10] = [
+        Preset::Default,
+        Preset::HighContrast,
+        Preset::ColorBlind,
+        Preset::Hacker,
+        Preset::Miami,
+        Preset::Solarized,
+        Preset::Kanagawa,
+        Preset::Nord,
+        Preset::Everforest,
+        Preset::CatppuccinFrappe,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Preset::Default => "Default",
+            Preset::Default => "blinkengraphs",
             Preset::HighContrast => "High contrast",
             Preset::ColorBlind => "Color-blind safe",
+            Preset::Hacker => "Hacker",
+            Preset::Miami => "Miami",
+            Preset::Solarized => "Solarized",
+            Preset::Kanagawa => "Kanagawa",
+            Preset::Nord => "Nord",
+            Preset::Everforest => "Everforest",
+            Preset::CatppuccinFrappe => "Catppuccin Frappé",
         }
+    }
+
+    /// The spec Theme file, for the Themes the spec ships.
+    fn spec_file(self) -> Option<&'static str> {
+        Some(match self {
+            Preset::Hacker => include_str!("../../../spec/tokens/themes/hacker.tokens.json"),
+            Preset::Miami => include_str!("../../../spec/tokens/themes/miami.tokens.json"),
+            Preset::Solarized => include_str!("../../../spec/tokens/themes/solarized.tokens.json"),
+            Preset::Kanagawa => include_str!("../../../spec/tokens/themes/kanagawa.tokens.json"),
+            Preset::Nord => include_str!("../../../spec/tokens/themes/nord.tokens.json"),
+            Preset::Everforest => {
+                include_str!("../../../spec/tokens/themes/everforest.tokens.json")
+            }
+            Preset::CatppuccinFrappe => {
+                include_str!("../../../spec/tokens/themes/catppuccin-frappe.tokens.json")
+            }
+            Preset::Default | Preset::HighContrast | Preset::ColorBlind => return None,
+        })
     }
 }
 
@@ -105,10 +151,14 @@ pub struct Palette {
     pub field: Rgb,
     pub text: Rgb,
     pub text_weak: Rgb,
+    themed: bool,
 }
 
 impl Palette {
     pub fn new(preset: Preset, shade: Shade, overrides: &Overrides) -> Self {
+        if let Some(file) = preset.spec_file() {
+            return Palette::from_theme(file, shade, overrides);
+        }
         let light = shade == Shade::Light;
         let h = Rgb::hex;
         let pick = |dark: u32, lite: u32| h(if light { lite } else { dark });
@@ -180,6 +230,7 @@ impl Palette {
                     pick(0xe0e0e0, 0x424242),
                 ],
             ),
+            _ => unreachable!("spec Themes returned above"),
         };
         let mut p = Palette {
             shade,
@@ -198,11 +249,86 @@ impl Palette {
             field: pick(0x0e1116, 0xe8ebf0),
             text: token(shade, "surface.text"),
             text_weak: token(shade, "surface.text-weak"),
+            themed: false,
         };
         for (s, c) in &overrides.sections {
             p.sections[index(*s)] = *c;
         }
         p
+    }
+
+    /// A spec Theme file (spec `tokens/README.md`, Themes). With a `shade` the Theme lacks it
+    /// draws its only appearance, so `shade` on the result is the one actually drawn.
+    fn from_theme(file: &str, shade: Shade, overrides: &Overrides) -> Self {
+        let theme: serde_json::Value = serde_json::from_str(file).expect("spec theme");
+        let name = |s: Shade| if s == Shade::Light { "light" } else { "dark" };
+        let other = if shade == Shade::Light {
+            Shade::Dark
+        } else {
+            Shade::Light
+        };
+        let shade = if theme.get(name(shade)).is_some() {
+            shade
+        } else {
+            other
+        };
+        let colors = &theme[name(shade)]["color"];
+        // A path the Theme lacks takes the blinkengraphs value (spec tokens/README.md).
+        let c = |path: &str| {
+            path.split('.').fold(colors, |v, k| &v[k])["$value"]
+                .as_str()
+                .and_then(|h| Rgb::try_from(h.to_string()).ok())
+                .unwrap_or_else(|| token(shade, path))
+        };
+        let sections = Section::ALL.map(|x| c(&format!("section.{}", key(x))));
+        let (bg, card, text) = (
+            c("surface.background"),
+            c("surface.card"),
+            c("surface.text"),
+        );
+        let mut p = Palette {
+            shade,
+            sections,
+            upload: c("section.upload"),
+            loss: c("loss"),
+            ok: c("severity.ok"),
+            warn: c("severity.warn"),
+            crit: c("severity.crit"),
+            // Probe colors: the Theme's own hues, in the order the default series uses.
+            series: [
+                c("section.latency"),
+                c("section.cpu"),
+                c("section.upload"),
+                c("section.memory"),
+                c("section.disk"),
+                c("severity.warn"),
+                c("section.network"),
+                c("surface.text-weak"),
+            ],
+            probes: overrides.probes.clone(),
+            bg,
+            card,
+            card_edge: c("surface.card-edge"),
+            faint: mix(card, text, 0.05),
+            field: if shade == Shade::Light {
+                mix(bg, text, 0.05)
+            } else {
+                mix(bg, Rgb(0, 0, 0), 0.3)
+            },
+            text,
+            text_weak: c("surface.text-weak"),
+            themed: true,
+        };
+        for (s, c) in &overrides.sections {
+            p.sections[index(*s)] = *c;
+        }
+        p
+    }
+
+    /// Whether this came from a spec Theme file, whose widget colors the Panel derives
+    /// instead of using the blinkengraphs blues.
+    pub fn themed(&self) -> bool {
+        self.themed
     }
 
     pub fn section(&self, s: Section) -> Rgb {
@@ -220,6 +346,12 @@ impl Palette {
     pub fn series(&self, i: usize) -> Rgb {
         self.series[i % self.series.len()]
     }
+}
+
+/// `a` moved `t` of the way to `b`.
+pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
 }
 
 fn key(s: Section) -> &'static str {
@@ -285,5 +417,36 @@ mod tests {
         assert_eq!(p.section(Section::Cpu), Rgb::hex(0x123456));
         assert_eq!(p.probe("icmp 1.1.1.1", 3), Rgb::hex(0xabcdef));
         assert_eq!(p.probe("icmp 8.8.8.8", 1), p.series(1));
+    }
+
+    #[test]
+    fn every_theme_draws_its_spec_colors() {
+        for p in Preset::ALL {
+            for shade in [Shade::Dark, Shade::Light] {
+                let pal = Palette::new(p, shade, &Overrides::default());
+                assert_ne!(pal.text, pal.bg, "{p:?} {shade:?}");
+            }
+        }
+        let nord = Palette::new(Preset::Nord, Shade::Dark, &Overrides::default());
+        assert_eq!(nord.bg, Rgb::hex(0x2e3440));
+        assert_eq!(nord.section(Section::Cpu), Rgb::hex(0x88c0d0));
+    }
+
+    #[test]
+    fn a_dark_only_theme_stays_dark_under_light() {
+        let p = Palette::new(Preset::Hacker, Shade::Light, &Overrides::default());
+        assert_eq!(p.shade, Shade::Dark);
+        let s = Palette::new(Preset::Solarized, Shade::Light, &Overrides::default());
+        assert_eq!((s.shade, s.bg), (Shade::Light, Rgb::hex(0xfdf6e3)));
+    }
+
+    #[test]
+    fn theme_ids_are_the_spec_file_names() {
+        let id = |p: Preset| serde_json::to_string(&p).unwrap();
+        assert_eq!(id(Preset::Default), "\"blinkengraphs\"");
+        assert_eq!(id(Preset::CatppuccinFrappe), "\"catppuccin-frappe\"");
+        // Configs written before Themes said "default".
+        let old: Preset = serde_json::from_str("\"default\"").unwrap();
+        assert_eq!(old, Preset::Default);
     }
 }

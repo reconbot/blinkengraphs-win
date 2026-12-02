@@ -123,7 +123,7 @@ fn blit(dst: &mut Pixmap, src: &Pixmap, x: u32, y: u32, scale: u32) {
 const NOW: u64 = 1_800_000_000;
 
 fn panels(out: &std::path::Path) -> Vec<(String, String)> {
-    use panel::{Panel, Range, Tab, View};
+    use panel::{Range, Tab};
     let mut shots = Vec::new();
     let targets = [
         ("isp-loss", Tab::Overview, Range::Min1),
@@ -133,72 +133,128 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         ("idle", Tab::Settings, Range::Min1),
     ];
     for (name, tab, range) in targets {
-        let s = fixtures::all()
-            .into_iter()
-            .find(|s| s.name == name)
-            .unwrap();
-        let mut h = history::History::open(None, config::Config::default().history_limits());
-        fixtures::populate(&mut h, &s, NOW);
-        let order = engine::probe_order(&config::Config::default());
-        let findings = engine::diagnose(&h, &engine::Network::default(), NOW, &order, &[]);
-        let processes = fixtures::processes();
-        // Documentation addresses (RFC 5737, RFC 3849), as the screenshots show no real network.
-        let public = [
-            probe::public::Reading::Agree {
-                address: "198.51.100.7".parse().unwrap(),
-                asn: Some("64500".into()),
-            },
-            probe::public::Reading::None,
-        ];
-        let adapters = vec!["Wi-Fi".to_string(), "Ethernet".to_string()];
-        let mut config = config::Config::default();
-        let mut panel = Panel::default();
-        panel.tab = tab;
-        panel.range = range;
-        let mut themed = false;
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(
-                460.0,
-                if tab == Tab::Settings { 2400.0 } else { 1080.0 },
-            ))
-            .with_pixels_per_point(2.0)
-            .allow_missing_glyphs()
-            .with_accessibility_check(false)
-            .wgpu()
-            .build_ui(|ui| {
-                if !themed {
-                    panel::theme::install(ui.ctx());
-                    themed = true;
-                }
-                let view = View {
-                    history: &h,
-                    findings: &findings,
-                    processes: &processes,
-                    adapters: &adapters,
-                    links: &[],
-                    public: Some(&public),
-                    now: NOW,
-                    elevated: false,
-                    config_error: None,
-                    notice: None,
-                };
-                panel.show(ui, &view, &mut config);
-            });
-        harness.run_steps(4);
+        let height = if tab == Tab::Settings { 2400.0 } else { 1080.0 };
+        let img = panel_image(name, tab, range, config::Config::default(), height, 2.0);
         let suffix = if range == Range::Min1 {
             String::new()
         } else {
             format!("-{range:?}")
         };
         let file = format!("panel-{name}-{tab:?}{suffix}.png").to_lowercase();
-        harness
-            .render()
-            .expect("wgpu render")
-            .save(out.join(&file))
-            .unwrap();
-        shots.push((file, format!("{tab:?} · {} · {range:?}", s.caption)));
+        img.save(out.join(&file)).unwrap();
+        let caption = fixtures::all()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .caption;
+        shots.push((file, format!("{tab:?} · {caption} · {range:?}")));
     }
+    let (file, caption) = themes(out);
+    shots.push((file, caption));
     shots
+}
+
+/// The Overview in every Theme, side by side; Solarized twice, dark then light.
+fn themes(out: &std::path::Path) -> (String, String) {
+    use config::Mode;
+    use palette::Preset;
+    let (w, h, cols) = (460u32, 640u32, 4u32);
+    let choices: Vec<(Preset, Mode)> = Preset::ALL
+        .into_iter()
+        .flat_map(|p| {
+            let light = (p == Preset::Solarized).then_some((p, Mode::Light));
+            std::iter::once((p, Mode::Dark)).chain(light)
+        })
+        .collect();
+    let rows = (choices.len() as u32).div_ceil(cols);
+    let mut sheet =
+        image::RgbaImage::from_pixel(cols * w, rows * h, image::Rgba([0x80, 0x80, 0x80, 0xff]));
+    for (i, (theme, mode)) in choices.iter().enumerate() {
+        let mut config = config::Config::default();
+        config.appearance.theme = *theme;
+        config.appearance.mode = *mode;
+        let img = panel_image(
+            "isp-loss",
+            panel::Tab::Overview,
+            panel::Range::Min1,
+            config,
+            h as f32,
+            1.0,
+        );
+        let (x, y) = (i as u32 % cols * w, i as u32 / cols * h);
+        image::imageops::overlay(&mut sheet, &img, x as i64, y as i64);
+    }
+    let names: Vec<String> = choices
+        .iter()
+        .map(|(p, m)| match (p, m) {
+            (Preset::Solarized, Mode::Light) => "Solarized light".to_string(),
+            (Preset::Solarized, _) => "Solarized dark".to_string(),
+            _ => p.label().to_string(),
+        })
+        .collect();
+    let file = "panel-themes.png".to_string();
+    sheet.save(out.join(&file)).unwrap();
+    (file, format!("Themes, left to right: {}", names.join(", ")))
+}
+
+fn panel_image(
+    name: &str,
+    tab: panel::Tab,
+    range: panel::Range,
+    mut config: config::Config,
+    height: f32,
+    pixels_per_point: f32,
+) -> image::RgbaImage {
+    use panel::{Panel, View};
+    let s = fixtures::all()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap();
+    let mut h = history::History::open(None, config.history_limits());
+    fixtures::populate(&mut h, &s, NOW);
+    let order = engine::probe_order(&config);
+    let findings = engine::diagnose(&h, &engine::Network::default(), NOW, &order, &[]);
+    let processes = fixtures::processes();
+    // Documentation addresses (RFC 5737, RFC 3849), as the screenshots show no real network.
+    let public = [
+        probe::public::Reading::Agree {
+            address: "198.51.100.7".parse().unwrap(),
+            asn: Some("64500".into()),
+        },
+        probe::public::Reading::None,
+    ];
+    let adapters = vec!["Wi-Fi".to_string(), "Ethernet".to_string()];
+    let mut panel = Panel::default();
+    panel.tab = tab;
+    panel.range = range;
+    let mut themed = false;
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(460.0, height))
+        .with_pixels_per_point(pixels_per_point)
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_ui(|ui| {
+            if !themed {
+                panel::theme::install(ui.ctx());
+                themed = true;
+            }
+            let view = View {
+                history: &h,
+                findings: &findings,
+                processes: &processes,
+                adapters: &adapters,
+                links: &[],
+                public: Some(&public),
+                now: NOW,
+                elevated: false,
+                config_error: None,
+                notice: None,
+            };
+            panel.show(ui, &view, &mut config);
+        });
+    harness.run_steps(4);
+    harness.render().expect("wgpu render")
 }
 
 fn font_bytes() -> Option<Vec<u8>> {
