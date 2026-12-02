@@ -58,7 +58,8 @@ $n = 0; $last = ''; $same = 0; $label = ''
 foreach ($i in 1..120) {
   Start-Sleep -Milliseconds 800
   $win = Setup-Window
-  if (-not $win) { break }
+  # The window is briefly absent between dialogs (seen between Ready and Progress); only msiexec exiting ends the run.
+  if (-not $win) { if ($proc.HasExited) { break } else { continue } }
   $names = ($win.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) |
     ForEach-Object { $_.Current.Name }) -join '|'
   $finish = Find $win 'Finish'
@@ -89,7 +90,7 @@ foreach ($i in 1..120) {
     if (Enabled $e) { Click $e; break }
   }
 }
-if (-not $proc.WaitForExit(120000)) { throw 'installer still running after Finish' }
+if (-not $proc.WaitForExit(120000)) { Get-Content gui.log -Tail 40 -ErrorAction SilentlyContinue; throw 'installer still running after Finish' }
 if ($proc.ExitCode -ne 0) { Get-Content gui.log -Tail 60; throw "msiexec exited $($proc.ExitCode)" }
 $exe = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs-tray.exe"
 if (-not (Test-Path $exe)) { throw "GUI install did not create $exe" }
