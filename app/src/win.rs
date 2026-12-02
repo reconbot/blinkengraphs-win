@@ -33,8 +33,6 @@ use windows_sys::Win32::{
     },
 };
 
-const PANEL: egui::Vec2 = egui::vec2(460.0, 760.0);
-
 enum UiEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
@@ -71,9 +69,13 @@ pub fn run() {
     let (config, error) = Config::load(&path);
     let viewport = egui::ViewportBuilder::default()
         .with_title("blinkengraphs")
-        .with_inner_size(PANEL)
+        .with_inner_size([config::PANEL_WIDTH, config::PANEL_HEIGHT])
+        // Height only: the edge handles in `draw` start the resize, and the cards are laid out
+        // for one width.
+        .with_resizable(true)
+        .with_min_inner_size([config::PANEL_WIDTH, config::PANEL_MIN_HEIGHT])
+        .with_max_inner_size([config::PANEL_WIDTH, 100_000.0])
         .with_decorations(false)
-        .with_resizable(false)
         .with_taskbar(false)
         .with_always_on_top()
         .with_visible(false)
@@ -179,6 +181,10 @@ pub(crate) struct App {
     export: Arc<Mutex<Option<String>>>,
     /// The Config the command line's `status` reads.
     served: Arc<Mutex<Config>>,
+    /// Where the Panel last opened, to reopen it there at a new height.
+    anchor: Option<Rect>,
+    /// The height the Panel was last given, in points; a different one is the user's drag.
+    height: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -281,6 +287,8 @@ impl App {
             db,
             export: Arc::default(),
             served,
+            anchor: None,
+            height: config::PANEL_HEIGHT,
         };
         app.apply_visibility();
         app.register_hotkey();
@@ -410,23 +418,31 @@ impl App {
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(egui::vec2(1920.0, 1080.0));
+        // Room for the taskbar and the gaps either side of the Panel.
+        let panel = egui::vec2(
+            config::PANEL_WIDTH,
+            self.config.panel_height(monitor.y - 88.0),
+        );
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(panel));
+        self.height = panel.y;
+        self.anchor = anchor;
         let (x, y) = match anchor {
             Some(r) => {
                 let cx = (r.position.x as f32 + r.size.width as f32 / 2.0) / scale;
                 let top = r.position.y as f32 / scale;
                 (
-                    cx - PANEL.x / 2.0,
+                    cx - panel.x / 2.0,
                     if top > monitor.y / 2.0 {
-                        top - PANEL.y - 12.0
+                        top - panel.y - 12.0
                     } else {
                         top + r.size.height as f32 / scale + 12.0
                     },
                 )
             }
-            None => (monitor.x - PANEL.x - 16.0, monitor.y - PANEL.y - 64.0),
+            None => (monitor.x - panel.x - 16.0, monitor.y - panel.y - 64.0),
         };
         let pos = egui::pos2(
-            x.clamp(8.0, (monitor.x - PANEL.x - 8.0).max(8.0)),
+            x.clamp(8.0, (monitor.x - panel.x - 8.0).max(8.0)),
             y.max(8.0),
         );
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
@@ -438,6 +454,7 @@ impl App {
     }
 
     fn hide(&mut self, ctx: &egui::Context) {
+        self.keep_dragged_height(ctx);
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         self.visible = false;
         self.engine.send(Command::PanelOpen(false));
@@ -506,7 +523,10 @@ impl App {
                 UiEvent::Hotkey(_) => {}
                 UiEvent::StripClick => self.toggle(ctx, None),
                 UiEvent::Relaunched => self.show(ctx, None, None),
-                UiEvent::EndSession | UiEvent::Quit => self.quit(),
+                UiEvent::EndSession | UiEvent::Quit => {
+                    self.keep_dragged_height(ctx);
+                    self.quit()
+                }
             }
         }
         self.redraw_icons();
@@ -539,11 +559,17 @@ impl App {
             config_error: self.error.as_deref(),
             notice: notice.as_deref(),
         };
+        let dragged = self.config.panel_height;
         let actions = self.panel.show(ui, &view, &mut self.config);
         drop(s);
+        resize_handles(ui);
         for a in actions {
             match a {
                 Action::ConfigChanged => {
+                    if dragged.is_some() && self.config.panel_height.is_none() {
+                        // Reset in Settings: back to the default height, in place.
+                        self.show(ui.ctx(), self.anchor, None);
+                    }
                     if let Err(e) = self.config.save(&self.path) {
                         self.error = Some(e.to_string());
                     }
@@ -555,11 +581,61 @@ impl App {
                     self.drawn_samples = u64::MAX;
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
-                Action::Quit => self.quit(),
+                Action::Quit => {
+                    self.keep_dragged_height(ui.ctx());
+                    self.quit()
+                }
             }
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hide(ui.ctx());
+        }
+    }
+
+    /// Saves the height the user dragged the Panel to, if it differs from the one it was given.
+    fn keep_dragged_height(&mut self, ctx: &egui::Context) {
+        if !self.visible {
+            return;
+        }
+        let Some(h) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height())) else {
+            return;
+        };
+        if (h - self.height).abs() < 1.0 {
+            return;
+        }
+        self.height = h;
+        self.config.panel_height = Some(h.round());
+        if let Err(e) = self.config.save(&self.path) {
+            self.error = Some(e.to_string());
+        }
+        *self.served.lock().unwrap() = self.config.clone();
+    }
+}
+
+/// Thin bands along the Panel's top and bottom edges that start a resize, as a window frame's
+/// edges would. The Panel has no frame, so Windows offers none of its own.
+fn resize_handles(ui: &mut egui::Ui) {
+    use egui::{CursorIcon, ResizeDirection, Sense};
+    let r = ui.ctx().content_rect();
+    let band = 5.0;
+    for (edge, dir) in [
+        (
+            egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + band)),
+            ResizeDirection::North,
+        ),
+        (
+            egui::Rect::from_min_max(egui::pos2(r.min.x, r.max.y - band), r.max),
+            ResizeDirection::South,
+        ),
+    ] {
+        let id = egui::Id::unique(("panel-resize", dir == ResizeDirection::North));
+        let resp = ui.interact(edge, id, Sense::drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        }
+        if resp.drag_started() {
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::BeginResize(dir));
         }
     }
 }
