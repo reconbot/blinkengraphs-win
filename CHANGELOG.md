@@ -1,5 +1,26 @@
 # Changelog
 
+## [5.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v4.2.1...v5.0.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* release asset names carry the version, and main-latest is replaced by per-push prereleases.
+* the portable download is now a zip holding both programs, and the tray's process is blinkengraphs-tray.exe.
+
+### Features
+
+* blinkengraphs.exe is now a command line that starts the tray and reads its status over a pipe ([#63](https://github.com/reconbot/blinkengraphs-win/issues/63)) ([8746946](https://github.com/reconbot/blinkengraphs-win/commit/87469466be600ee4ded59c507188090de973a570))
+* drag the Panel taller or shorter and it remembers; Settings shows only the active Surface's Readouts ([#67](https://github.com/reconbot/blinkengraphs-win/issues/67)) ([8ec4c3e](https://github.com/reconbot/blinkengraphs-win/commit/8ec4c3e9c99f9c6fcf6dadbb5ac42e1a852639ba))
+* one version for the app, the MSI, the file names and the tag; a prerelease per push replaces main-latest ([#71](https://github.com/reconbot/blinkengraphs-win/issues/71)) ([40036f8](https://github.com/reconbot/blinkengraphs-win/commit/40036f87db042b1e5cb9ef0c48aa1c1f8a1fd2b1))
+* the Panel always opens on Overview; signing setup uses a managed identity ([#69](https://github.com/reconbot/blinkengraphs-win/issues/69)) ([0f95a06](https://github.com/reconbot/blinkengraphs-win/commit/0f95a064d641e4265ae049aca1eb5687a797cc2f))
+* the Panel opens 780 points tall, or as tall as the screen's work area allows ([#68](https://github.com/reconbot/blinkengraphs-win/issues/68)) ([97a9cfd](https://github.com/reconbot/blinkengraphs-win/commit/97a9cfd72fed62cd4e38c37404e1173457b439fc))
+
+
+### Bug Fixes
+
+* signing logs in to Azure without a subscription ([#70](https://github.com/reconbot/blinkengraphs-win/issues/70)) ([6daf0e9](https://github.com/reconbot/blinkengraphs-win/commit/6daf0e9c21ec25a3d823d075f440c2e63236c3f2))
+
 ## [4.2.1](https://github.com/reconbot/blinkengraphs-win/compare/v4.2.0...v4.2.1) (2026-11-23)
 
 
