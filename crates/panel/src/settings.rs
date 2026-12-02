@@ -230,6 +230,34 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
     *config != before
 }
 
+/// The Gateway and System DNS presets, offered under a Target cell while its text matches
+/// (`model::target_presets`). The popup is wider than the cell, which is narrow.
+fn preset_popup(edit: &egui::Response, text: &str) -> Option<Target> {
+    use egui::{Popup, PopupCloseBehavior, SetOpenCommand};
+    let presets = model::target_presets(text);
+    let open = if presets.is_empty() {
+        Some(SetOpenCommand::Bool(false))
+    } else if edit.gained_focus() || edit.changed() {
+        Some(SetOpenCommand::Bool(true))
+    } else {
+        None
+    };
+    let mut picked = None;
+    Popup::from_response(edit)
+        .open_memory(open)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .width(200.0)
+        .show(|ui| {
+            for p in presets {
+                let label = RichText::new(format!("{}    {}", p.name, p.keyword));
+                if ui.selectable_label(false, label).clicked() {
+                    picked = Some(p.target);
+                }
+            }
+        });
+    picked
+}
+
 /// A button that asks before it acts: the first click shows `question` with `yes` and Cancel
 /// beneath it, and only `yes` returns true.
 fn confirmed(ui: &mut Ui, label: &str, question: &str, yes: &str) -> bool {
@@ -520,11 +548,15 @@ fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>
             crate::table_cells(ui, &WIDTHS, ri % 2 == 1, |i, ui| match i {
                 0 => {
                     let mut text = row.target.to_string();
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY))
-                        .changed()
-                    {
-                        row.target = Target::from(text);
+                    let edit =
+                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
+                    if edit.changed() {
+                        row.target = Target::from(text.clone());
+                    }
+                    if let Some(t) = preset_popup(&edit, &text) {
+                        row.target = t;
+                        // These Targets can't run a Hop Trace.
+                        row.trace = false;
                     }
                 }
                 1 => {
@@ -618,5 +650,80 @@ mod tests {
         assert_eq!(probe_port(false, 443), None);
         assert_eq!(probe_port(true, 443), Some(443));
         assert_eq!(probe_port(true, 0), None);
+    }
+
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn typing_gate_offers_gateway_and_picking_it_saves_gateway() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(320.0, 240.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, target: &mut Target| {
+                    let mut text = target.to_string();
+                    let edit = ui.add(egui::TextEdit::singleline(&mut text));
+                    if edit.changed() {
+                        *target = Target::from(text.clone());
+                    }
+                    if let Some(t) = preset_popup(&edit, &text) {
+                        *target = t;
+                    }
+                },
+                Target::from(String::new()),
+            );
+        harness.run();
+        assert!(
+            harness.query_by_label_contains("Gateway").is_none(),
+            "closed until focused"
+        );
+        let field = harness.get_by_role(Role::TextInput);
+        field.focus();
+        field.type_text("gate");
+        harness.run();
+        assert!(harness.query_by_label_contains("System DNS").is_none());
+        harness.get_by_label_contains("Gateway").click();
+        harness.run();
+        assert_eq!(*harness.state(), Target::Gateway);
+        assert_eq!(harness.state().to_string(), "gateway");
+        assert!(
+            harness.query_by_label_contains("Gateway").is_none(),
+            "closes once picked"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_button_acts_only_after_its_confirmation() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(420.0, 200.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, done: &mut u32| {
+                    if confirmed(ui, "Clear history", "Delete it all?", "Delete history") {
+                        *done += 1;
+                    }
+                },
+                0u32,
+            );
+        harness.run();
+        harness.get_by_label("Clear history").click();
+        harness.run();
+        assert_eq!(*harness.state(), 0, "the first click only asks");
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert_eq!(*harness.state(), 0);
+        assert!(
+            harness.query_by_label("Delete history").is_none(),
+            "Cancel closes it"
+        );
+        harness.get_by_label("Clear history").click();
+        harness.run();
+        harness.get_by_label("Delete history").click();
+        harness.run();
+        assert_eq!(*harness.state(), 1, "confirming acts once");
+        assert!(harness.query_by_label("Delete history").is_none());
     }
 }

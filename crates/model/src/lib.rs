@@ -290,6 +290,37 @@ pub enum Target {
     Name(String),
 }
 
+/// A Target with a keyword, offered while typing one (issue #50).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetPreset {
+    pub name: &'static str,
+    pub keyword: &'static str,
+    pub target: Target,
+}
+
+/// The presets that complete `typed`: case-insensitive prefix of the keyword or the name. An
+/// empty field offers all; a finished keyword offers none. As blinkengraphs-ios does.
+pub fn target_presets(typed: &str) -> Vec<TargetPreset> {
+    let q = typed.trim().to_lowercase();
+    [
+        TargetPreset {
+            name: "Gateway",
+            keyword: "gateway",
+            target: Target::Gateway,
+        },
+        TargetPreset {
+            name: "System DNS",
+            keyword: "system-dns",
+            target: Target::SystemResolver,
+        },
+    ]
+    .into_iter()
+    .filter(|p| {
+        q != p.keyword && (p.keyword.starts_with(&q) || p.name.to_lowercase().starts_with(&q))
+    })
+    .collect()
+}
+
 impl std::fmt::Display for Target {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -510,5 +541,32 @@ pub fn rtt_text(ms: f64) -> String {
         "< 1 ms".into()
     } else {
         format!("{ms:.0} ms")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_offers_the_preset_targets() {
+        let names = |q: &str| -> Vec<&str> { target_presets(q).iter().map(|p| p.name).collect() };
+        assert_eq!(
+            names(""),
+            ["Gateway", "System DNS"],
+            "an empty field offers both"
+        );
+        assert_eq!(names("gate"), ["Gateway"]);
+        assert_eq!(names("GaTe"), ["Gateway"], "case doesn't matter");
+        assert_eq!(names("sys"), ["System DNS"]);
+        assert_eq!(names("system d"), ["System DNS"], "matches the name too");
+        assert_eq!(names("  sys"), ["System DNS"]);
+        assert!(
+            names("gateway").is_empty(),
+            "a finished keyword offers none"
+        );
+        assert!(names("system-dns").is_empty());
+        assert!(names("1.1.1.1").is_empty());
+        assert_eq!(target_presets("gate")[0].target, Target::Gateway);
     }
 }
