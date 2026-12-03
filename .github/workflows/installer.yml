@@ -146,8 +146,13 @@ jobs:
           if (Tray) { throw 'quit left the tray running' }
           $ping = & $cli ping 127.0.0.1 --count 2 --plain | Out-String
           if ($LASTEXITCODE -ne 0 -or $ping -notmatch 'Loss%') { throw "ping exited $LASTEXITCODE`n$ping" }
-          $ping = & $cli ping 127.0.0.1 --count 1 --json | Select-Object -Last 1 | ConvertFrom-Json
-          if ($ping.report[0].stats.sent -ne 1) { throw 'ping --json reported no round' }
+          $out = & $cli ping 127.0.0.1 --count 1 --json | Out-String
+          $reply = $out -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.kind -eq 'icmp' }
+          if ($reply.result -ne 'answered' -or $reply.target -ne 'icmp://127.0.0.1') { throw "ping --json wrote no answered reply record`n$out" }
+          $log = Join-Path $env:RUNNER_TEMP 'ping.csv'
+          & $cli ping 127.0.0.1 --count 1 --plain --log $log | Out-Null
+          $out = & $cli ping 127.0.0.1 --count 1 --plain --log $log | Out-String
+          if ($out -notmatch '127\.0\.0\.1.*\s2\s') { throw "ping --log replayed nothing`n$out`n$(Get-Content $log)" }
           # With no tray, set edits config.toml.
           & $cli set --hotkey=Ctrl+Alt+K
           if ((& $cli get hotkey) -ne 'Ctrl+Alt+K') { throw 'set without a tray did not change config.toml' }
