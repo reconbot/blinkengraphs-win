@@ -27,6 +27,11 @@ usage: blinkengraphs [command]
                               FILTERS: --since T --until T (T is an age like 24h or 7d, or a
                               UTC date like 2026-12-01T09:30), --series GLOB (repeatable),
                               --resolution 5m|1h|1d
+  set --KEY=VALUE ... [--reset=KEY ...]
+                              change settings by dotted key (`get` lists them), such as
+                              --appearance.theme=nord --updates.prereleases=true; the running
+                              tray applies and saves them, else config.toml changes
+  get [KEY ...] [--json]      every setting, or the ones named
   version                     this command line's version, and the running tray's
   update [--check] [--yes] [--prerelease]
                               install a newer release from GitHub after asking; --check only
@@ -51,6 +56,14 @@ enum Cmd {
     Export(data::Export),
     Series {
         query: data::Query,
+        json: bool,
+    },
+    Set {
+        set: Vec<(String, String)>,
+        reset: Vec<String>,
+    },
+    Get {
+        keys: Vec<String>,
         json: bool,
     },
     Version,
@@ -142,6 +155,32 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
             }
             Cmd::Series { query, json }
         }
+        "set" => {
+            let (mut set, mut reset) = (Vec::new(), Vec::new());
+            for a in &rest {
+                let kv = a
+                    .strip_prefix("--")
+                    .and_then(|a| a.split_once('='))
+                    .filter(|(k, _)| !k.is_empty())
+                    .ok_or(format!("{a}: write settings as --key=value\n\n{USAGE}"))?;
+                match kv {
+                    ("reset", k) => reset.push(k.to_string()),
+                    (k, v) => set.push((k.to_string(), v.to_string())),
+                }
+            }
+            if set.is_empty() && reset.is_empty() {
+                return Err(format!("set needs --key=value\n\n{USAGE}"));
+            }
+            Cmd::Set { set, reset }
+        }
+        "get" => {
+            let json = rest.iter().any(|a| a == "--json");
+            let keys: Vec<String> = rest.iter().filter(|a| *a != "--json").cloned().collect();
+            if let Some(bad) = keys.iter().find(|k| k.starts_with('-')) {
+                return Err(format!("unknown argument {bad}\n\n{USAGE}"));
+            }
+            Cmd::Get { keys, json }
+        }
         "update" => {
             let (mut check, mut yes, mut prerelease) = (false, false, false);
             for a in &rest {
@@ -162,6 +201,42 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
         "quit" => Cmd::Quit,
         "help" | "--help" | "-h" | "/?" => Cmd::Help,
         other => return Err(format!("unknown command {other}\n\n{USAGE}")),
+    })
+}
+
+/// `get`'s output: every setting as TOML (or JSON), one value bare, several as `key = value`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn settings_text(config: &config::Config, keys: &[String], json: bool) -> Result<String, String> {
+    let values: Vec<(String, config::keys::Value)> = if keys.is_empty() {
+        vec![(String::new(), config.get("")?)]
+    } else {
+        keys.iter()
+            .map(|k| Ok((k.clone(), config.get(k)?)))
+            .collect::<Result<_, String>>()?
+    };
+    if json {
+        let v = if keys.is_empty() {
+            serde_json::to_value(&values[0].1)
+        } else {
+            serde_json::to_value(
+                values
+                    .iter()
+                    .cloned()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            )
+        }
+        .map_err(|e| e.to_string())?;
+        return Ok(format!("{v}\n"));
+    }
+    Ok(match values.as_slice() {
+        [(_, v)] => {
+            let s = config::keys::show(v);
+            if s.ends_with('\n') { s } else { s + "\n" }
+        }
+        many => many
+            .iter()
+            .map(|(k, v)| format!("{k} = {}\n", config::keys::show(v)))
+            .collect(),
     })
 }
 
@@ -258,6 +333,7 @@ fn notice_is_noise(cmd: &Cmd) -> bool {
             | Cmd::Watch { .. }
             | Cmd::Update { .. }
             | Cmd::Series { json: true, .. }
+            | Cmd::Get { json: true, .. }
     ) || matches!(cmd, Cmd::Export(e) if e.path.as_deref() == Some("-"))
 }
 
@@ -268,7 +344,7 @@ fn notice() {
     if !(std::io::stdout().is_terminal() && std::io::stderr().is_terminal()) {
         return;
     }
-    let (config, _) = config::Config::load(&config::dir().join("config.toml"));
+    let config = config::Config::read(&config::dir().join("config.toml"));
     if !config.updates.check {
         return;
     }
@@ -305,12 +381,21 @@ fn run(cmd: Cmd) -> i32 {
 
 #[cfg(not(windows))]
 fn run(cmd: Cmd) -> i32 {
-    if cmd == Cmd::Version {
-        println!("blinkengraphs {}", model::VERSION);
-        return 0;
+    let r = match cmd {
+        Cmd::Version => {
+            println!("blinkengraphs {}", model::VERSION);
+            return 0;
+        }
+        // History reads need no tray.
+        Cmd::Export(e) => data::export(&e),
+        Cmd::Series { query, json } => data::series(&query, json),
+        _ => Err("the tray runs only on Windows".to_string()),
+    };
+    if let Err(e) = r {
+        eprintln!("blinkengraphs: {e}");
+        return 1;
     }
-    eprintln!("blinkengraphs: the tray runs only on Windows");
-    1
+    0
 }
 
 #[cfg(test)]
@@ -362,6 +447,27 @@ mod tests {
         );
         assert!(args("update --force").is_err());
         assert_eq!(
+            args("set --appearance.theme=nord --hotkey=Ctrl+Alt+K --reset=updates"),
+            Ok(Cmd::Set {
+                set: vec![
+                    ("appearance.theme".into(), "nord".into()),
+                    ("hotkey".into(), "Ctrl+Alt+K".into())
+                ],
+                reset: vec!["updates".into()]
+            })
+        );
+        assert!(args("set").is_err());
+        assert!(args("set theme=nord").is_err());
+        assert!(args("set --theme").is_err());
+        assert_eq!(
+            args("get updates.check hotkey --json"),
+            Ok(Cmd::Get {
+                keys: vec!["updates.check".into(), "hotkey".into()],
+                json: true
+            })
+        );
+        assert!(args("get --all").is_err());
+        assert_eq!(
             args("export - --format jsonl --since 7d --series probe:* --series metric:*"),
             Ok(Cmd::Export(data::Export {
                 path: Some("-".into()),
@@ -397,6 +503,24 @@ mod tests {
         assert!(args("status --every 2").is_err());
         assert!(args("watch --every 0").is_err());
         assert!(args("frobnicate").is_err());
+    }
+
+    #[test]
+    fn get_prints_values_toml_or_json() {
+        let c = config::Config::default();
+        let one = |k: &str| settings_text(&c, &[k.into()], false).unwrap();
+        assert_eq!(one("updates.check"), "true\n");
+        assert_eq!(one("hotkey"), "Ctrl+Alt+B\n");
+        assert_eq!(
+            settings_text(&c, &["updates.check".into(), "hotkey".into()], false).unwrap(),
+            "updates.check = true\nhotkey = Ctrl+Alt+B\n"
+        );
+        let all = settings_text(&c, &[], false).unwrap();
+        assert!(all.contains("[updates]"), "{all}");
+        let j: serde_json::Value =
+            serde_json::from_str(&settings_text(&c, &["updates".into()], true).unwrap()).unwrap();
+        assert_eq!(j["updates"]["prereleases"], false);
+        assert!(settings_text(&c, &["nope".into()], false).is_err());
     }
 
     #[test]

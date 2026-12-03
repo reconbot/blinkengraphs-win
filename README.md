@@ -57,6 +57,8 @@ The installer also puts `blinkengraphs` on your PATH. The portable zip holds the
 | `blinkengraphs linkcheck` | test routes and pinned sends on each network Link ([research 08](docs/research/08-tailscale.md)) |
 | `blinkengraphs export [PATH]` | stored History as CSV or JSON Lines (`--format`), filtered by `--since`/`--until` (`24h`, `7d` or a UTC date), `--series GLOB` and `--resolution 5m\|1h\|1d`; `-` writes to stdout |
 | `blinkengraphs series` | each stored series with its resolutions, first and last time and row count; the same filters, and `--json` |
+| `blinkengraphs set --KEY=VALUE` | change settings by dotted key, such as `--appearance.theme=nord`; `--reset=KEY` restores a default. A running tray applies and saves them |
+| `blinkengraphs get [KEY]` | every setting as TOML, or the ones named; `--json` |
 | `blinkengraphs version` | its version and the running tray's |
 | `blinkengraphs update` | install a newer release after asking; `--check` only reports it ([ADR 0028](docs/adr/0028-auto-update.md)) |
 | `blinkengraphs quit` | save and close the tray |

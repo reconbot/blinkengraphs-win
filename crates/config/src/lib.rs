@@ -1,4 +1,5 @@
 pub mod defaults;
+pub mod keys;
 
 use model::{Metric, Ping, Probe, Protocol, Readout, Section, Target};
 use serde::{Deserialize, Serialize};
@@ -574,6 +575,14 @@ impl Config {
 
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).expect("config serializes")
+    }
+
+    /// The file's config, or the defaults if it is missing or unreadable; never writes.
+    pub fn read(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|t| Self::parse(&t).ok())
+            .unwrap_or_default()
     }
 
     /// Missing file → defaults written to disk. Unparseable file → defaults plus the error, file left alone.

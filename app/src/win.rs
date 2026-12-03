@@ -44,6 +44,8 @@ enum UiEvent {
     EndSession,
     /// The command line asked the tray to quit (ADR 0024).
     Quit,
+    /// The command line's `set`: apply these settings, then say whether they were saved.
+    Apply(Box<Config>, mpsc::Sender<Result<(), String>>),
 }
 
 const SHOW_EVENT: &str = "Local\\blinkengraphs-show\0";
@@ -226,7 +228,7 @@ impl App {
         let end = forward(tx.clone(), ctx.clone());
         watch_session_end(move || end(UiEvent::EndSession));
         let quit = forward(tx.clone(), ctx.clone());
-        let f = forward(tx, ctx.clone());
+        let f = forward(tx.clone(), ctx.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e| f(UiEvent::Hotkey(e))));
 
         let db = config::dir().join("history.db");
@@ -240,9 +242,19 @@ impl App {
         );
         watch_power(engine.commands());
         let served = Arc::new(Mutex::new(config.clone()));
-        serve_cli(engine.shared.clone(), served.clone(), move || {
-            quit(UiEvent::Quit)
-        });
+        let apply = forward(tx.clone(), ctx.clone());
+        serve_cli(
+            engine.shared.clone(),
+            served.clone(),
+            move || quit(UiEvent::Quit),
+            move |c: Config| {
+                let (reply, answer) = mpsc::channel();
+                apply(UiEvent::Apply(Box::new(c), reply));
+                answer
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|_| Err("the tray didn't apply it in time".into()))
+            },
+        );
 
         let px = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16) as u32;
         let mut menu = Vec::new();
@@ -551,6 +563,11 @@ impl App {
                     self.keep_dragged_height(ctx);
                     self.quit()
                 }
+                UiEvent::Apply(c, reply) => {
+                    let dragged = self.config.panel_height;
+                    self.config = *c;
+                    let _ = reply.send(self.config_changed(ctx, dragged));
+                }
             }
         }
         self.redraw_icons();
@@ -601,19 +618,7 @@ impl App {
         for a in actions {
             match a {
                 Action::ConfigChanged => {
-                    if dragged.is_some() && self.config.panel_height.is_none() {
-                        // Reset in Settings: back to the default height, in place.
-                        self.show(ui.ctx(), self.anchor, Some(self.panel.tab));
-                    }
-                    if let Err(e) = self.config.save(&self.path) {
-                        self.error = Some(e.to_string());
-                    }
-                    self.engine
-                        .send(Command::Reconfigure(Box::new(self.config.clone())));
-                    *self.served.lock().unwrap() = self.config.clone();
-                    self.apply_visibility();
-                    self.register_hotkey();
-                    self.drawn_samples = u64::MAX;
+                    let _ = self.config_changed(ui.ctx(), dragged);
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
                 Action::InstallUpdate => {
@@ -642,6 +647,26 @@ impl App {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hide(ui.ctx());
         }
+    }
+
+    /// Saves and applies `self.config` after Settings or `blinkengraphs set` changed it.
+    /// `dragged` is the Panel height before the change.
+    fn config_changed(&mut self, ctx: &egui::Context, dragged: Option<f32>) -> Result<(), String> {
+        if self.visible && dragged.is_some() && self.config.panel_height.is_none() {
+            // Reset in Settings: back to the default height, in place.
+            self.show(ctx, self.anchor, Some(self.panel.tab));
+        }
+        let saved = self.config.save(&self.path).map_err(|e| e.to_string());
+        if let Err(e) = &saved {
+            self.error = Some(e.clone());
+        }
+        self.engine
+            .send(Command::Reconfigure(Box::new(self.config.clone())));
+        *self.served.lock().unwrap() = self.config.clone();
+        self.apply_visibility();
+        self.register_hotkey();
+        self.drawn_samples = u64::MAX;
+        saved
     }
 
     /// Saves the height the user dragged the Panel to, if it differs from the one it was given.
@@ -1005,6 +1030,7 @@ fn serve_cli(
     shared: Arc<Mutex<engine::Shared>>,
     config: Arc<Mutex<Config>>,
     quit: impl Fn() + Send + Sync + Clone + 'static,
+    apply: impl Fn(Config) -> Result<(), String> + Send + Sync + Clone + 'static,
 ) {
     std::thread::spawn(move || {
         let me = ipc::Hello::me(ipc::Role::Tray);
@@ -1040,6 +1066,19 @@ fn serve_cli(
                         )))
                     }
                     ipc::Request::Quit => ipc::Response::Quitting,
+                    ipc::Request::Get => ipc::Response::Config {
+                        toml: config.lock().unwrap().to_toml(),
+                    },
+                    ipc::Request::Set { set, reset } => {
+                        let next = config.lock().unwrap().with(set, reset);
+                        match next.and_then(|c| {
+                            let toml = c.to_toml();
+                            apply(c).map(|()| toml)
+                        }) {
+                            Ok(toml) => ipc::Response::Config { toml },
+                            Err(message) => ipc::Response::Error { message },
+                        }
+                    }
                 });
                 if matches!(answered, Ok(true)) {
                     quit();

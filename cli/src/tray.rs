@@ -122,6 +122,43 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
                 thread::sleep(every);
             }
         }
+        Cmd::Set { set, reset } => match open()? {
+            Some(s) => {
+                let mut s = checked(s)?;
+                match s.ask(&Request::Set { set, reset })? {
+                    Response::Config { .. } => {
+                        println!("Saved; the tray is using it.");
+                        Ok(())
+                    }
+                    Response::Error { message } => Err(message),
+                    other => Err(format!("unexpected answer {other:?}")),
+                }
+            }
+            None => {
+                let path = config::dir().join("config.toml");
+                let next = config_file(&path)?.with(&set, &reset)?;
+                next.save(&path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                println!(
+                    "Saved to {}; the tray uses it when it starts.",
+                    path.display()
+                );
+                Ok(())
+            }
+        },
+        Cmd::Get { keys, json } => {
+            let config = match open()? {
+                Some(s) => match checked(s)?.ask(&Request::Get)? {
+                    Response::Config { toml } => config::Config::parse(&toml)
+                        .map_err(|e| format!("the tray's settings: {e}"))?,
+                    Response::Error { message } => return Err(message),
+                    other => return Err(format!("unexpected answer {other:?}")),
+                },
+                None => config_file(&config::dir().join("config.toml"))?,
+            };
+            print!("{}", crate::settings_text(&config, &keys, json)?);
+            Ok(())
+        }
         Cmd::Version => {
             println!("blinkengraphs {}", model::VERSION);
             match open() {
@@ -229,6 +266,16 @@ fn checked(s: Session) -> Result<Session, String> {
     match ipc::meet(&Hello::me(Role::Cli), &s.tray) {
         Meeting::Proceed => Ok(s),
         Meeting::Mismatch(m) => Err(m),
+    }
+}
+
+/// The settings in `path`: the defaults if it doesn't exist, an error if it can't be read, so a
+/// change never replaces a file someone is still fixing.
+fn config_file(path: &Path) -> Result<config::Config, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => config::Config::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(config::Config::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 
