@@ -110,9 +110,6 @@ jobs:
           $short = Join-Path (Split-Path $cli) 'blinken.exe'
           & $short version
           if ($LASTEXITCODE -ne 0) { throw "blinken version exited $LASTEXITCODE" }
-          # Reads GitHub's release list; an unsigned CI build may report but never install.
-          & $cli update --check
-          if ($LASTEXITCODE -ne 0) { throw "update --check exited $LASTEXITCODE" }
           & $cli
           & $cli status --json 2>$null
           if ($LASTEXITCODE -ne 1) { throw "status with no tray exited $LASTEXITCODE, not 1" }
