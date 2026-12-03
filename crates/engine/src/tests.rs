@@ -242,6 +242,32 @@ fn a_sleep_with_no_notice_is_found_and_paused() {
 }
 
 #[test]
+fn a_wall_clock_gap_is_a_sleep_even_when_the_sleep_clock_barely_moves() {
+    // Modern Standby keeps the unbiased clock running: a minute asleep reads as about 2 s
+    // (research 08 §5), so a short sleep can count under 1 s.
+    let fake = Fake::default();
+    let slept = fake.slept.clone();
+    let mut m = monitor(fake, false);
+    let t0 = Instant::now();
+    m.tick(t0, WALL);
+    *slept.lock().unwrap() = 0.5;
+    m.tick(t0 + Duration::from_secs(1), WALL + 30.0);
+    let p = pauses(&m);
+    assert_eq!(p.len(), 1);
+    assert_eq!((p[0].begin, p[0].end), (WALL, WALL + 30.0 + settle()));
+}
+
+#[test]
+fn ticks_a_second_apart_are_no_sleep() {
+    let mut m = monitor(Fake::default(), false);
+    let t0 = Instant::now();
+    for i in 0..5 {
+        m.tick(t0 + Duration::from_secs(i), WALL + i as f64);
+    }
+    assert!(pauses(&m).is_empty());
+}
+
+#[test]
 fn the_verdict_says_resuming_after_a_pause() {
     let mut m = monitor(Fake::default(), false);
     let t0 = Instant::now();
@@ -361,7 +387,10 @@ fn a_link_that_appears_waits_its_settle_and_the_others_go_on() {
     m.tick(t0, WALL);
     let wifi = link(2, "Wi-Fi", false);
     links.lock().unwrap().push(wifi.clone());
-    m.tick(t0 + Duration::from_secs(10), WALL + 10.0);
+    // Links are listed every 10 s; tick each second, as the loop does, so no gap reads as sleep.
+    for i in 1..=10 {
+        m.tick(t0 + Duration::from_secs(i), WALL + i as f64);
+    }
     m.round(round_on(&wifi, WALL + 10.5, WALL + 10.6));
     m.round(round_on(&wired, WALL + 10.5, WALL + 10.6));
     m.round(round_on(
