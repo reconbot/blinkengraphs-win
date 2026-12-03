@@ -1,4 +1,4 @@
-use crate::dns;
+use crate::{dns, transport::Sent};
 use model::Link;
 use std::{
     hash::{BuildHasher, RandomState},
@@ -9,46 +9,65 @@ use std::{
 
 /// A refused connection still proves the host answered, so it counts as a reply.
 #[cfg(windows)]
-pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Option<Duration> {
+pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<Duration> {
     match crate::win::tcp_connect(via, addr, timeout, None) {
-        crate::win::Connect::Reply(d) => Some(d),
-        _ => None,
+        crate::win::Connect::Reply(d) => Sent::Reply(d),
+        crate::win::Connect::Denied => Sent::Denied,
+        _ => Sent::Lost,
     }
 }
 
 /// Off Windows a socket follows the routing table; binding to a device needs root.
 #[cfg(not(windows))]
-pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Option<Duration> {
+pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<Duration> {
     let _ = via;
     let start = Instant::now();
     match std::net::TcpStream::connect_timeout(&addr, timeout) {
-        Ok(_) => Some(start.elapsed()),
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Some(start.elapsed()),
-        Err(_) => None,
+        Ok(_) => Sent::Reply(start.elapsed()),
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Sent::Reply(start.elapsed()),
+        Err(e) => refused(&e),
+    }
+}
+
+/// A firewall that refuses the send outright (WFP's block gives `WSAEACCES`, 10013; research 08
+/// §5) sent nothing, so it is `denied`, not loss (spec `rules/probe-stats.md`).
+pub(crate) fn refused<T>(e: &std::io::Error) -> Sent<T> {
+    if e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(10013) {
+        Sent::Denied
+    } else {
+        Sent::Lost
     }
 }
 
 /// On a connected UDP socket an ICMP port-unreachable surfaces as a reset (Windows) or refused (Unix)
 /// on the next receive, which proves the host is up. Silence is loss: an open port that never replies
 /// is indistinguishable from a dropped packet.
-pub fn udp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Option<Duration> {
-    let socket = bound(via, addr)?;
-    socket.connect(addr).ok()?;
-    socket.set_read_timeout(Some(timeout)).ok()?;
+pub fn udp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<Duration> {
+    let Some(socket) = bound(via, addr) else {
+        return Sent::Lost;
+    };
+    if let Err(e) = socket.connect(addr) {
+        return refused(&e);
+    }
+    if socket.set_read_timeout(Some(timeout)).is_err() {
+        return Sent::Lost;
+    }
     let start = Instant::now();
-    socket.send(b"blinkengraphs").ok()?;
+    if let Err(e) = socket.send(b"blinkengraphs") {
+        return refused(&e);
+    }
     let mut buf = [0u8; 512];
     match socket.recv(&mut buf) {
-        Ok(_) => Some(start.elapsed()),
+        Ok(_) => Sent::Reply(start.elapsed()),
         Err(e)
             if matches!(
                 e.kind(),
                 ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
             ) =>
         {
-            Some(start.elapsed())
+            Sent::Reply(start.elapsed())
         }
-        Err(_) => None,
+        Err(_) => Sent::Lost,
     }
 }
 
@@ -68,34 +87,36 @@ fn bound(via: Option<&Link>, addr: SocketAddr) -> Option<UdpSocket> {
     Some(socket)
 }
 
-pub fn dns(
-    via: Option<&Link>,
-    addr: SocketAddr,
-    timeout: Duration,
-    name: &str,
-) -> Option<Duration> {
-    let socket = bound(via, addr)?;
-    socket.connect(addr).ok()?;
+pub fn dns(via: Option<&Link>, addr: SocketAddr, timeout: Duration, name: &str) -> Sent<Duration> {
+    let Some(socket) = bound(via, addr) else {
+        return Sent::Lost;
+    };
+    if let Err(e) = socket.connect(addr) {
+        return refused(&e);
+    }
     let id = random_u16();
     let query = dns::encode_query(id, name);
     let start = Instant::now();
     let deadline = start + timeout;
-    socket.send(&query).ok()?;
+    if let Err(e) = socket.send(&query) {
+        return refused(&e);
+    }
     let mut buf = [0u8; 512];
     loop {
-        let left = deadline.checked_duration_since(Instant::now())?;
-        if left.is_zero() {
-            return None;
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return Sent::Lost;
+        };
+        if left.is_zero() || socket.set_read_timeout(Some(left)).is_err() {
+            return Sent::Lost;
         }
-        socket.set_read_timeout(Some(left)).ok()?;
         match socket.recv(&mut buf) {
             Ok(n) => {
                 if dns::parse_response(&buf[..n]).is_some_and(|h| h.id == id) {
-                    return Some(start.elapsed());
+                    return Sent::Reply(start.elapsed());
                 }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            Err(_) => return None,
+            Err(_) => return Sent::Lost,
         }
     }
 }
@@ -125,7 +146,7 @@ mod tests {
             let (n, from) = server.recv_from(&mut buf).unwrap();
             server.send_to(&buf[..n], from).unwrap();
         });
-        assert!(udp(None, addr, T).is_some());
+        assert!(udp(None, addr, T).reply().is_some());
         echo.join().unwrap();
     }
 
@@ -136,7 +157,7 @@ mod tests {
             .local_addr()
             .unwrap();
         assert!(
-            udp(None, closed, T).is_some(),
+            udp(None, closed, T).reply().is_some(),
             "port unreachable should prove the host answered"
         );
     }
@@ -144,7 +165,7 @@ mod tests {
     #[test]
     fn tcp_reply_from_listener() {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        assert!(tcp(None, l.local_addr().unwrap(), T).is_some());
+        assert!(tcp(None, l.local_addr().unwrap(), T).reply().is_some());
     }
 
     #[test]
@@ -153,7 +174,7 @@ mod tests {
             .unwrap()
             .local_addr()
             .unwrap();
-        assert!(tcp(None, addr, T).is_some());
+        assert!(tcp(None, addr, T).reply().is_some());
     }
 
     #[test]
@@ -170,7 +191,7 @@ mod tests {
             buf[2] |= 0x80;
             server.send_to(&buf[..n], from).unwrap();
         });
-        assert!(dns(None, addr, T, "cloudflare.com").is_some());
+        assert!(dns(None, addr, T, "cloudflare.com").reply().is_some());
         echo.join().unwrap();
     }
 
@@ -184,6 +205,7 @@ mod tests {
                 Duration::from_millis(100),
                 "cloudflare.com"
             )
+            .reply()
             .is_none()
         );
     }

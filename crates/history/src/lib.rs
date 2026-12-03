@@ -129,6 +129,9 @@ pub struct History {
     raw: HashMap<Key, VecDeque<(u64, Option<f32>)>>,
     pauses: Vec<Pause>,
     hops: HashMap<(Option<LinkId>, Probe), Vec<HopTrack>>,
+    /// When each Probe the OS last refused to send was refused, until it is sent again. Kept
+    /// in memory only: `denied` records nothing (spec `rules/probe-stats.md`).
+    denied: HashMap<(Option<LinkId>, Probe), u64>,
     /// The Followed Adapter's Link, which the Verdict and Meters speak for.
     followed: Option<LinkId>,
     /// When the followed Link changed, for markers on Raw ranges.
@@ -191,6 +194,7 @@ impl History {
             raw: HashMap::new(),
             pauses: store.load_pauses(since as f64),
             hops: HashMap::new(),
+            denied: HashMap::new(),
             followed: None,
             link_changes: VecDeque::new(),
             last_sample: None,
@@ -320,6 +324,19 @@ impl History {
         }
     }
 
+    /// The OS refused to send `probe` on `link` at `at`: neither a reply nor a loss.
+    pub fn record_denied(&mut self, link: Option<&LinkId>, probe: &Probe, at: u64) {
+        self.denied.insert((link.cloned(), probe.clone()), at);
+    }
+
+    /// Whether the OS refused `probe` on `link` within the recent window, and it has not been
+    /// sent since.
+    pub fn denied_on(&self, link: Option<&LinkId>, probe: &Probe, now: u64) -> bool {
+        self.denied
+            .get(&(link.cloned(), probe.clone()))
+            .is_some_and(|&at| now.saturating_sub(at) <= self.limits.recent_window_s)
+    }
+
     /// One Link adapter's throughput at `at`, kept apart from the Followed Adapter's Metrics.
     pub fn record_link_rate(&mut self, link: &LinkId, at: u64, down: f64, up: f64) {
         self.maintain(at);
@@ -396,15 +413,22 @@ impl History {
             .collect()
     }
 
-    /// Every Probe on every Link that has results in Raw.
+    /// Every Probe on every Link that has results in Raw, or that the OS refused to send.
     pub fn series_keys(&self) -> Vec<(Option<LinkId>, Probe)> {
-        self.raw
+        let mut keys: Vec<(Option<LinkId>, Probe)> = self
+            .raw
             .keys()
             .filter_map(|k| match k {
                 Key::Probe(l, p) => Some((l.clone(), p.clone())),
                 Key::Metric(_) | Key::LinkMetric(..) => None,
             })
-            .collect()
+            .collect();
+        for k in self.denied.keys() {
+            if !keys.contains(k) {
+                keys.push(k.clone());
+            }
+        }
+        keys
     }
 
     pub fn last_sample(&self) -> Option<&Sample> {
@@ -449,6 +473,9 @@ impl History {
 
     /// As `now`, on any Link.
     pub fn now_on(&self, link: Option<&LinkId>, probe: &Probe, now: u64) -> Option<ProbeStat> {
+        if self.denied_on(link, probe, now) {
+            return None;
+        }
         let q = self.raw.get(&Key::Probe(link.cloned(), probe.clone()))?;
         let results: Vec<_> = q.iter().copied().collect();
         probe_stats(
@@ -622,6 +649,7 @@ impl History {
         self.raw.clear();
         self.pauses.clear();
         self.hops.clear();
+        self.denied.clear();
         self.link_changes.clear();
         self.last_sample = None;
         self.unwritten.clear();
@@ -666,6 +694,14 @@ impl History {
     }
 
     fn record(&mut self, key: Key, at: u64, v: Option<f32>) {
+        if let Key::Probe(l, p) = &key
+            && self
+                .denied
+                .get(&(l.clone(), p.clone()))
+                .is_some_and(|&d| d <= at)
+        {
+            self.denied.remove(&(l.clone(), p.clone()));
+        }
         if self.store.persistent() {
             self.unwritten.push((key.id(), at, v));
         }
@@ -1552,6 +1588,33 @@ mod tests {
         let mut all = h.series_keys();
         all.sort_by_key(|(l, _)| l.clone());
         assert_eq!(all, [(Some(wifi), probe()), (Some(eth), probe())]);
+    }
+
+    #[test]
+    fn a_denied_probe_has_no_stats_and_says_so_until_it_is_sent_again() {
+        let mut h = History::open(None, limits());
+        let wifi = link(1);
+        on(&mut h, &wifi, 0, 10, 10.0);
+        h.record_denied(Some(&wifi), &probe(), 11);
+        assert!(h.denied_on(Some(&wifi), &probe(), 12));
+        assert_eq!(
+            h.now_on(Some(&wifi), &probe(), 12),
+            None,
+            "absent from the Verdict"
+        );
+        on(&mut h, &wifi, 13, 14, 10.0);
+        assert!(!h.denied_on(Some(&wifi), &probe(), 14));
+        assert!(h.now_on(Some(&wifi), &probe(), 14).is_some());
+    }
+
+    #[test]
+    fn a_probe_denied_from_the_start_still_has_a_line() {
+        let mut h = History::open(None, limits());
+        let wifi = link(1);
+        h.record_denied(Some(&wifi), &probe(), 5);
+        assert_eq!(h.series_keys(), [(Some(wifi.clone()), probe())]);
+        assert!(h.denied_on(Some(&wifi), &probe(), 5 + limits().recent_window_s));
+        assert!(!h.denied_on(Some(&wifi), &probe(), 6 + limits().recent_window_s));
     }
 
     #[test]

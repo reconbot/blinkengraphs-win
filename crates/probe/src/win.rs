@@ -1,4 +1,4 @@
-use crate::trace::Hop;
+use crate::{trace::Hop, transport::Sent};
 use model::{Link, LinkId, LinkKind};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
@@ -20,9 +20,9 @@ use windows_sys::Win32::{
         GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, GetBestRoute2,
         ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
         IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
-        IP_OPTION_INFORMATION, IP_REQ_TIMED_OUT, Icmp6CreateFile, Icmp6ParseReplies,
-        Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpParseReplies, IcmpSendEcho2Ex,
-        MIB_IPFORWARD_ROW2,
+        IP_GENERAL_FAILURE, IP_OPTION_INFORMATION, IP_REQ_TIMED_OUT, Icmp6CreateFile,
+        Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpParseReplies,
+        IcmpSendEcho2Ex, MIB_IPFORWARD_ROW2,
     },
     NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH},
     Networking::WinSock::{
@@ -94,6 +94,8 @@ struct Request {
     sent: Instant,
     done: Option<Instant>,
     pending: bool,
+    /// The error a send failed with at once.
+    failed: Option<u32>,
 }
 
 impl Icmp {
@@ -116,7 +118,7 @@ impl Icmp {
         via: Option<&Link>,
         requests: &[(IpAddr, u8)],
         timeout: Duration,
-    ) -> Vec<Option<Echo>> {
+    ) -> Vec<Sent<Echo>> {
         let source_v4 = via
             .and_then(|l| l.source_v4)
             .map_or(0, |a| u32::from_ne_bytes(a.octets()));
@@ -139,6 +141,7 @@ impl Icmp {
                     sent: Instant::now(),
                     done: None,
                     pending: false,
+                    failed: None,
                 };
                 if r.event.is_null() {
                     return r;
@@ -187,7 +190,9 @@ impl Icmp {
                 if rc != 0 {
                     r.done = Some(Instant::now());
                 } else {
-                    r.pending = unsafe { GetLastError() } == ERROR_IO_PENDING;
+                    let err = unsafe { GetLastError() };
+                    r.pending = err == ERROR_IO_PENDING;
+                    r.failed = (!r.pending).then_some(err);
                 }
                 r
             })
@@ -230,7 +235,11 @@ impl Icmp {
                     Box::leak(r.reply);
                     Box::leak(r.options);
                     Box::leak(r.addrs);
-                    return None;
+                    return Sent::Lost;
+                }
+                // WFP's block fails the send with IP_GENERAL_FAILURE (research 08 §5).
+                if r.failed == Some(IP_GENERAL_FAILURE) {
+                    return Sent::Denied;
                 }
                 parse(r)
             })
@@ -238,8 +247,10 @@ impl Icmp {
     }
 }
 
-fn parse(mut r: Request) -> Option<Echo> {
-    let done = r.done?;
+fn parse(mut r: Request) -> Sent<Echo> {
+    let Some(done) = r.done else {
+        return Sent::Lost;
+    };
     let size = size_of::<[u64; REPLY_WORDS]>() as u32;
     let (n, from, status, coarse_ms) = if r.v6 {
         let n = unsafe { Icmp6ParseReplies(r.reply.as_mut_ptr().cast(), size) };
@@ -271,8 +282,14 @@ fn parse(mut r: Request) -> Option<Echo> {
         (n, from, reply.Status, reply.RoundTripTime)
     };
     // The parse functions return 0 for error replies such as TTL expired, yet still fill in Status and Address.
-    if n == 0 && (status == 0 || status == IP_REQ_TIMED_OUT || from.is_none()) {
-        return None;
+    if status == IP_GENERAL_FAILURE {
+        return Sent::Denied;
+    }
+    let Some(from) = from else {
+        return Sent::Lost;
+    };
+    if n == 0 && (status == 0 || status == IP_REQ_TIMED_OUT) {
+        return Sent::Lost;
     }
     let measured = done.duration_since(r.sent);
     let coarse = Duration::from_millis(coarse_ms.into());
@@ -282,11 +299,7 @@ fn parse(mut r: Request) -> Option<Echo> {
     } else {
         coarse
     };
-    Some(Echo {
-        from: from?,
-        status,
-        rtt,
-    })
+    Sent::Reply(Echo { from, status, rtt })
 }
 
 pub enum Connect {
@@ -296,6 +309,8 @@ pub enum Connect {
         after: Duration,
     },
     Lost,
+    /// A firewall refused the connect (`WSAEACCES`; research 08 §5).
+    Denied,
 }
 
 pub fn tcp_connect(
@@ -351,6 +366,7 @@ pub fn tcp_connect(
     match socket.connect_timeout(&addr.into(), timeout) {
         Ok(()) => Connect::Reply(start.elapsed()),
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => Connect::Reply(start.elapsed()),
+        Err(e) if matches!(crate::net::refused::<()>(&e), Sent::Denied) => Connect::Denied,
         Err(e) if ttl.is_some() && e.kind() != ErrorKind::TimedOut => Connect::Icmp {
             after: start.elapsed(),
             from: icmp_error_source(raw),
@@ -402,7 +418,7 @@ pub fn tcp_trace(
                 let (addr, rtt, reached) = match h.join().unwrap_or(Connect::Lost) {
                     Connect::Reply(d) => (Some(IpAddr::V4(ip)), Some(d), true),
                     Connect::Icmp { from, after } => (from, Some(after), false),
-                    Connect::Lost => (None, None, false),
+                    Connect::Lost | Connect::Denied => (None, None, false),
                 };
                 Hop {
                     ttl,

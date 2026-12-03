@@ -435,6 +435,9 @@ impl<S: Sensors> Monitor<S> {
                 .map(|l| l.id.clone())
         });
         s.history.record_round(link.as_ref(), &r.probes, &r.hops);
+        for p in &r.denied {
+            s.history.record_denied(link.as_ref(), p, r.at);
+        }
     }
 
     /// Takes up the Links up now: on a change, every Probe Group runs on each of them, and

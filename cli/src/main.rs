@@ -287,6 +287,10 @@ fn render(s: &Status) -> String {
         }
         let ms = |v: Option<f32>| v.map_or("–".to_string(), |v| format!("{v:.1} ms"));
         for p in &l.probes {
+            if p.denied {
+                out += &format!("  {:<34} not sent: refused by a firewall\n", p.probe);
+                continue;
+            }
             out += &format!(
                 "  {:<34} {:>9}  loss {:>3.0}%  baseline {:>9}  jitter {:>8}\n",
                 p.probe,
@@ -564,13 +568,21 @@ mod tests {
                 alias: "Wi-Fi".into(),
                 kind: "wifi".into(),
                 followed: true,
-                probes: vec![ipc::ProbeStatus {
-                    probe: "icmp 1.1.1.1".into(),
-                    loss: 0.25,
-                    rtt_ms: Some(12.34),
-                    baseline_ms: Some(10.0),
-                    jitter_ms: None,
-                }],
+                probes: vec![
+                    ipc::ProbeStatus {
+                        probe: "icmp 1.1.1.1".into(),
+                        loss: 0.25,
+                        rtt_ms: Some(12.34),
+                        baseline_ms: Some(10.0),
+                        jitter_ms: None,
+                        denied: false,
+                    },
+                    ipc::ProbeStatus {
+                        probe: "tcp:443 1.1.1.1".into(),
+                        denied: true,
+                        ..Default::default()
+                    },
+                ],
             }],
             public: vec!["203.0.113.9".into()],
         };
@@ -585,6 +597,8 @@ mod tests {
             text.contains("12.3 ms  loss  25%  baseline   10.0 ms  jitter        –"),
             "{text}"
         );
+        assert!(text.contains("tcp:443 1.1.1.1"), "{text}");
+        assert!(text.contains("not sent: refused by a firewall\n"), "{text}");
         assert!(text.ends_with("Public address: 203.0.113.9\n"), "{text}");
     }
 }

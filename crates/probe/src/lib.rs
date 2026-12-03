@@ -51,7 +51,7 @@ use std::{
     time::{Duration, Instant},
 };
 use trace::{Hop, PathMemory};
-pub use transport::{Echo, SystemTransport, Transport};
+pub use transport::{Echo, Sent, SystemTransport, Transport};
 
 /// What every Probe Group shares, from the merged defaults (spec `defaults.json`).
 #[derive(Clone, Debug, PartialEq)]
@@ -90,6 +90,8 @@ pub struct Round {
     pub link: Option<LinkId>,
     pub probes: Vec<ProbeResult>,
     pub hops: Vec<HopResult>,
+    /// Probes the OS refused to send: `denied`, recorded as neither reply nor loss.
+    pub denied: Vec<Probe>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -282,7 +284,7 @@ impl Ticker {
         }
         let start = model::now_f64();
         let at = start as u64;
-        let results: Mutex<(Vec<ProbeResult>, Vec<HopResult>)> = Mutex::default();
+        let results: Mutex<(Vec<ProbeResult>, Vec<HopResult>, Vec<Probe>)> = Mutex::default();
         let via = self.group.link.as_ref();
         let mut addrs: HashMap<&Target, Option<IpAddr>> = HashMap::new();
         for p in self.group.probes.iter().chain(&self.group.traces) {
@@ -303,13 +305,18 @@ impl Ticker {
             }
             None => true,
         };
-        let emit_probe = |probe: &Probe, rtt: Option<Duration>| {
-            let result = ProbeResult {
+        let emit_probe = |probe: &Probe, sent: Sent<Duration>| {
+            let mut r = results.lock().unwrap();
+            let rtt = match sent {
+                Sent::Denied => return r.2.push(probe.clone()),
+                Sent::Reply(d) => Some(d),
+                Sent::Lost => None,
+            };
+            r.0.push(ProbeResult {
                 probe: probe.clone(),
                 at,
                 rtt_ms: rtt.map(net::ms),
-            };
-            results.lock().unwrap().0.push(result);
+            });
         };
         let emit_hops = |trace: &Probe, hops: Vec<Hop>| {
             for h in hops {
@@ -346,7 +353,7 @@ impl Ticker {
                 };
                 let emit_probe = &emit_probe;
                 s.spawn(move || {
-                    let rtt = addr.and_then(|ip| {
+                    let sent = addr.map_or(Sent::Lost, |ip| {
                         let sa = SocketAddr::new(ip, port);
                         match probe.protocol {
                             Protocol::Dns => {
@@ -356,7 +363,7 @@ impl Ticker {
                             _ => net.tcp(via, sa, timeout),
                         }
                     });
-                    emit_probe(probe, rtt);
+                    emit_probe(probe, sent);
                 });
             }
 
@@ -393,8 +400,8 @@ impl Ticker {
                 &emit_hops,
             );
         });
-        let (probes, hops) = results.into_inner().unwrap();
-        if !probes.is_empty() || !hops.is_empty() {
+        let (probes, hops, denied) = results.into_inner().unwrap();
+        if !probes.is_empty() || !hops.is_empty() || !denied.is_empty() {
             let round = Round {
                 at,
                 start,
@@ -402,6 +409,7 @@ impl Ticker {
                 link: self.group.link.as_ref().map(|l| l.id.clone()),
                 probes,
                 hops,
+                denied,
             };
             shared.emit(generation, Event::Round(round));
         }
@@ -418,7 +426,7 @@ fn icmp_tick(
     traces: Vec<(&Probe, &mut PathMemory)>,
     addrs: &HashMap<&Target, Option<IpAddr>>,
     timeout: Duration,
-    emit_probe: &impl Fn(&Probe, Option<Duration>),
+    emit_probe: &impl Fn(&Probe, Sent<Duration>),
     emit_hops: &impl Fn(&Probe, Vec<Hop>),
 ) {
     enum Tag {
@@ -456,18 +464,30 @@ fn icmp_tick(
         return;
     };
     for probe in unresolved {
-        emit_probe(probe, None);
+        emit_probe(probe, Sent::Lost);
     }
     let mut hops: Vec<Vec<Hop>> = traces.iter().map(|_| Vec::new()).collect();
     for (tag, reply) in tags.into_iter().zip(replies) {
         match tag {
-            Tag::Probe(i) => emit_probe(probes[i], reply.filter(|r| r.reached).map(|r| r.rtt)),
-            Tag::Hop(i, ttl) => hops[i].push(Hop {
-                ttl,
-                addr: reply.map(|r| r.from),
-                rtt_ms: reply.map(|r| net::ms(r.rtt)),
-                reached: reply.is_some_and(|r| r.reached),
-            }),
+            Tag::Probe(i) => emit_probe(
+                probes[i],
+                match reply {
+                    Sent::Reply(r) if r.reached => Sent::Reply(r.rtt),
+                    Sent::Reply(_) => Sent::Lost,
+                    other => other.map(|r| r.rtt),
+                },
+            ),
+            // A hop that couldn't be sent measured nothing.
+            Tag::Hop(_, _) if reply == Sent::Denied => {}
+            Tag::Hop(i, ttl) => {
+                let reply = reply.reply();
+                hops[i].push(Hop {
+                    ttl,
+                    addr: reply.map(|r| r.from),
+                    rtt_ms: reply.map(|r| net::ms(r.rtt)),
+                    reached: reply.is_some_and(|r| r.reached),
+                })
+            }
         }
     }
     for (((trace, path), hops), swept) in traces.into_iter().zip(hops).zip(swept) {

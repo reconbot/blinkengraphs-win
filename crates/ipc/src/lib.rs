@@ -137,6 +137,8 @@ pub struct ProbeStatus {
     pub rtt_ms: Option<f32>,
     pub baseline_ms: Option<f32>,
     pub jitter_ms: Option<f32>,
+    /// The OS refused to send it, as a VPN's firewall does to other adapters: no stats.
+    pub denied: bool,
 }
 
 /// Writes `msg` as one line.
