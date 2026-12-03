@@ -188,6 +188,7 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
         | Cmd::Linkcheck(_)
         | Cmd::Update { .. }
         | Cmd::Export(_)
+        | Cmd::Ping(_)
         | Cmd::Series { .. } => {
             unreachable!("handled in main")
         }

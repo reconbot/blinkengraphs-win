@@ -2,7 +2,7 @@
 
 The owner wants `blinkengraphs status` in a terminal. A GUI-subsystem exe can't serve that: the shell doesn't wait for it, so its output lands after the prompt. So the app is two programs in one folder, as Tailscale ships `tailscale.exe` beside its GUI:
 
-- **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `export`, `series`, `set`, `get`, `version`, `update` (ADR 0028), `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
+- **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `export`, `series`, `set`, `get`, `ping`, `version`, `update` (ADR 0028), `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
 - **`blinkengraphs-tray.exe`**, today's app. It measures, owns History and draws the Strip and Panel. The Run key and the Start menu shortcut start it.
 - Later, the companion service for the Elevated Extras (ADR 0008, ADR 0025).
 
@@ -18,6 +18,8 @@ The tray serves `\\.\pipe\blinkengraphs-<user SID>-<session>` (`crates/ipc`). Th
 `status` asks the tray rather than reading `history.db`: the tray's Raw is up to 5 s newer than the file. `export` and `series` (5.2) read the file's Rows themselves, read-only beside the tray's WAL writes, so they work with no tray running; with one running they need the same release, as below.
 
 ## Versions
+
+`ping` sends its own probes through the same code as the tray, so it runs with no tray at all.
 
 `set` and `get` (protocol 2) go through the tray when it runs, so a change is applied and saved by the one program that owns `config.toml`, exactly as its Settings tab would; with no tray, `set` edits the file, refusing one that doesn't parse. Keys are dotted paths through the file's TOML (`groups.0.enabled`), and a value keeps the type of the one it replaces.
 

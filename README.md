@@ -59,6 +59,7 @@ The installer also puts `blinkengraphs` on your PATH. The portable zip holds the
 | `blinkengraphs series` | each stored series with its resolutions, first and last time and row count; the same filters, and `--json` |
 | `blinkengraphs set --KEY=VALUE` | change settings by dotted key, such as `--appearance.theme=nord`; `--reset=KEY` restores a default. A running tray applies and saves them |
 | `blinkengraphs get [KEY]` | every setting as TOML, or the ones named; `--json` |
+| `blinkengraphs ping [HOST ...]` | a live round-trip graph, as gping draws, above the hops to each host, as mtr lists them; ICMP, or `--tcp PORT` or `--dns`. Keys add and remove hosts, switch panes and columns, pause. Plain lines when piped, or `--json`; `--count N` stops and prints a report |
 | `blinkengraphs version` | its version and the running tray's |
 | `blinkengraphs update` | install a newer release after asking; `--check` only reports it ([ADR 0028](docs/adr/0028-auto-update.md)) |
 | `blinkengraphs quit` | save and close the tray |

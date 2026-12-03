@@ -105,6 +105,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "quit exited $LASTEXITCODE" }
           Start-Sleep 1
           if (Tray) { throw 'quit left the tray running' }
+          $ping = & $cli ping 127.0.0.1 --count 2 --plain | Out-String
+          if ($LASTEXITCODE -ne 0 -or $ping -notmatch 'Loss%') { throw "ping exited $LASTEXITCODE`n$ping" }
+          $ping = & $cli ping 127.0.0.1 --count 1 --json | Select-Object -Last 1 | ConvertFrom-Json
+          if ($ping.report[0].stats.sent -ne 1) { throw 'ping --json reported no round' }
           # With no tray, set edits config.toml.
           & $cli set --hotkey=Ctrl+Alt+K
           if ((& $cli get hotkey) -ne 'Ctrl+Alt+K') { throw 'set without a tray did not change config.toml' }
