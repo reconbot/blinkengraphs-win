@@ -56,7 +56,7 @@ In GitHub settings (owner only; this session can't read or change them):
 | MSIX / App Installer | Built-in updates, but a different package, sandbox and no per-machine MSI; a rewrite of the installer. |
 | Velopack / Squirrel | Their own installer format; replaces WiX and the dual-scope MSI (ADR 0010). |
 
-### Design (proposal for an ADR)
+### Design (proposal; decided in ADR 0028, which pins the publisher to the running exe's own signature rather than a named subject and root)
 
 - **Check:** once a day and at launch, `GET https://api.github.com/repos/reconbot/blinkengraphs-win/releases/latest` (stable) or the release list (prereleases, when opted in). Unauthenticated limit is 60 requests an hour per IP, far above a daily check. No account, no telemetry. Compare with `model::VERSION` by `ipc::newer`, so prerelease ordering is consistent (ADR 0027).
 - **Offer:** the Panel shows "Update to 5.1.0" with the release notes link; one click downloads. Nothing installs without the click. A setting turns checking off.

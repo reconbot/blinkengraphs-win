@@ -27,6 +27,7 @@ pub struct Config {
     pub hotkey: String,
     pub history: HistoryConfig,
     pub pause_when_idle: bool,
+    pub updates: Updates,
     /// The Panel's height in points once the user has dragged it; `None` is [`PANEL_HEIGHT`].
     pub panel_height: Option<f32>,
 }
@@ -388,6 +389,25 @@ pub struct HistoryConfig {
     pub archive_days: u32,
 }
 
+/// Checking GitHub for a newer release (ADR 0028).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// The tray checks once a day.
+    pub check: bool,
+    /// Offer prereleases too: a build of each push to `main` (ADR 0027).
+    pub prereleases: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            check: true,
+            prereleases: false,
+        }
+    }
+}
+
 impl HistoryConfig {
     pub const MAX_DAYS: u32 = 365;
 }
@@ -482,6 +502,7 @@ impl Default for Config {
             hotkey: "Ctrl+Alt+B".into(),
             history: HistoryConfig::default(),
             pause_when_idle: true,
+            updates: Updates::default(),
             panel_height: None,
         }
     }

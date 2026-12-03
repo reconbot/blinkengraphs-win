@@ -2,7 +2,7 @@
 
 The owner wants `blinkengraphs status` in a terminal. A GUI-subsystem exe can't serve that: the shell doesn't wait for it, so its output lands after the prompt. So the app is two programs in one folder, as Tailscale ships `tailscale.exe` beside its GUI:
 
-- **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `version`, `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
+- **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `version`, `update` (ADR 0028), `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
 - **`blinkengraphs-tray.exe`**, today's app. It measures, owns History and draws the Strip and Panel. The Run key and the Start menu shortcut start it.
 - Later, the companion service for the Elevated Extras (ADR 0008, ADR 0025).
 

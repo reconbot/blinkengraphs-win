@@ -1,0 +1,310 @@
+//! Finding a newer release on GitHub, and the last check's result (ADR 0028). The download,
+//! its checks and the install are Windows-only, in [`win`].
+
+#[cfg(windows)]
+pub mod win;
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Twenty releases reach past the five kept prereleases to the newest stable one.
+pub const RELEASES: &str =
+    "https://api.github.com/repos/reconbot/blinkengraphs-win/releases?per_page=20";
+/// How often the tray checks.
+pub const EVERY_SECS: u64 = 86_400;
+/// No MSI is near this; a bigger asset is not ours.
+pub const MAX_MSI: u64 = 200 << 20;
+
+/// A release to offer: newer than this one, and with an MSI for this machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub version: String,
+    pub prerelease: bool,
+    /// The release's page, for its notes.
+    pub page: String,
+    /// The MSI's file name and download URL.
+    pub msi: String,
+    pub url: String,
+    /// Lowercase hex, from the asset's `digest` in the release API.
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Deserialize)]
+struct Release {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    html_url: String,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+    size: u64,
+}
+
+/// The MSI's architecture in its file name.
+pub fn arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
+/// The newest release in `json` (the release list) newer than `current`, skipping drafts,
+/// prereleases unless `prereleases`, and any without an `arch` MSI and its SHA-256.
+pub fn pick(
+    json: &str,
+    current: &str,
+    prereleases: bool,
+    arch: &str,
+) -> Result<Option<Offer>, String> {
+    let releases: Vec<Release> =
+        serde_json::from_str(json).map_err(|e| format!("reading the release list: {e}"))?;
+    let mut best: Option<Offer> = None;
+    for r in releases {
+        if r.draft || (r.prerelease && !prereleases) {
+            continue;
+        }
+        let version = r.tag_name.trim_start_matches('v').to_string();
+        if !ipc::newer(&version, current)
+            || best
+                .as_ref()
+                .is_some_and(|b| !ipc::newer(&version, &b.version))
+        {
+            continue;
+        }
+        let name = format!("blinkengraphs-{version}-{arch}.msi");
+        let Some(a) = r.assets.into_iter().find(|a| a.name == name) else {
+            continue;
+        };
+        let Some(sha256) = a.digest.as_deref().and_then(sha256_hex) else {
+            continue;
+        };
+        if a.size == 0 || a.size > MAX_MSI || !a.browser_download_url.starts_with("https://") {
+            continue;
+        }
+        best = Some(Offer {
+            version,
+            prerelease: r.prerelease,
+            page: r.html_url,
+            msi: name,
+            url: a.browser_download_url,
+            sha256,
+            size: a.size,
+        });
+    }
+    Ok(best)
+}
+
+/// The hex of a `sha256:<64 hex>` digest, lowercased.
+fn sha256_hex(digest: &str) -> Option<String> {
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hex.to_lowercase())
+}
+
+/// Lowercase hex of `bytes`.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The MSI's ProductVersion for a release version: numbers only, the prerelease's build
+/// number fourth (ADR 0027). `None` for a version the release workflow doesn't make.
+pub fn msi_version(version: &str) -> Option<String> {
+    let (core, pre) = version
+        .split_once('-')
+        .map_or((version, None), |(c, p)| (c, Some(p)));
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.parse::<u32>().is_err()) {
+        return None;
+    }
+    match pre {
+        None => Some(core.to_string()),
+        Some(p) => {
+            let n = p.strip_prefix("prerelease.")?.parse::<u32>().ok()?;
+            Some(format!("{core}.{n}"))
+        }
+    }
+}
+
+/// The tray's last check, which the command line reads without asking the tray.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checked {
+    /// Unix seconds.
+    pub at: u64,
+    pub offer: Option<Offer>,
+    /// Why the last check failed, if it did; the previous offer stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Checked {
+    /// Never checked, a day since the last check, or a clock that went backwards.
+    pub fn due(&self, now: u64) -> bool {
+        self.at == 0 || now < self.at || now - self.at >= EVERY_SECS
+    }
+
+    /// The offer, while it is still newer than `current`: after an update the old file
+    /// names a version already installed.
+    pub fn newer_than(&self, current: &str) -> Option<&Offer> {
+        self.offer
+            .as_ref()
+            .filter(|o| ipc::newer(&o.version, current))
+    }
+
+    pub fn load() -> Checked {
+        std::fs::read_to_string(dir().join("latest.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir())?;
+        let tmp = dir().join("latest.json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(tmp, dir().join("latest.json"))
+    }
+}
+
+/// `%LOCALAPPDATA%\blinkengraphs\updates`: downloads are machine-local, not roaming.
+pub fn dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("blinkengraphs")
+        .join("updates")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(tag: &str, pre: bool, draft: bool, assets: &str) -> String {
+        format!(
+            r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{pre},"html_url":"https://github.com/r/{tag}","assets":[{assets}]}}"#
+        )
+    }
+
+    fn msi(version: &str, arch: &str) -> String {
+        format!(
+            r#"{{"name":"blinkengraphs-{version}-{arch}.msi","browser_download_url":"https://github.com/d/{version}-{arch}.msi","digest":"sha256:{}","size":9000000}}"#,
+            "AB".repeat(32)
+        )
+    }
+
+    fn list(rs: &[String]) -> String {
+        format!("[{}]", rs.join(","))
+    }
+
+    #[test]
+    fn offers_the_newest_stable_release_for_this_arch() {
+        let json = list(&[
+            release(
+                "v5.2.1-prerelease.90",
+                true,
+                false,
+                &msi("5.2.1-prerelease.90", "x64"),
+            ),
+            release(
+                "v5.2.0",
+                false,
+                false,
+                &[msi("5.2.0", "x64"), msi("5.2.0", "arm64")].join(","),
+            ),
+            release("v5.1.0", false, false, &msi("5.1.0", "x64")),
+        ]);
+        let o = pick(&json, "5.1.0", false, "arm64").unwrap().unwrap();
+        assert_eq!(o.version, "5.2.0");
+        assert_eq!(o.msi, "blinkengraphs-5.2.0-arm64.msi");
+        assert_eq!(o.sha256, "ab".repeat(32));
+        assert!(!o.prerelease);
+    }
+
+    #[test]
+    fn prereleases_only_when_opted_in() {
+        let json = list(&[
+            release(
+                "v5.2.1-prerelease.90",
+                true,
+                false,
+                &msi("5.2.1-prerelease.90", "x64"),
+            ),
+            release("v5.2.0", false, false, &msi("5.2.0", "x64")),
+        ]);
+        let o = pick(&json, "5.2.0", true, "x64").unwrap().unwrap();
+        assert_eq!(o.version, "5.2.1-prerelease.90");
+        assert!(o.prerelease);
+        assert_eq!(pick(&json, "5.2.0", false, "x64").unwrap(), None);
+    }
+
+    #[test]
+    fn a_prerelease_build_is_offered_its_release() {
+        let json = list(&[release("v5.2.0", false, false, &msi("5.2.0", "x64"))]);
+        let o = pick(&json, "5.2.0-prerelease.88", false, "x64").unwrap();
+        assert_eq!(o.unwrap().version, "5.2.0");
+    }
+
+    #[test]
+    fn skips_drafts_older_releases_and_unusable_assets() {
+        let no_digest = r#"{"name":"blinkengraphs-5.4.0-x64.msi","browser_download_url":"https://x/y","size":10}"#;
+        let http = msi("5.5.0", "x64").replace("https://", "http://");
+        let json = list(&[
+            release("v5.3.0", false, true, &msi("5.3.0", "x64")),
+            release("v5.4.0", false, false, no_digest),
+            release("v5.5.0", false, false, &http),
+            release("v5.0.0", false, false, &msi("5.0.0", "x64")),
+            release("v5.1.0", false, false, &msi("5.1.0", "arm64")),
+        ]);
+        assert_eq!(pick(&json, "5.0.0", false, "x64").unwrap(), None);
+    }
+
+    #[test]
+    fn a_broken_list_is_an_error() {
+        assert!(pick("{\"message\":\"rate limited\"}", "5.0.0", false, "x64").is_err());
+    }
+
+    #[test]
+    fn msi_versions_follow_adr_0027() {
+        assert_eq!(msi_version("5.2.0").as_deref(), Some("5.2.0"));
+        assert_eq!(
+            msi_version("5.2.0-prerelease.123").as_deref(),
+            Some("5.2.0.123")
+        );
+        assert_eq!(msi_version("5.2"), None);
+        assert_eq!(msi_version("5.2.0-beta.1"), None);
+    }
+
+    #[test]
+    fn checks_once_a_day() {
+        let c = Checked {
+            at: 1_000_000,
+            ..Default::default()
+        };
+        assert!(!c.due(1_000_000 + EVERY_SECS - 1));
+        assert!(c.due(1_000_000 + EVERY_SECS));
+        assert!(c.due(999_999));
+        assert!(Checked::default().due(5));
+    }
+
+    #[test]
+    fn an_installed_offer_is_no_longer_offered() {
+        let json = list(&[release("v5.2.0", false, false, &msi("5.2.0", "x64"))]);
+        let c = Checked {
+            at: 1,
+            offer: pick(&json, "5.1.0", false, "x64").unwrap(),
+            error: None,
+        };
+        assert!(c.newer_than("5.1.0").is_some());
+        assert!(c.newer_than("5.2.0").is_none());
+    }
+}

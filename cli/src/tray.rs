@@ -146,7 +146,9 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             println!("blinkengraphs tray closed");
             Ok(())
         }
-        Cmd::Banner | Cmd::Help | Cmd::Linkcheck(_) => unreachable!("handled in main"),
+        Cmd::Banner | Cmd::Help | Cmd::Linkcheck(_) | Cmd::Update { .. } => {
+            unreachable!("handled in main")
+        }
     }
 }
 

@@ -111,6 +111,21 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
         ui.push_id(("monitor", section), |ui| monitor(ui, config, section));
     }
 
+    group(ui, "Updates", |ui| {
+        ui.checkbox(
+            &mut config.updates.check,
+            "Check GitHub for a newer release daily",
+        );
+        ui.add_enabled(
+            config.updates.check,
+            egui::Checkbox::new(
+                &mut config.updates.prereleases,
+                "Include prereleases (a build of every change)",
+            ),
+        );
+        ui.label(RichText::new(format!("This is blinkengraphs {}.", model::VERSION)).weak());
+    });
+
     group(ui, "History", |ui| {
         ui.horizontal(|ui| {
             ui.label("Keep the All range for");

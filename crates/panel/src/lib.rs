@@ -23,6 +23,11 @@ pub struct View<'a> {
     pub config_error: Option<&'a str>,
     /// Status of the last history export.
     pub notice: Option<&'a str>,
+    /// A newer release the tray found, and what installing it is doing (ADR 0028).
+    pub update: Option<&'a update::Offer>,
+    pub update_status: Option<&'a str>,
+    /// Downloading or checking it: no second click.
+    pub update_busy: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +37,10 @@ pub enum Action {
     ExportHistory,
     /// Forget all recorded history; the user confirmed it.
     ClearHistory,
+    /// Download, check and install the offered release; the user clicked Update.
+    InstallUpdate,
+    /// Open the offered release's page.
+    ReleaseNotes,
     Quit,
 }
 
@@ -192,6 +201,7 @@ impl Panel {
         });
         ui.add_space(6.0);
         verdict_banner(ui, view.findings);
+        update_banner(ui, view, actions);
         if let Some(e) = view.config_error {
             ui.colored_label(theme::warn(), format!("Config not loaded: {e}"));
         }
@@ -1202,6 +1212,34 @@ fn base_plot(id: &str, height: f32, w: Window) -> Plot<'static> {
         .show_y(false)
 }
 
+/// One line offering a newer release; nothing installs without the click (ADR 0028).
+fn update_banner(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
+    let Some(offer) = view.update else { return };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let what = if offer.prerelease {
+            "prerelease"
+        } else {
+            "release"
+        };
+        ui.label(format!(
+            "blinkengraphs {} is available ({what}).",
+            offer.version
+        ));
+        if !view.update_busy {
+            if ui.button("Update").clicked() {
+                actions.push(Action::InstallUpdate);
+            }
+            if ui.link("Release notes").clicked() {
+                actions.push(Action::ReleaseNotes);
+            }
+        }
+    });
+    if let Some(s) = view.update_status {
+        ui.label(RichText::new(s).weak());
+    }
+}
+
 pub fn severity_dot(s: Severity) -> Color32 {
     severity_color(s)
 }
@@ -1233,6 +1271,9 @@ mod tests {
                     elevated: false,
                     config_error: None,
                     notice: None,
+                    update: None,
+                    update_status: None,
+                    update_busy: false,
                 };
                 panel.show(ui, &view, &mut config);
             });

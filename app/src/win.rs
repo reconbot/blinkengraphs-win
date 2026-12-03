@@ -185,6 +185,15 @@ pub(crate) struct App {
     anchor: Option<Rect>,
     /// The height the Panel was last given, in points; a different one is the user's drag.
     height: f32,
+    updates: Arc<Mutex<Updates>>,
+}
+
+/// The newest release offered, and what installing it is doing (ADR 0028).
+#[derive(Default)]
+struct Updates {
+    checked: update::Checked,
+    status: Option<String>,
+    busy: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -286,6 +295,7 @@ impl App {
             elevated: elevated(),
             db,
             export: Arc::default(),
+            updates: check_for_updates(served.clone()),
             served,
             anchor: None,
             height: config::PANEL_HEIGHT,
@@ -545,6 +555,14 @@ impl App {
         }
         let shared = self.engine.shared.clone();
         let notice = self.export.lock().unwrap().clone();
+        let (offer, update_status, update_busy) = {
+            let u = self.updates.lock().unwrap();
+            (
+                u.checked.newer_than(model::VERSION).cloned(),
+                u.status.clone(),
+                u.busy,
+            )
+        };
         let s = shared.lock().unwrap();
         let view = View {
             history: &s.history,
@@ -557,6 +575,9 @@ impl App {
             elevated: self.elevated,
             config_error: self.error.as_deref(),
             notice: notice.as_deref(),
+            update: offer.as_ref().filter(|_| self.config.updates.check),
+            update_status: update_status.as_deref(),
+            update_busy,
         };
         let dragged = self.config.panel_height;
         let actions = self.panel.show(ui, &view, &mut self.config);
@@ -580,6 +601,19 @@ impl App {
                     self.drawn_samples = u64::MAX;
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
+                Action::InstallUpdate => {
+                    if let Some(o) = &offer {
+                        install_update(o.clone(), self.updates.clone(), ui.ctx().clone())
+                    }
+                }
+                Action::ReleaseNotes => {
+                    if let Some(o) = offer
+                        .as_ref()
+                        .filter(|o| o.page.starts_with("https://github.com/"))
+                    {
+                        let _ = std::process::Command::new("explorer").arg(&o.page).spawn();
+                    }
+                }
                 Action::ClearHistory => {
                     self.engine.send(Command::ClearHistory);
                     self.drawn_samples = u64::MAX;
@@ -613,6 +647,62 @@ impl App {
         }
         *self.served.lock().unwrap() = self.config.clone();
     }
+}
+
+/// Checks GitHub once a day, while Settings allow it, and again at once when the prerelease
+/// choice changes. The result is also written for the command line (`update::Checked`).
+fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
+    let updates = Arc::new(Mutex::new(Updates {
+        checked: update::Checked::load(),
+        ..Default::default()
+    }));
+    let state = updates.clone();
+    std::thread::spawn(move || {
+        let mut asked_for: Option<bool> = None;
+        loop {
+            let want = config.lock().unwrap().updates.clone();
+            let due = state.lock().unwrap().checked.due(model::now());
+            if want.check && (due || asked_for != Some(want.prereleases)) {
+                let mut checked = state.lock().unwrap().checked.clone();
+                checked.at = model::now();
+                match update::win::check(model::VERSION, want.prereleases) {
+                    Ok(offer) => (checked.offer, checked.error) = (offer, None),
+                    Err(e) => checked.error = Some(e),
+                }
+                let _ = checked.save();
+                state.lock().unwrap().checked = checked;
+                asked_for = Some(want.prereleases);
+            }
+            std::thread::sleep(Duration::from_secs(600));
+        }
+    });
+    updates
+}
+
+/// Downloads and checks the offer off the UI thread, then hands it to Windows Installer,
+/// which closes this tray and starts the new one.
+fn install_update(offer: update::Offer, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
+    let say = move |status: String, busy: bool| {
+        let mut u = state.lock().unwrap();
+        (u.status, u.busy) = (Some(status), busy);
+        ctx.request_repaint();
+    };
+    say(format!("Downloading {}…", offer.msi), true);
+    std::thread::spawn(move || {
+        let r = update::win::scope()
+            .ok_or_else(|| {
+                "This copy isn't installed by the MSI, so it can't update itself; use Release notes to download it.".to_string()
+            })
+            .and_then(|scope| Ok((scope, update::win::download(&offer)?)))
+            .and_then(|(scope, msi)| update::win::install(&msi, scope));
+        match r {
+            Ok(_) => say(
+                "Installing; blinkengraphs closes and starts again when it's done.".into(),
+                true,
+            ),
+            Err(e) => say(format!("Update failed: {e}"), false),
+        }
+    });
 }
 
 /// The usable height, in physical pixels, of the monitor holding `at` (the primary one
