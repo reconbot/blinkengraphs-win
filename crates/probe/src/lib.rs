@@ -52,7 +52,10 @@ use std::{
     time::{Duration, Instant},
 };
 use trace::{Hop, PathMemory};
-pub use transport::{Echo, Sent, SystemTransport, Transport};
+pub use transport::{
+    DnsAnswer, Echo, HttpAnswer, HttpTiming, Sent, SystemTransport, TcpAnswer, Transport,
+    icmp_status,
+};
 
 /// What every Probe Group shares, from the merged defaults (spec `defaults.json`).
 #[derive(Clone, Debug, PartialEq)]
@@ -357,11 +360,11 @@ impl Ticker {
                     let sent = addr.map_or(Sent::Lost, |ip| {
                         let sa = SocketAddr::new(ip, port);
                         match probe.protocol {
-                            Protocol::Dns => {
-                                net.dns(via, sa, timeout, &shared.limits.dns_query_name)
-                            }
+                            Protocol::Dns => net
+                                .dns(via, sa, timeout, &shared.limits.dns_query_name)
+                                .map(|a| a.rtt),
                             Protocol::Udp(_) => net.udp(via, sa, timeout),
-                            _ => net.tcp(via, sa, timeout),
+                            _ => net.tcp(via, sa, timeout).map(|a| a.rtt),
                         }
                     });
                     emit_probe(probe, sent);

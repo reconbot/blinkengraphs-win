@@ -28,5 +28,11 @@ JSONL writes the fields of the record's type and kind, with `null` where nothing
 - Hops are separate records grouped by `trace_id`, rather than an array inside the reply. Every record stays flat, so CSV holds it without nesting.
 - A trace stops at the TTL that reached the target. TTLs past the last one that answered are left out, as the hop table leaves them out. A path that filters ICMP would otherwise write 30 empty hops every round.
 - Run and round numbers were left out. `at` orders records, and `trace_id` joins a reply to its path.
-- The detail fields that the probes don't measure yet are written as `null`: ICMP status and reply TTL, TCP open or closed, DNS rcode, and HTTP status, version and timing. They are filled in as the probes learn to measure them.
+- Where the detail fields come from:
+  - ICMP `status` is IP Helper's reply status, named (`echo_reply`, `ttl_expired`, `dest_host_unreachable`, …). `reply_ttl` is the IPv4 reply header's TTL; IPv6 replies don't carry it.
+  - A router's unreachable is `answered`, with the router as `responder_ip`, though the host's graph counts it as lost.
+  - TCP is `open` when the handshake completed, `closed` when the host reset it.
+  - DNS reports the response's `rcode`, answer count and TC flag.
+  - HTTP reports the status code, and the HTTP version from `WINHTTP_OPTION_HTTP_PROTOCOL_USED`, else from the status line. `timing` comes from `WINHTTP_OPTION_REQUEST_TIMES` (Windows 10 1903+): each phase's start-to-end in performance-counter ticks, and `first_byte_ms` runs from the request being sent to the response headers.
+  - `tls` stays unwritten: `windows-sys` has no `WINHTTP_SECURITY_INFO` to read it with.
 - An unresolvable target is now shown as unresolved, not as 100% loss: nothing was sent, so there was nothing to lose.

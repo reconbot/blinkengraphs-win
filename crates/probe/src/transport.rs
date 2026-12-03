@@ -16,6 +16,74 @@ pub struct Echo {
     pub rtt: Duration,
     /// The target itself replied, rather than a router on the way.
     pub reached: bool,
+    /// The IP Helper status, such as `IP_TTL_EXPIRED_TRANSIT`; see [`icmp_status`].
+    pub status: u32,
+    /// The TTL left on the answer as it arrived; IPv6 replies don't carry it.
+    pub reply_ttl: Option<u8>,
+}
+
+/// An IP Helper ICMP status as the log names it.
+/// https://learn.microsoft.com/windows/win32/api/ipexport/ns-ipexport-icmp_echo_reply
+pub fn icmp_status(code: u32) -> String {
+    match code {
+        0 => "echo_reply",
+        11002 => "dest_net_unreachable",
+        11003 => "dest_host_unreachable",
+        11004 => "dest_prot_unreachable",
+        11005 => "dest_port_unreachable",
+        11009 => "packet_too_big",
+        11012 => "bad_route",
+        11013 => "ttl_expired",
+        11014 => "ttl_expired_reassembly",
+        11015 => "param_problem",
+        11016 => "source_quench",
+        11018 => "bad_destination",
+        11040 => "dest_unreachable",
+        11041 => "time_exceeded",
+        11045 => "dest_scope_mismatch",
+        _ => return format!("status_{code}"),
+    }
+    .into()
+}
+
+/// A TCP connect that got an answer: the handshake completed, or the host reset it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TcpAnswer {
+    pub rtt: Duration,
+    /// The handshake completed; `false` is a reset, which still proves the host is up.
+    pub open: bool,
+}
+
+/// A DNS response to the probe's query, whatever its response code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DnsAnswer {
+    pub rtt: Duration,
+    /// RFC 1035 §4.1.1: 0 NOERROR, 2 SERVFAIL, 3 NXDOMAIN, 5 REFUSED.
+    pub rcode: u8,
+    pub answers: u16,
+    pub truncated: bool,
+}
+
+/// An HTTP response's status line and how long each phase took.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HttpAnswer {
+    pub rtt: Duration,
+    pub status: u16,
+    /// `1.1`, `2` or `3`.
+    pub version: Option<String>,
+    /// From WinHTTP's request times, on Windows 10 1903 and later.
+    pub timing: Option<HttpTiming>,
+}
+
+/// Each phase of an HTTP request; `None` where it didn't happen, such as TLS for `http://`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HttpTiming {
+    pub dns: Option<Duration>,
+    pub connect: Option<Duration>,
+    pub tls: Option<Duration>,
+    pub request_sent: Option<Duration>,
+    /// From the request being sent to the response headers arriving.
+    pub first_byte: Option<Duration>,
 }
 
 /// What one send came to.
@@ -54,7 +122,7 @@ pub trait Transport: Send + Sync + 'static {
     /// The address for a Target; `Target::Addr` needs no lookup.
     fn lookup(&self, target: &Target) -> Option<IpAddr>;
     /// Each send below leaves from `via`'s interface, or wherever the OS routes it when `None`.
-    fn tcp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<Duration>;
+    fn tcp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<TcpAnswer>;
     fn udp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<Duration>;
     fn dns(
         &self,
@@ -62,7 +130,7 @@ pub trait Transport: Send + Sync + 'static {
         to: SocketAddr,
         timeout: Duration,
         name: &str,
-    ) -> Sent<Duration>;
+    ) -> Sent<DnsAnswer>;
     /// Every `(destination, ttl)` echo at once. The whole answer is `None` where ICMP can't be
     /// sent at all, so those Probes are skipped.
     fn echo(
@@ -73,7 +141,7 @@ pub trait Transport: Send + Sync + 'static {
     ) -> Option<Vec<Sent<Echo>>>;
     /// A whole `http://` or `https://` request on a fresh connection, timed to its response
     /// headers; any HTTP status is a reply. `Lost` where there is no HTTP client.
-    fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<Duration> {
+    fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<HttpAnswer> {
         let _ = (url, timeout);
         Sent::Lost
     }
@@ -124,7 +192,7 @@ impl Transport for SystemTransport {
         crate::resolve::lookup(target)
     }
 
-    fn tcp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<Duration> {
+    fn tcp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<TcpAnswer> {
         net::tcp(via, to, timeout)
     }
 
@@ -138,7 +206,7 @@ impl Transport for SystemTransport {
         to: SocketAddr,
         timeout: Duration,
         name: &str,
-    ) -> Sent<Duration> {
+    ) -> Sent<DnsAnswer> {
         net::dns(via, to, timeout, name)
     }
 
@@ -157,6 +225,8 @@ impl Transport for SystemTransport {
                         from: r.from,
                         rtt: r.rtt,
                         reached: r.status == crate::win::IP_SUCCESS,
+                        status: r.status,
+                        reply_ttl: r.reply_ttl,
                     })
                 })
                 .collect()
@@ -169,7 +239,7 @@ impl Transport for SystemTransport {
     }
 
     #[cfg(windows)]
-    fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<Duration> {
+    fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<HttpAnswer> {
         crate::win::http(url, timeout)
     }
 

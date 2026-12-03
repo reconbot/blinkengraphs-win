@@ -48,6 +48,7 @@ pub struct Echo {
     pub from: IpAddr,
     pub status: u32,
     pub rtt: Duration,
+    pub reply_ttl: Option<u8>,
 }
 
 /// ICMP handles for IPv4 and, when the IPv6 stack is present, IPv6.
@@ -252,7 +253,7 @@ fn parse(mut r: Request) -> Sent<Echo> {
         return Sent::Lost;
     };
     let size = size_of::<[u64; REPLY_WORDS]>() as u32;
-    let (n, from, status, coarse_ms) = if r.v6 {
+    let (n, from, status, coarse_ms, reply_ttl) = if r.v6 {
         let n = unsafe { Icmp6ParseReplies(r.reply.as_mut_ptr().cast(), size) };
         // The address struct is packed; read the reply unaligned.
         let reply: ICMPV6_ECHO_REPLY_LH = unsafe {
@@ -273,13 +274,20 @@ fn parse(mut r: Request) -> Sent<Echo> {
             (!addr_zero).then_some(IpAddr::V6(from)),
             reply.Status,
             reply.RoundTripTime,
+            None,
         )
     } else {
         let n = unsafe { IcmpParseReplies(r.reply.as_mut_ptr().cast(), size) };
         let reply: ICMP_ECHO_REPLY = unsafe { r.reply.as_ptr().cast::<ICMP_ECHO_REPLY>().read() };
         let from =
             (reply.Address != 0).then(|| IpAddr::V4(Ipv4Addr::from(reply.Address.to_ne_bytes())));
-        (n, from, reply.Status, reply.RoundTripTime)
+        (
+            n,
+            from,
+            reply.Status,
+            reply.RoundTripTime,
+            Some(reply.Options.Ttl),
+        )
     };
     // The parse functions return 0 for error replies such as TTL expired, yet still fill in Status and Address.
     if status == IP_GENERAL_FAILURE {
@@ -299,11 +307,18 @@ fn parse(mut r: Request) -> Sent<Echo> {
     } else {
         coarse
     };
-    Sent::Reply(Echo { from, status, rtt })
+    Sent::Reply(Echo {
+        from,
+        status,
+        rtt,
+        reply_ttl,
+    })
 }
 
 pub enum Connect {
     Reply(Duration),
+    /// The host reset the connection: it answered, with the port closed.
+    Closed(Duration),
     Icmp {
         from: Option<IpAddr>,
         after: Duration,
@@ -365,7 +380,7 @@ pub fn tcp_connect(
     let start = Instant::now();
     match socket.connect_timeout(&addr.into(), timeout) {
         Ok(()) => Connect::Reply(start.elapsed()),
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Connect::Reply(start.elapsed()),
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Connect::Closed(start.elapsed()),
         Err(e) if matches!(crate::net::refused::<()>(&e), Sent::Denied) => Connect::Denied,
         Err(e) if ttl.is_some() && e.kind() != ErrorKind::TimedOut => Connect::Icmp {
             after: start.elapsed(),
@@ -416,7 +431,7 @@ pub fn tcp_trace(
             .into_iter()
             .map(|(ttl, h)| {
                 let (addr, rtt, reached) = match h.join().unwrap_or(Connect::Lost) {
-                    Connect::Reply(d) => (Some(IpAddr::V4(ip)), Some(d), true),
+                    Connect::Reply(d) | Connect::Closed(d) => (Some(IpAddr::V4(ip)), Some(d), true),
                     Connect::Icmp { from, after } => (from, Some(after), false),
                     Connect::Lost | Connect::Denied => (None, None, false),
                 };
@@ -871,7 +886,7 @@ pub fn https_get(url: &str, timeout: Duration) -> Option<String> {
 /// time covers the TCP connect, TLS and the server's answer, as a browser's first request does.
 /// Any status is a reply. WinHTTP follows the system proxy, as the user's own requests do.
 /// https://learn.microsoft.com/windows/win32/winhttp/winhttp-sessions-overview
-pub fn http(url: &crate::http::Url, timeout: Duration) -> Sent<Duration> {
+pub fn http(url: &crate::http::Url, timeout: Duration) -> Sent<crate::transport::HttpAnswer> {
     use windows_sys::Win32::Networking::WinHttp::*;
     struct Handle(*mut core::ffi::c_void);
     impl Drop for Handle {
@@ -921,9 +936,115 @@ pub fn http(url: &crate::http::Url, timeout: Duration) -> Sent<Duration> {
     };
     let answered = unsafe { WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) } != 0
         && unsafe { WinHttpReceiveResponse(request.0, null_mut()) } != 0;
-    if answered {
-        Sent::Reply(start.elapsed())
-    } else {
-        Sent::Lost
+    if !answered {
+        return Sent::Lost;
     }
+    let rtt = start.elapsed();
+    let mut status: u32 = 0;
+    let mut len = size_of::<u32>() as u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            (&mut status as *mut u32).cast(),
+            &mut len,
+            null_mut(),
+        )
+    };
+    Sent::Reply(crate::transport::HttpAnswer {
+        rtt,
+        status: status as u16,
+        version: http_version(request.0),
+        timing: http_timing(request.0),
+    })
+}
+
+/// HTTP/2 or 3 when WinHTTP negotiated one, else the status line's `HTTP/1.x`.
+/// https://learn.microsoft.com/windows/win32/winhttp/option-flags (WINHTTP_OPTION_HTTP_PROTOCOL_USED)
+fn http_version(request: *mut core::ffi::c_void) -> Option<String> {
+    use windows_sys::Win32::Networking::WinHttp::*;
+    let mut used: u32 = 0;
+    let mut len = size_of::<u32>() as u32;
+    let ok = unsafe {
+        WinHttpQueryOption(
+            request,
+            WINHTTP_OPTION_HTTP_PROTOCOL_USED,
+            (&mut used as *mut u32).cast(),
+            &mut len,
+        )
+    } != 0;
+    if ok && used & WINHTTP_PROTOCOL_FLAG_HTTP3 != 0 {
+        return Some("3".into());
+    }
+    if ok && used & WINHTTP_PROTOCOL_FLAG_HTTP2 != 0 {
+        return Some("2".into());
+    }
+    let mut buf = [0u16; 32];
+    let mut len = size_of_val(&buf) as u32;
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_VERSION,
+            null(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            null_mut(),
+        )
+    } != 0;
+    let text = String::from_utf16_lossy(&buf[..(len as usize / 2).min(buf.len())]);
+    ok.then(|| text.trim_start_matches("HTTP/").to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Each phase's duration from WINHTTP_OPTION_REQUEST_TIMES, whose entries are performance
+/// counter ticks, or 0 for a phase that didn't happen (Windows 10 1903+).
+/// https://learn.microsoft.com/windows/win32/api/winhttp/ns-winhttp-winhttp_request_times
+fn http_timing(request: *mut core::ffi::c_void) -> Option<crate::transport::HttpTiming> {
+    use windows_sys::Win32::{
+        Networking::WinHttp::*, System::Performance::QueryPerformanceFrequency,
+    };
+    let mut times: WINHTTP_REQUEST_TIMES = unsafe { core::mem::zeroed() };
+    let mut len = size_of::<WINHTTP_REQUEST_TIMES>() as u32;
+    let ok = unsafe {
+        WinHttpQueryOption(
+            request,
+            WINHTTP_OPTION_REQUEST_TIMES,
+            (&mut times as *mut WINHTTP_REQUEST_TIMES).cast(),
+            &mut len,
+        )
+    } != 0;
+    let mut freq = 0i64;
+    if !ok || unsafe { QueryPerformanceFrequency(&mut freq) } == 0 || freq <= 0 {
+        return None;
+    }
+    let n = (times.cTimes as usize).min(times.rgullTimes.len());
+    let at = |e: WINHTTP_REQUEST_TIME_ENTRY| {
+        times.rgullTimes[..n]
+            .get(e as usize)
+            .copied()
+            .filter(|t| *t != 0)
+    };
+    let span = |from: WINHTTP_REQUEST_TIME_ENTRY, to: WINHTTP_REQUEST_TIME_ENTRY| {
+        let (a, b) = (at(from)?, at(to)?);
+        (b >= a).then(|| Duration::from_secs_f64((b - a) as f64 / freq as f64))
+    };
+    // TLS 1.3 finishes in fewer legs than 1.2; the handshake ends with its last leg.
+    let tls_end = [
+        WinHttpTlsHandshakeClientLeg3End,
+        WinHttpTlsHandshakeClientLeg2End,
+        WinHttpTlsHandshakeClientLeg1End,
+    ]
+    .into_iter()
+    .find(|e| at(*e).is_some());
+    Some(crate::transport::HttpTiming {
+        dns: span(WinHttpNameResolutionStart, WinHttpNameResolutionEnd),
+        connect: span(
+            WinHttpConnectionEstablishmentStart,
+            WinHttpConnectionEstablishmentEnd,
+        ),
+        tls: tls_end.and_then(|end| span(WinHttpTlsHandshakeClientLeg1Start, end)),
+        request_sent: span(WinHttpSendRequestStart, WinHttpSendRequestEnd),
+        first_byte: span(WinHttpSendRequestEnd, WinHttpReceiveResponseHeadersEnd),
+    })
 }

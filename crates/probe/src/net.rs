@@ -1,4 +1,7 @@
-use crate::{dns, transport::Sent};
+use crate::{
+    dns,
+    transport::{DnsAnswer, Sent, TcpAnswer},
+};
 use model::Link;
 use std::{
     hash::{BuildHasher, RandomState},
@@ -9,9 +12,10 @@ use std::{
 
 /// A refused connection still proves the host answered, so it counts as a reply.
 #[cfg(windows)]
-pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<Duration> {
+pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<TcpAnswer> {
     match crate::win::tcp_connect(via, addr, timeout, None) {
-        crate::win::Connect::Reply(d) => Sent::Reply(d),
+        crate::win::Connect::Reply(rtt) => Sent::Reply(TcpAnswer { rtt, open: true }),
+        crate::win::Connect::Closed(rtt) => Sent::Reply(TcpAnswer { rtt, open: false }),
         crate::win::Connect::Denied => Sent::Denied,
         _ => Sent::Lost,
     }
@@ -19,12 +23,18 @@ pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<Dura
 
 /// Off Windows a socket follows the routing table; binding to a device needs root.
 #[cfg(not(windows))]
-pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<Duration> {
+pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<TcpAnswer> {
     let _ = via;
     let start = Instant::now();
+    let answer = |open| {
+        Sent::Reply(TcpAnswer {
+            rtt: start.elapsed(),
+            open,
+        })
+    };
     match std::net::TcpStream::connect_timeout(&addr, timeout) {
-        Ok(_) => Sent::Reply(start.elapsed()),
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Sent::Reply(start.elapsed()),
+        Ok(_) => answer(true),
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => answer(false),
         Err(e) => refused(&e),
     }
 }
@@ -87,7 +97,7 @@ fn bound(via: Option<&Link>, addr: SocketAddr) -> Option<UdpSocket> {
     Some(socket)
 }
 
-pub fn dns(via: Option<&Link>, addr: SocketAddr, timeout: Duration, name: &str) -> Sent<Duration> {
+pub fn dns(via: Option<&Link>, addr: SocketAddr, timeout: Duration, name: &str) -> Sent<DnsAnswer> {
     let Some(socket) = bound(via, addr) else {
         return Sent::Lost;
     };
@@ -111,8 +121,13 @@ pub fn dns(via: Option<&Link>, addr: SocketAddr, timeout: Duration, name: &str) 
         }
         match socket.recv(&mut buf) {
             Ok(n) => {
-                if dns::parse_response(&buf[..n]).is_some_and(|h| h.id == id) {
-                    return Sent::Reply(start.elapsed());
+                if let Some(h) = dns::parse_response(&buf[..n]).filter(|h| h.id == id) {
+                    return Sent::Reply(DnsAnswer {
+                        rtt: start.elapsed(),
+                        rcode: h.rcode,
+                        answers: h.answers,
+                        truncated: h.truncated,
+                    });
                 }
             }
             Err(e) if e.kind() == ErrorKind::Interrupted => {}

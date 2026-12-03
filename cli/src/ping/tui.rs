@@ -431,7 +431,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ping::stats::{Kind, Reply};
+    use crate::ping::stats::{HopAnswer, Kind, Reply};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn state() -> State {
@@ -452,8 +452,12 @@ mod tests {
                         addr: Some("1.1.1.1".parse().unwrap()),
                         rtt_ms: (t != 4).then_some(10.0 + t as f32),
                         path: Some(vec![
-                            Some(("192.168.1.1".parse().unwrap(), Some(1.0), false)),
-                            Some(("1.1.1.1".parse().unwrap(), Some(10.0), true)),
+                            Some(HopAnswer::new(
+                                "192.168.1.1".parse().unwrap(),
+                                Some(1.0),
+                                false,
+                            )),
+                            Some(HopAnswer::new("1.1.1.1".parse().unwrap(), Some(10.0), true)),
                         ]),
                         ..Default::default()
                     },
