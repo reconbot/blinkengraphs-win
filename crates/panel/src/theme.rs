@@ -221,11 +221,30 @@ pub fn take_preview(ctx: &egui::Context) -> Option<(Preset, Shade)> {
 
 /// Rebuilds colors and visuals when the Appearance or Windows' app theme changes.
 pub fn apply(ctx: &egui::Context, a: &Appearance) {
-    let shade = a.shade(match ctx.system_theme() {
+    let system = system_shade(ctx);
+    apply_palette(ctx, a.palette(system), a.shade(system));
+}
+
+/// Draws `preview` in place of the chosen Theme, but in the chosen Theme's font, text size
+/// and border width. Those move the Settings list; if they changed, the hovered row would
+/// slide out from under the pointer, end the preview, slide back, and repeat.
+pub fn apply_preview(ctx: &egui::Context, chosen: &Appearance, preview: &Appearance) {
+    let system = system_shade(ctx);
+    let kept = chosen.palette(system).style;
+    let mut pal = preview.palette(system);
+    pal.style.monospace = kept.monospace;
+    pal.style.border_width = kept.border_width;
+    apply_palette(ctx, pal, preview.shade(system));
+}
+
+fn system_shade(ctx: &egui::Context) -> Shade {
+    match ctx.system_theme() {
         Some(egui::Theme::Light) => Shade::Light,
         _ => Shade::Dark,
-    });
-    let pal = a.palette(shade);
+    }
+}
+
+fn apply_palette(ctx: &egui::Context, pal: Palette, shade: Shade) {
     let id = egui::Id::unique("blinkengraphs-palette");
     PAL.with(|p| *p.borrow_mut() = pal.clone());
     if ctx.data(|d| d.get_temp::<Palette>(id)).as_ref() == Some(&pal) {

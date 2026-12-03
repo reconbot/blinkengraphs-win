@@ -158,7 +158,7 @@ impl Panel {
                     palette::Shade::Light => config::Mode::Light,
                     palette::Shade::Dark => config::Mode::Dark,
                 };
-                theme::apply(ui.ctx(), &a);
+                theme::apply_preview(ui.ctx(), &config.appearance, &a);
             }
             None => theme::apply(ui.ctx(), &config.appearance),
         }
@@ -1324,6 +1324,30 @@ pub fn severity_dot(s: Severity) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previewing_a_theme_keeps_the_text_layout_so_the_list_holds_still() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let chosen = config::Appearance::default();
+        theme::apply(&ctx, &chosen);
+        let before = ctx.style_of(ctx.theme()).text_styles.clone();
+        let mut hacker = chosen.clone();
+        hacker.theme = config::Themes::both(palette::Preset::Hacker);
+        theme::apply_preview(&ctx, &chosen, &hacker);
+        assert_eq!(
+            ctx.style_of(ctx.theme()).text_styles,
+            before,
+            "font and size stay the chosen Theme's"
+        );
+        assert!(theme::style().glow > 0.0, "while Hacker's glow shows");
+        theme::apply(&ctx, &hacker);
+        assert_ne!(
+            ctx.style_of(ctx.theme()).text_styles,
+            before,
+            "choosing Hacker does change them"
+        );
+    }
 
     #[test]
     fn a_plot_keeps_its_axis_however_many_frames_it_draws() {
