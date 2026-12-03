@@ -29,7 +29,7 @@ pub struct Shared {
     pub findings: Vec<Finding>,
     pub processes: Vec<ProcessRow>,
     pub adapters: Vec<String>,
-    /// The Links being measured now.
+    /// The Links up now; Probes go out on the followed one (ADR 0032).
     pub links: Vec<model::Link>,
     /// The Public Address, IPv4 then IPv6 (spec `rules/public-address.md`).
     pub public: Option<[probe::public::Reading; 2]>,
@@ -156,34 +156,33 @@ pub fn groups(c: &Config) -> Vec<ProbeGroup> {
     gs
 }
 
-/// Each group of `groups` on each Link, or once with the OS choosing when no Links are known.
+/// Each group of `groups` on the followed Link alone (ADR 0032), or with the OS choosing
+/// when no Links are known.
 pub fn groups_on(c: &Config, links: &[model::Link]) -> Vec<ProbeGroup> {
-    let base = groups(c);
-    if links.is_empty() {
-        return base;
+    let mut gs = groups(c);
+    if let Some(l) = followed_link(c, links) {
+        for g in &mut gs {
+            g.name = format!("{} on {}", g.name, l.alias);
+            g.link = Some(l.clone());
+        }
     }
-    links
-        .iter()
-        .flat_map(|l| {
-            base.iter().map(move |g| ProbeGroup {
-                name: format!("{} on {}", g.name, l.alias),
-                link: Some(l.clone()),
-                ..g.clone()
-            })
-        })
-        .collect()
+    gs
 }
 
 /// The Followed Adapter's Link: the pinned adapter's, else the one carrying the default route
 /// (spec `rules/verdict.md`, Input).
-pub fn followed(c: &Config, links: &[model::Link]) -> Option<model::LinkId> {
-    let link = match &c.adapter {
+fn followed_link<'a>(c: &Config, links: &'a [model::Link]) -> Option<&'a model::Link> {
+    match &c.adapter {
         Adapter::Pinned(alias) => links.iter().find(|l| &l.alias == alias),
         Adapter::FollowDefaultRoute => None,
     }
     .or_else(|| links.iter().find(|l| l.default_route))
-    .or_else(|| links.first());
-    link.map(|l| l.id.clone())
+    .or_else(|| links.first())
+}
+
+/// The followed Link's id.
+pub fn followed(c: &Config, links: &[model::Link]) -> Option<model::LinkId> {
+    followed_link(c, links).map(|l| l.id.clone())
 }
 
 fn adapter(c: &Config) -> AdapterChoice {
@@ -440,8 +439,8 @@ impl<S: Sensors> Monitor<S> {
         }
     }
 
-    /// Takes up the Links up now: on a change, every Probe Group runs on each of them, and
-    /// History follows the Followed Adapter's.
+    /// Takes up the Links up now: History follows the Followed Adapter's, and the Probe Groups
+    /// move to it when it changes.
     fn update_links(&mut self, links: Vec<model::Link>, wall: f64) {
         let mut s = self.shared.lock().unwrap();
         if links != s.links {
@@ -456,7 +455,9 @@ impl<S: Sensors> Monitor<S> {
             for v in self.settles.values_mut() {
                 v.retain(|p| p.end > wall - 60.0);
             }
-            self.prober.reconfigure(groups_on(&self.config, &links));
+            if followed_link(&self.config, &links) != followed_link(&self.config, &s.links) {
+                self.prober.reconfigure(groups_on(&self.config, &links));
+            }
             self.sensors
                 .set_links(links.iter().map(|l| l.id.luid).collect());
             // The way out may have changed (spec `rules/public-address.md`, Refresh).

@@ -325,13 +325,22 @@ fn link(luid: u64, alias: &str, default_route: bool) -> model::Link {
 }
 
 #[test]
-fn every_probe_group_runs_once_per_link() {
+fn probe_groups_run_on_the_followed_link_alone() {
     let links = [link(1, "Ethernet", true), link(2, "Wi-Fi", false)];
-    let gs = groups_on(&Config::default(), &links);
-    let one = groups(&Config::default()).len();
-    assert_eq!(gs.len(), 2 * one);
-    assert!(gs.iter().all(|g| g.link.is_some()));
-    assert_eq!(groups_on(&Config::default(), &[]).len(), one);
+    let mut c = Config::default();
+    let on = |c: &Config| -> Vec<Option<u64>> {
+        let mut luids: Vec<_> = groups_on(c, &links)
+            .iter()
+            .map(|g| g.link.as_ref().map(|l| l.id.luid))
+            .collect();
+        luids.dedup();
+        luids
+    };
+    assert_eq!(groups_on(&c, &links).len(), groups(&c).len());
+    assert_eq!(on(&c), [Some(1)]);
+    c.adapter = config::Adapter::Pinned("Wi-Fi".into());
+    assert_eq!(on(&c), [Some(2)]);
+    assert!(groups_on(&c, &[]).iter().all(|g| g.link.is_none()));
 }
 
 #[test]

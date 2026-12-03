@@ -96,3 +96,4 @@ See [`README.md`](../README.md#milestones).
 - Corporate firewall/EDR may block ICMP or flag taskbar re-parenting. Running TCP and DNS Probes side by side keeps Latency meaningful.
 - `IcmpSendEcho2` RTT has whole-millisecond resolution (docs/research/01-prior-art.md §3). The TCP handshake can be timed with QPC for sub-ms precision.
 - Rendering the Panel to PNG headlessly (egui offscreen, e.g. `egui_kittest`) is unverified; the fallback is to screenshot Meters only.
+- **Todo (ADR 0032):** Probes run on the followed Link alone, a departure from the spec. Work out the full pattern first: how to tell a LAN fault from a tunnel fault while a VPN is followed, and whether other Links get any Probes. Then open a spec PR, or keep the departure.
