@@ -3,6 +3,9 @@
 use std::io::{BufRead, IsTerminal, Write};
 
 pub fn run(check_only: bool, yes: bool, prerelease: bool) -> Result<(), String> {
+    if update::managed() {
+        return Err(update::MANAGED.into());
+    }
     let config = config::Config::read(&config::dir().join("config.toml"));
     let prereleases = prerelease || config.updates.prereleases;
     let offer = update::win::check(model::VERSION, prereleases)?;

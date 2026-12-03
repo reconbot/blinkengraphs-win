@@ -28,6 +28,8 @@ pub struct View<'a> {
     pub update_status: Option<&'a str>,
     /// Downloading or checking it: no second click.
     pub update_busy: bool,
+    /// Updates turned off by policy: Settings → Updates is locked (ADR 0029).
+    pub updates_managed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1274,6 +1276,7 @@ mod tests {
                     update: None,
                     update_status: None,
                     update_busy: false,
+                    updates_managed: false,
                 };
                 panel.show(ui, &view, &mut config);
             });

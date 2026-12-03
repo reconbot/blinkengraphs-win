@@ -4,7 +4,7 @@ The owner asked for updates offered in the Panel and by the command line, instal
 
 ## Checking
 
-The tray asks GitHub's release list at launch, then once a day, while Settings → Updates allows it, and again when the prerelease choice changes. It offers the newest release newer than itself by `ipc::newer` (ADR 0027): never a draft, a prerelease only when opted in, and only one with this machine's MSI and that asset's SHA-256 `digest`. No account, no identifier; the unauthenticated limit of 60 requests an hour is far above a daily check.
+The tray asks GitHub's release list at launch, then once a day, while Settings → Updates allows it, and again when the prerelease choice changes. It offers the newest release newer than itself by `ipc::newer` (ADR 0027): never a draft, a prerelease only when opted in, and only one with this machine's MSI and that asset's SHA-256 `digest`. No account, no identifier; the unauthenticated limit of 60 requests an hour is far above a daily check. An administrator can turn all of this off by policy (ADR 0029).
 
 It writes the result to `%LOCALAPPDATA%\blinkengraphs\updates\latest.json`. The command line reads that file, not the pipe, so it can name an update with no tray running, and after an interactive command it prints "blinkengraphs X is available; run `blinkengraphs update`" on stderr. It says nothing when stdout or stderr is not a console, with `--json`, or during `watch`, so scripts see no change.
 

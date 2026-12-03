@@ -5,7 +5,7 @@
 pub mod win;
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 
 /// Twenty releases reach past the five kept prereleases to the newest stable one.
 pub const RELEASES: &str =
@@ -49,6 +49,31 @@ struct Asset {
     #[serde(default)]
     digest: Option<String>,
     size: u64,
+}
+
+/// What `update` and a refused setting say while [`managed`].
+pub const MANAGED: &str =
+    "updates are turned off by policy: DisableUpdates under SOFTWARE\\Policies\\blinkengraphs";
+
+/// An administrator turned updates off (ADR 0029): no check, no offer, no install, and the
+/// `updates` settings locked. Read once, so a policy change applies when the process restarts.
+pub fn managed() -> bool {
+    static MANAGED: OnceLock<bool> = OnceLock::new();
+    *MANAGED.get_or_init(|| {
+        #[cfg(windows)]
+        return win::policy();
+        #[cfg(not(windows))]
+        false
+    })
+}
+
+/// Refuses a change to any `updates` setting while `managed`.
+pub fn guard<'a>(managed: bool, keys: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let locked = |k: &str| k.is_empty() || k == "updates" || k.starts_with("updates.");
+    match keys.into_iter().find(|k| locked(k)) {
+        Some(k) if managed => Err(format!("{k}: {MANAGED}")),
+        _ => Ok(()),
+    }
 }
 
 /// The MSI's architecture in its file name.
@@ -294,6 +319,14 @@ mod tests {
         assert!(c.due(1_000_000 + EVERY_SECS));
         assert!(c.due(999_999));
         assert!(Checked::default().due(5));
+    }
+
+    #[test]
+    fn a_managed_install_locks_only_the_updates_settings() {
+        assert!(guard(true, ["updates.check"]).is_err());
+        assert!(guard(true, ["hotkey", "updates"]).is_err());
+        assert!(guard(true, ["hotkey", "updates_x"]).is_ok());
+        assert!(guard(false, ["updates.check"]).is_ok());
     }
 
     #[test]

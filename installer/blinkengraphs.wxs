@@ -26,6 +26,21 @@
     <WixVariable Id="WixUILicenseRtf" Value="$(License)" />
     <ui:WixUI Id="WixUI_Advanced" />
 
+    <!-- UPDATES=0 turns updates off by machine policy (ADR 0029). An upgrade that doesn't pass
+         UPDATES keeps the policy it finds; the old product's removal would otherwise drop it. -->
+    <Property Id="UPDATES" Secure="yes" />
+    <Property Id="UPDATESPOLICY" Secure="yes">
+      <RegistrySearch Id="UpdatesPolicy" Root="HKLM" Key="SOFTWARE\Policies\blinkengraphs" Name="DisableUpdates" Type="raw" />
+    </Property>
+    <SetProperty Id="UPDATES" Value="0" After="AppSearch" Sequence="both"
+                 Condition="UPDATESPOLICY AND UPDATESPOLICY &lt;&gt; &quot;#0&quot; AND NOT UPDATES" />
+    <!-- HKCU\SOFTWARE\Policies is read-only to its user, and a per-user install isn't managed. -->
+    <CustomAction Id="UpdatesNeedEveryone" Error="UPDATES=0 sets a machine policy, so it needs an Everyone install (ALLUSERS=1)." />
+    <InstallExecuteSequence>
+      <Custom Action="UpdatesNeedEveryone" After="CostFinalize"
+              Condition="UPDATES = &quot;0&quot; AND NOT ALLUSERS = 1 AND NOT REMOVE = &quot;ALL&quot;" />
+    </InstallExecuteSequence>
+
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch blinkengraphs" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
     <Property Id="WixShellExecTarget" Value="[#tray]" />
@@ -64,6 +79,9 @@
         <Component Id="PathMachine" Condition="ALLUSERS = 1">
           <Environment Id="PathMachine" Name="PATH" Value="[APPLICATIONFOLDER]" Part="last" Action="set" System="yes" />
           <RegistryValue Root="HKLM" Key="Software\blinkengraphs" Name="path" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+        <Component Id="UpdatesPolicy" Condition="UPDATES = &quot;0&quot; AND ALLUSERS = 1">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\Policies\blinkengraphs" Name="DisableUpdates" Type="integer" Value="1" KeyPath="yes" />
         </Component>
       </Directory>
     </StandardDirectory>
