@@ -1,5 +1,24 @@
 # Changelog
 
+## [5.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v5.1.0...v5.2.0) (2026-12-03)
+
+
+### Features
+
+* `blinkengraphs export` and `series`, and a Save dialog for the Panel's export ([cbfefe7](https://github.com/reconbot/blinkengraphs-win/commit/cbfefe74231b47f956b6987b0dfd213249825213))
+* `blinkengraphs ping`, a live round-trip graph and hop table in the terminal ([cbfefe7](https://github.com/reconbot/blinkengraphs-win/commit/cbfefe74231b47f956b6987b0dfd213249825213))
+* `blinkengraphs set` and `get` for settings by dotted key ([cbfefe7](https://github.com/reconbot/blinkengraphs-win/commit/cbfefe74231b47f956b6987b0dfd213249825213))
+* blinkengraphs start and restart; the command line never starts or replaces the tray on its own ([#79](https://github.com/reconbot/blinkengraphs-win/issues/79)) ([7ca24c0](https://github.com/reconbot/blinkengraphs-win/commit/7ca24c0c670f60c6822a62daaf7bcb792d4b95ac))
+* **themes:** spec 8.0.0 Themes with Style, a Light and a Dark Theme, and hover preview ([#86](https://github.com/reconbot/blinkengraphs-win/issues/86)) ([2457c0f](https://github.com/reconbot/blinkengraphs-win/commit/2457c0f367ac33cd2bd0793448b4ff8297c58f70))
+* **update:** managed installs turn updates off by policy ([#84](https://github.com/reconbot/blinkengraphs-win/issues/84)) ([a7a5d89](https://github.com/reconbot/blinkengraphs-win/commit/a7a5d89622defddb638debe8fb9120e42c96f57e))
+* updates from GitHub Releases, offered in the Panel and by `blinkengraphs update` ([#81](https://github.com/reconbot/blinkengraphs-win/issues/81)) ([36cfdcb](https://github.com/reconbot/blinkengraphs-win/commit/36cfdcb6dea1933ebf3ada3ce458d93abd08ff77))
+
+
+### Bug Fixes
+
+* **ci:** prerelease notes carry the changelog since the last release, and screenshots ([#85](https://github.com/reconbot/blinkengraphs-win/issues/85)) ([35d2aad](https://github.com/reconbot/blinkengraphs-win/commit/35d2aad01b38aa39da56a0defc5d707648420a89))
+* **ci:** screenshots in release notes again ([#83](https://github.com/reconbot/blinkengraphs-win/issues/83)) ([5eb658e](https://github.com/reconbot/blinkengraphs-win/commit/5eb658e059c01cac5826ddb5f6faeec7e7e76d71))
+
 ## [5.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v5.0.0...v5.1.0) (2026-12-03)
 
 
