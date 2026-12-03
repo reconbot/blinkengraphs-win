@@ -774,7 +774,7 @@ version = "5.2.0"
 dependencies = [
  "history",
  "model",
- "palette 5.1.0",
+ "palette 5.2.0",
  "probe",
  "serde",
  "serde_json",
@@ -790,7 +790,7 @@ dependencies = [
  "history",
  "meters",
  "model",
- "palette 5.1.0",
+ "palette 5.2.0",
  "probe",
  "render",
  "serde_json",
@@ -3166,7 +3166,7 @@ dependencies = [
  "fixtures",
  "history",
  "model",
- "palette 5.1.0",
+ "palette 5.2.0",
  "probe",
  "update",
  "verdict",
@@ -3722,7 +3722,7 @@ version = "5.2.0"
 dependencies = [
  "ab_glyph",
  "model",
- "palette 5.1.0",
+ "palette 5.2.0",
  "tiny-skia 0.11.4",
 ]
 
@@ -3891,7 +3891,7 @@ dependencies = [
  "image",
  "meters",
  "model",
- "palette 5.1.0",
+ "palette 5.2.0",
  "panel",
  "probe",
  "render",
