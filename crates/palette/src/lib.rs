@@ -61,7 +61,7 @@ pub enum Shade {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Preset {
-    // Themes removed in spec 7.0.0 draw blinkengraphs (spec `tokens/README.md`).
+    // Themes removed in spec 7.0.0 and 8.0.0 draw blinkengraphs (spec `tokens/README.md`).
     #[default]
     #[serde(
         rename = "blinkengraphs",
@@ -69,7 +69,9 @@ pub enum Preset {
         alias = "miami",
         alias = "kanagawa",
         alias = "nord",
-        alias = "catppuccin-frappe"
+        alias = "catppuccin-frappe",
+        alias = "tokyo-night",
+        alias = "atom-one-light"
     )]
     Default,
     HighContrast,
@@ -77,7 +79,6 @@ pub enum Preset {
     ColorBlind,
     Github,
     Dracula,
-    TokyoNight,
     #[serde(rename = "synthwave-84")]
     Synthwave84,
     Gruvbox,
@@ -85,24 +86,21 @@ pub enum Preset {
     Solarized,
     Hacker,
     CatppuccinLatte,
-    AtomOneLight,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 13] = [
+    pub const ALL: [Preset; 11] = [
         Preset::Default,
         Preset::HighContrast,
         Preset::ColorBlind,
         Preset::Github,
         Preset::Dracula,
-        Preset::TokyoNight,
         Preset::Synthwave84,
         Preset::Gruvbox,
         Preset::Everforest,
         Preset::Solarized,
         Preset::Hacker,
         Preset::CatppuccinLatte,
-        Preset::AtomOneLight,
     ];
 
     /// Whether the Theme has colors for `shade`; Settings offers it only for those.
@@ -117,14 +115,12 @@ impl Preset {
             Preset::ColorBlind => "Color-blind safe",
             Preset::Github => "GitHub",
             Preset::Dracula => "Dracula",
-            Preset::TokyoNight => "Tokyo Night",
             Preset::Synthwave84 => "SynthWave '84",
             Preset::Gruvbox => "Gruvbox",
             Preset::Everforest => "Everforest",
             Preset::Solarized => "Solarized",
             Preset::Hacker => "Hacker",
             Preset::CatppuccinLatte => "Catppuccin Latte",
-            Preset::AtomOneLight => "Atom One Light",
         }
     }
 
@@ -141,14 +137,12 @@ impl Preset {
             Preset::ColorBlind => theme!("color-blind"),
             Preset::Github => theme!("github"),
             Preset::Dracula => theme!("dracula"),
-            Preset::TokyoNight => theme!("tokyo-night"),
             Preset::Synthwave84 => theme!("synthwave-84"),
             Preset::Gruvbox => theme!("gruvbox"),
             Preset::Everforest => theme!("everforest"),
             Preset::Solarized => theme!("solarized"),
             Preset::Hacker => theme!("hacker"),
             Preset::CatppuccinLatte => theme!("catppuccin-latte"),
-            Preset::AtomOneLight => theme!("atom-one-light"),
         })
     }
 }
@@ -499,7 +493,15 @@ mod tests {
         assert_eq!(id(Preset::Synthwave84), "\"synthwave-84\"");
         assert_eq!(id(Preset::CatppuccinLatte), "\"catppuccin-latte\"");
         // Configs written before Themes said "default"; removed Themes draw blinkengraphs.
-        for old in ["default", "miami", "kanagawa", "nord", "catppuccin-frappe"] {
+        for old in [
+            "default",
+            "miami",
+            "kanagawa",
+            "nord",
+            "catppuccin-frappe",
+            "tokyo-night",
+            "atom-one-light",
+        ] {
             let p: Preset = serde_json::from_str(&format!("\"{old}\"")).unwrap();
             assert_eq!(p, Preset::Default, "{old}");
         }

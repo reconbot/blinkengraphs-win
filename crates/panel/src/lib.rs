@@ -196,7 +196,11 @@ impl Panel {
 
     fn header(&mut self, ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("blinkengraphs").strong().size(15.0));
+            ui.label(
+                RichText::new("blinkengraphs")
+                    .strong()
+                    .size(theme::text_size(15.0)),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Quit").clicked() {
                     actions.push(Action::Quit);
@@ -296,7 +300,7 @@ impl Panel {
                     format_value(primary, v)
                 };
                 let size = if duplex { 14.0 } else { 18.0 };
-                ui.label(RichText::new(text).size(size).strong());
+                ui.label(RichText::new(text).size(theme::text_size(size)).strong());
             });
         });
         let series: Vec<_> = plotted
@@ -386,7 +390,7 @@ impl Panel {
                         (true, false) => rtt,
                         _ => format!("{:.0}% loss", st.loss * 100.0),
                     };
-                    ui.label(RichText::new(text).size(18.0).strong());
+                    ui.label(RichText::new(text).size(theme::text_size(18.0)).strong());
                 }
             });
         });
@@ -649,7 +653,14 @@ fn verdict_banner(ui: &mut Ui, findings: &[Finding]) {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 dot(ui, color, 5.0);
-                ui.add(egui::Label::new(RichText::new(&top.headline).size(15.0).strong()).wrap());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&top.headline)
+                            .size(theme::text_size(15.0))
+                            .strong(),
+                    )
+                    .wrap(),
+                );
             });
             for f in &findings[1..] {
                 ui.label(

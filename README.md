@@ -17,7 +17,7 @@ Live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. Wh
 - **History.** Up to a year of rollups, browsable from one minute to all time.
 - **Light on the machine.** Native Rust, no Administrator rights, no account, no telemetry.
 - **Scriptable.** `blinkengraphs status --json` reads the same numbers.
-- **Themes.** blinkengraphs, High contrast, Color-blind safe, GitHub, Dracula, Tokyo Night, SynthWave '84, Gruvbox, Everforest, Solarized, Hacker, Catppuccin Latte and Atom One Light. Each colors the Panel as well as the graphs, and sets how lines, fills and cards are drawn. Pick a Light Theme and a Dark Theme; the Panel switches between them with Windows. Hover a Theme in Settings to preview it.
+- **Themes.** blinkengraphs, High contrast, Color-blind safe, GitHub, Dracula, SynthWave '84, Gruvbox, Everforest, Solarized, Hacker and Catppuccin Latte. Each colors the Panel as well as the graphs, and sets how lines, fills and cards are drawn. Pick a Light Theme and a Dark Theme; the Panel switches between them with Windows. Hover a Theme in Settings to preview it.
 
 Inspired by iStat Menus, MenuMeters, gping and mtr. Screenshots are rendered by CI from fixture data on every push to `main`.
 

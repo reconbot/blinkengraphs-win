@@ -284,11 +284,20 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
     } else {
         FontFamily::Proportional
     };
+    let base = egui::Style::default().text_styles;
+    let scale = text_size(1.0);
     ctx.all_styles_mut(|s| {
         for (style, font) in s.text_styles.iter_mut() {
             if *style != egui::TextStyle::Monospace {
                 font.family = family.clone();
+                font.size = base.get(style).map_or(font.size, |b| b.size * scale);
             }
         }
     });
+}
+
+/// A text size in the current Theme's font. Monospace glyphs run about a fifth wider than
+/// Segoe UI's, so a monospace Theme draws smaller to keep the Panel's lines on one line.
+pub fn text_size(size: f32) -> f32 {
+    if style().monospace { size * 0.85 } else { size }
 }
