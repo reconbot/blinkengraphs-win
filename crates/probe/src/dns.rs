@@ -2,6 +2,7 @@
 //! Address.
 
 const FLAG_QR: u16 = 0x8000;
+const FLAG_TC: u16 = 0x0200;
 const FLAG_RD: u16 = 0x0100;
 const TYPE_A: u16 = 1;
 pub const TYPE_TXT: u16 = 16;
@@ -31,6 +32,8 @@ pub struct Header {
     pub id: u16,
     pub rcode: u8,
     pub answers: u16,
+    /// TC: the answer didn't fit in the UDP response.
+    pub truncated: bool,
 }
 
 /// `None` unless `buf` is a DNS response.
@@ -42,6 +45,7 @@ pub fn parse_response(buf: &[u8]) -> Option<Header> {
     Some(Header {
         id: word(0),
         rcode: (word(2) & 0x000f) as u8,
+        truncated: word(2) & FLAG_TC != 0,
         answers: word(6),
     })
 }
@@ -127,9 +131,12 @@ mod tests {
             Some(Header {
                 id: 0x1234,
                 rcode: 3,
-                answers: 2
+                answers: 2,
+                truncated: false,
             })
         );
+        r[2] |= 0x02;
+        assert!(parse_response(&r).unwrap().truncated);
     }
 
     /// A response to a TXT query with two TXT answers, their names compressed to the question.

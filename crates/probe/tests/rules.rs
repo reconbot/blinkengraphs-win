@@ -1,7 +1,9 @@
 //! The Prober's spec rules (`rules/probe-stats.md`, `rules/hop-trace.md`) over a scripted network.
 
 use model::{HopResult, Link, LinkId, LinkKind, Probe, ProbeResult, Protocol, Target};
-use probe::{Echo, Event, Limits, ProbeGroup, Prober, Sent, Transport, transport::Hop};
+use probe::{
+    DnsAnswer, Echo, Event, Limits, ProbeGroup, Prober, Sent, TcpAnswer, Transport, transport::Hop,
+};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, mpsc::Receiver},
@@ -54,11 +56,14 @@ impl Transport for Net {
     fn routes(&self, _: &Link, to: IpAddr) -> bool {
         !self.unrouted.contains(&to)
     }
-    fn tcp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Sent<Duration> {
+    fn tcp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Sent<TcpAnswer> {
         if !self.send(via, to.ip()) {
             return Sent::Denied;
         }
-        Sent::Reply(Duration::from_millis(7))
+        Sent::Reply(TcpAnswer {
+            rtt: Duration::from_millis(7),
+            open: true,
+        })
     }
     fn udp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Sent<Duration> {
         if !self.send(via, to.ip()) {
@@ -66,11 +71,16 @@ impl Transport for Net {
         }
         Sent::Lost
     }
-    fn dns(&self, via: Option<&Link>, to: SocketAddr, _: Duration, _: &str) -> Sent<Duration> {
+    fn dns(&self, via: Option<&Link>, to: SocketAddr, _: Duration, _: &str) -> Sent<DnsAnswer> {
         if !self.send(via, to.ip()) {
             return Sent::Denied;
         }
-        Sent::Reply(Duration::from_millis(9))
+        Sent::Reply(DnsAnswer {
+            rtt: Duration::from_millis(9),
+            rcode: 0,
+            answers: 1,
+            truncated: false,
+        })
     }
     fn echo(
         &self,
@@ -95,6 +105,8 @@ impl Transport for Net {
                         },
                         rtt: Duration::from_millis(ttl as u64),
                         reached: ttl >= HOPS,
+                        status: if ttl >= HOPS { 0 } else { 11013 },
+                        reply_ttl: Some(64u8.saturating_sub(ttl)),
                     })
                 })
                 .collect(),

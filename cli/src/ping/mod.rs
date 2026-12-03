@@ -7,7 +7,7 @@ mod tui;
 
 use model::Target;
 use probe::{Sent, Transport};
-use stats::{Column, Host, Kind, Reply};
+use stats::{Column, Detail, HopAnswer, Host, Kind, Reply};
 use std::{
     io::{IsTerminal, Write},
     net::{IpAddr, SocketAddr},
@@ -193,16 +193,23 @@ fn ms(d: Duration) -> f32 {
 }
 
 /// A round trip, and whether the OS refused to send it.
-fn outcome(sent: Sent<Duration>) -> (Option<f32>, bool) {
+/// The answer, if one came, and whether the OS refused to send.
+fn outcome<T>(sent: Sent<T>) -> (Option<T>, bool) {
     match sent {
-        Sent::Reply(d) => (Some(ms(d)), false),
+        Sent::Reply(t) => (Some(t), false),
         Sent::Lost => (None, false),
         Sent::Denied => (None, true),
     }
 }
 
 fn hop(e: Sent<probe::Echo>) -> stats::PathHop {
-    e.reply().map(|e| (e.from, Some(ms(e.rtt)), e.reached))
+    e.reply().map(|e| HopAnswer {
+        from: e.from,
+        rtt_ms: Some(ms(e.rtt)),
+        reached: e.reached,
+        status: Some(e.status),
+        reply_ttl: e.reply_ttl,
+    })
 }
 
 /// One round to one host.
@@ -237,23 +244,27 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                     ..Default::default()
                 };
             };
-            let (rtt_ms, denied) = outcome(match echoes[0] {
-                Sent::Reply(e) if !e.reached => Sent::Lost,
-                e => e.map(|e| e.rtt),
-            });
+            let (echo, denied) = outcome(echoes[0]);
             let path = p
                 .trace
                 .then(|| echoes[1..].iter().copied().map(hop).collect());
             Reply {
                 addr: Some(addr),
-                rtt_ms,
+                // An unreachable from a router answered, but the host didn't.
+                rtt_ms: echo.filter(|e| e.reached).map(|e| ms(e.rtt)),
                 path,
+                detail: echo.map_or(Detail::None, |e| Detail::Icmp {
+                    from: e.from,
+                    rtt_ms: ms(e.rtt),
+                    status: e.status,
+                    reply_ttl: e.reply_ttl,
+                }),
                 denied,
                 ..Default::default()
             }
         }
         Kind::Tcp(port) => {
-            let (rtt_ms, denied) = outcome(t.tcp(None, SocketAddr::new(addr, port), p.timeout));
+            let (answer, denied) = outcome(t.tcp(None, SocketAddr::new(addr, port), p.timeout));
             let path = match addr {
                 IpAddr::V4(v4) if p.trace => {
                     t.tcp_trace(None, v4, port, p.max_ttl, p.timeout)
@@ -263,7 +274,7 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                                 if let (Some(a), Some(slot)) =
                                     (h.addr, path.get_mut(h.ttl.saturating_sub(1) as usize))
                                 {
-                                    *slot = Some((a, h.rtt_ms, h.reached));
+                                    *slot = Some(HopAnswer::new(a, h.rtt_ms, h.reached));
                                 }
                             }
                             path
@@ -273,8 +284,9 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
             };
             Reply {
                 addr: Some(addr),
-                rtt_ms,
+                rtt_ms: answer.map(|a| ms(a.rtt)),
                 path,
+                detail: answer.map_or(Detail::None, |a| Detail::Tcp { open: a.open }),
                 denied,
                 ..Default::default()
             }
@@ -287,21 +299,23 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                     ..Default::default()
                 };
             };
-            let (rtt_ms, denied) = outcome(t.http(&url, p.timeout));
+            let (answer, denied) = outcome(t.http(&url, p.timeout));
             Reply {
                 addr: Some(addr),
-                rtt_ms,
+                rtt_ms: answer.as_ref().map(|a| ms(a.rtt)),
+                detail: answer.map_or(Detail::None, Detail::Http),
                 path: if p.trace { echo_path(addr) } else { None },
                 denied,
                 ..Default::default()
             }
         }
         Kind::Dns => {
-            let (rtt_ms, denied) =
+            let (answer, denied) =
                 outcome(t.dns(None, SocketAddr::new(addr, 53), p.timeout, &p.dns_name));
             Reply {
                 addr: Some(addr),
-                rtt_ms,
+                rtt_ms: answer.map(|a| ms(a.rtt)),
+                detail: answer.map_or(Detail::None, Detail::Dns),
                 path: if p.trace { echo_path(addr) } else { None },
                 denied,
                 ..Default::default()
@@ -695,8 +709,16 @@ mod tests {
                 addr: Some("10.0.0.9".parse().unwrap()),
                 rtt_ms: Some(20.0),
                 path: Some(vec![
-                    Some(("10.0.0.1".parse().unwrap(), Some(1.0), false)),
-                    Some(("10.0.0.9".parse().unwrap(), Some(20.0), true)),
+                    Some(HopAnswer::new(
+                        "10.0.0.1".parse().unwrap(),
+                        Some(1.0),
+                        false,
+                    )),
+                    Some(HopAnswer::new(
+                        "10.0.0.9".parse().unwrap(),
+                        Some(20.0),
+                        true,
+                    )),
                 ]),
                 ..Default::default()
             },

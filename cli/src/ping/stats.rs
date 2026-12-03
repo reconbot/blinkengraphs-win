@@ -211,17 +211,59 @@ pub struct Hop {
     pub stats: Stats,
 }
 
-/// One TTL's answer on a traced path: the address, its round trip, and whether it was the
-/// host itself. `None` where nothing came back.
-pub type PathHop = Option<(IpAddr, Option<f32>, bool)>;
+/// One TTL's answer on a traced path.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HopAnswer {
+    pub from: IpAddr,
+    pub rtt_ms: Option<f32>,
+    /// The host itself answered, rather than a router on the way.
+    pub reached: bool,
+    /// The ICMP status, where the hop was an ICMP echo.
+    pub status: Option<u32>,
+    pub reply_ttl: Option<u8>,
+}
 
-/// One round's answer for a host: its own reply, and the path if one was traced. Each hop is
-/// `(address, rtt, reached the host)`; `None` where nothing came back for that TTL.
+impl HopAnswer {
+    pub fn new(from: IpAddr, rtt_ms: Option<f32>, reached: bool) -> HopAnswer {
+        HopAnswer {
+            from,
+            rtt_ms,
+            reached,
+            status: None,
+            reply_ttl: None,
+        }
+    }
+}
+
+/// `None` where nothing came back for that TTL.
+pub type PathHop = Option<HopAnswer>;
+
+/// What the answer said, beyond its round trip, for the log.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Detail {
+    #[default]
+    None,
+    /// Whoever answered the echo: the host, or a router reporting it unreachable.
+    Icmp {
+        from: IpAddr,
+        rtt_ms: f32,
+        status: u32,
+        reply_ttl: Option<u8>,
+    },
+    Tcp {
+        open: bool,
+    },
+    Dns(probe::DnsAnswer),
+    Http(probe::HttpAnswer),
+}
+
+/// One round's answer for a host: its own reply, and the path if one was traced.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reply {
     pub addr: Option<IpAddr>,
     pub rtt_ms: Option<f32>,
     pub path: Option<Vec<PathHop>>,
+    pub detail: Detail,
     /// The OS refused to send it, as a VPN's firewall does: no reply, and no loss.
     pub denied: bool,
     /// The target had no address, and why: nothing was sent.
@@ -300,7 +342,7 @@ impl Host {
         // The path ends at the first TTL the host itself answered; later TTLs only repeat it.
         let len = path
             .iter()
-            .position(|h| matches!(h, Some((_, _, true))))
+            .position(|h| h.is_some_and(|h| h.reached))
             .map_or(path.len(), |i| i + 1);
         // Trailing silence past the last router that answered is no path at all.
         let len = path[..len]
@@ -312,9 +354,9 @@ impl Host {
         }
         for (hop, reply) in self.hops.iter_mut().zip(path.iter()).take(len) {
             match reply {
-                Some((addr, rtt, _)) => {
-                    hop.addr = Some(*addr);
-                    hop.stats.add(*rtt);
+                Some(h) => {
+                    hop.addr = Some(h.from);
+                    hop.stats.add(h.rtt_ms);
                 }
                 None => hop.stats.add(None),
             }
@@ -388,7 +430,11 @@ mod tests {
     }
 
     fn hop(n: u8, rtt: f32, reached: bool) -> PathHop {
-        Some((format!("10.0.0.{n}").parse().unwrap(), Some(rtt), reached))
+        Some(HopAnswer::new(
+            format!("10.0.0.{n}").parse().unwrap(),
+            Some(rtt),
+            reached,
+        ))
     }
 
     #[test]

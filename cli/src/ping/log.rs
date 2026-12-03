@@ -1,7 +1,7 @@
 //! The ping log: a record per reply, per traced hop and per unresolved target, as JSON Lines
 //! or CSV (ADR 0032).
 
-use super::stats::{Kind, PathHop, Reply};
+use super::stats::{Detail, HopAnswer, Kind, PathHop, Reply};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -223,7 +223,15 @@ impl Record {
             .iter()
             // A reply's trace_id and an http reply's tls are left out when there is none.
             .filter(|k| !(matches!(**k, "trace_id" | "tls") && all[**k].is_null()))
-            .map(|k| format!("{}:{}", Value::from(*k), all[*k]))
+            .map(|k| {
+                // Straight from the struct, so the nested fields keep their order.
+                let v = match *k {
+                    "timing" => serde_json::to_string(&self.timing).unwrap_or_default(),
+                    "tls" => serde_json::to_string(&self.tls).unwrap_or_default(),
+                    _ => all[*k].to_string(),
+                };
+                format!("{}:{v}", Value::from(*k))
+            })
             .collect();
         format!("{{{}}}", parts.join(","))
     }
@@ -458,7 +466,7 @@ pub fn records(
         result: Some(
             if r.denied {
                 "denied"
-            } else if r.rtt_ms.is_some() {
+            } else if r.rtt_ms.is_some() || r.detail != Detail::None {
                 "answered"
             } else {
                 "timeout"
@@ -468,12 +476,44 @@ pub fn records(
         rtt_ms: r.rtt_ms.map(micros),
         ..base.clone()
     };
-    if kind == Kind::Icmp && r.rtt_ms.is_some() {
-        reply.responder_ip = Some(addr.to_string());
-    }
     if kind == Kind::Dns {
         reply.query = Some(cx.dns_query.into());
         reply.qtype = Some("A".into());
+    }
+    match &r.detail {
+        Detail::None => {}
+        Detail::Icmp {
+            from,
+            rtt_ms,
+            status,
+            reply_ttl,
+        } => {
+            reply.rtt_ms = Some(micros(*rtt_ms));
+            reply.responder_ip = Some(from.to_string());
+            reply.reply_ttl = *reply_ttl;
+            reply.status = Some(probe::icmp_status(*status).into());
+        }
+        Detail::Tcp { open } => {
+            reply.status = Some(if *open { "open" } else { "closed" }.into());
+        }
+        Detail::Dns(a) => {
+            reply.rcode = Some(rcode(a.rcode));
+            reply.answers = Some(a.answers.into());
+            reply.truncated = Some(a.truncated);
+        }
+        Detail::Http(a) => {
+            reply.status = Some(a.status.into());
+            reply.http_version.clone_from(&a.version);
+            let d =
+                |d: Option<std::time::Duration>| d.map(|d| micros_f64(d.as_secs_f64() * 1000.0));
+            reply.timing = a.timing.map(|t| Timing {
+                dns_ms: d(t.dns),
+                connect_ms: d(t.connect),
+                tls_ms: d(t.tls),
+                request_sent_ms: d(t.request_sent),
+                first_byte_ms: d(t.first_byte),
+            });
+        }
     }
     let mut out = vec![reply];
     for (i, hop) in hops.iter().enumerate() {
@@ -481,9 +521,13 @@ pub fn records(
             kind: Some("trace".into()),
             ttl: Some(i as u8 + 1),
             result: Some(if hop.is_some() { "answered" } else { "timeout" }.into()),
-            rtt_ms: hop.and_then(|(_, rtt, _)| rtt).map(micros),
-            responder_ip: hop.map(|(a, _, _)| a.to_string()),
-            responder_rdns: hop.and_then(|(a, _, _)| (cx.rdns)(a)),
+            rtt_ms: hop.and_then(|h| h.rtt_ms).map(micros),
+            responder_ip: hop.map(|h| h.from.to_string()),
+            responder_rdns: hop.and_then(|h| (cx.rdns)(h.from)),
+            reply_ttl: hop.and_then(|h| h.reply_ttl),
+            status: hop
+                .and_then(|h| h.status)
+                .map(|s| probe::icmp_status(s).into()),
             ..base.clone()
         });
     }
@@ -492,14 +536,32 @@ pub fn records(
 
 /// Milliseconds to the microsecond: f32 widened to f64 would otherwise print as 0.23730599880218506.
 fn micros(ms: f32) -> f64 {
-    (f64::from(ms) * 1000.0).round() / 1000.0
+    micros_f64(f64::from(ms))
+}
+
+fn micros_f64(ms: f64) -> f64 {
+    (ms * 1000.0).round() / 1000.0
+}
+
+/// RFC 1035 §4.1.1 and RFC 6895 §2.3 response code names.
+fn rcode(code: u8) -> String {
+    match code {
+        0 => "NOERROR",
+        1 => "FORMERR",
+        2 => "SERVFAIL",
+        3 => "NXDOMAIN",
+        4 => "NOTIMP",
+        5 => "REFUSED",
+        _ => return format!("RCODE{code}"),
+    }
+    .into()
 }
 
 /// A path up to the TTL that reached the target, without the silence after the last answer.
 fn trimmed(path: &[PathHop]) -> Vec<PathHop> {
     let reached = path
         .iter()
-        .position(|h| matches!(h, Some((_, _, true))))
+        .position(|h| h.is_some_and(|h| h.reached))
         .map_or(path.len(), |i| i + 1);
     let len = path[..reached]
         .iter()
@@ -541,8 +603,11 @@ pub fn replay(records: &[Record], target: &str, since_ms: u64) -> Vec<(u64, Repl
                 for h in hs {
                     let from = h.responder_ip.as_deref().and_then(|a| a.parse().ok());
                     if let (Some(ttl), Some(from)) = (h.ttl, from) {
-                        path[ttl as usize - 1] =
-                            Some((from, h.rtt_ms.map(|v| v as f32), Some(from) == addr));
+                        path[ttl as usize - 1] = Some(HopAnswer::new(
+                            from,
+                            h.rtt_ms.map(|v| v as f32),
+                            Some(from) == addr,
+                        ));
                     }
                 }
                 path
@@ -626,11 +691,21 @@ mod tests {
         Reply {
             addr: Some(ip("93.184.215.14")),
             rtt_ms: Some(12.0),
+            detail: Detail::Icmp {
+                from: ip("93.184.215.14"),
+                rtt_ms: 12.0,
+                status: 0,
+                reply_ttl: Some(56),
+            },
             path: Some(vec![
-                Some((ip("192.168.1.1"), Some(1.0), false)),
+                Some(HopAnswer {
+                    status: Some(11013),
+                    reply_ttl: Some(64),
+                    ..HopAnswer::new(ip("192.168.1.1"), Some(1.0), false)
+                }),
                 None,
-                Some((ip("93.184.215.14"), Some(12.0), true)),
-                Some((ip("93.184.215.14"), Some(12.0), true)),
+                Some(HopAnswer::new(ip("93.184.215.14"), Some(12.0), true)),
+                Some(HopAnswer::new(ip("93.184.215.14"), Some(12.0), true)),
                 None,
             ]),
             ..Default::default()
@@ -681,11 +756,11 @@ mod tests {
         );
         assert_eq!(
             rs[0].jsonl(),
-            r#"{"type":"reply","at":"2025-12-03T14:00:01.250Z","target":"icmp://example.com","kind":"icmp","target_ip":"93.184.215.14","target_rdns":null,"result":"answered","rtt_ms":12.0,"trace_id":"id","responder_ip":"93.184.215.14","reply_ttl":null,"status":null}"#
+            r#"{"type":"reply","at":"2025-12-03T14:00:01.250Z","target":"icmp://example.com","kind":"icmp","target_ip":"93.184.215.14","target_rdns":null,"result":"answered","rtt_ms":12.0,"trace_id":"id","responder_ip":"93.184.215.14","reply_ttl":56,"status":"echo_reply"}"#
         );
         assert_eq!(
             rs[1].jsonl(),
-            r#"{"type":"reply","at":"2025-12-03T14:00:01.250Z","target":"icmp://example.com","kind":"trace","target_ip":"93.184.215.14","target_rdns":null,"result":"answered","rtt_ms":1.0,"trace_id":"id","ttl":1,"responder_ip":"192.168.1.1","responder_rdns":"router.lan","reply_ttl":null,"status":null}"#
+            r#"{"type":"reply","at":"2025-12-03T14:00:01.250Z","target":"icmp://example.com","kind":"trace","target_ip":"93.184.215.14","target_rdns":null,"result":"answered","rtt_ms":1.0,"trace_id":"id","ttl":1,"responder_ip":"192.168.1.1","responder_rdns":"router.lan","reply_ttl":64,"status":"ttl_expired"}"#
         );
         assert_eq!(rs[2].result.as_deref(), Some("timeout"));
         assert_eq!(micros(0.237_306), 0.237);
@@ -722,6 +797,91 @@ mod tests {
         let rs = records(AT, "1.1.1.1", Kind::Icmp, &denied, &cx(), || "id".into());
         assert_eq!(rs[0].result.as_deref(), Some("denied"));
         assert_eq!(rs[0].trace_id, None, "no trace, so no id");
+    }
+
+    #[test]
+    fn each_kind_writes_what_its_answer_said() {
+        let ms = std::time::Duration::from_millis;
+        let with = |detail| Reply {
+            addr: Some("1.1.1.1".parse().unwrap()),
+            rtt_ms: Some(5.0),
+            detail,
+            ..Default::default()
+        };
+        let line = |k, name, r: &Reply| records(AT, name, k, r, &cx(), || "id".into())[0].jsonl();
+        let tcp = line(Kind::Tcp(22), "1.1.1.1", &with(Detail::Tcp { open: false }));
+        assert!(
+            tcp.ends_with(r#""result":"answered","rtt_ms":5.0,"status":"closed"}"#),
+            "{tcp}"
+        );
+        let dns = line(
+            Kind::Dns,
+            "1.1.1.1",
+            &with(Detail::Dns(probe::DnsAnswer {
+                rtt: ms(5),
+                rcode: 3,
+                answers: 0,
+                truncated: false,
+            })),
+        );
+        assert!(
+            dns.ends_with(r#""rcode":"NXDOMAIN","answers":0,"truncated":false}"#),
+            "{dns}"
+        );
+        let http = line(
+            Kind::Http,
+            "https://one.one.one.one/",
+            &with(Detail::Http(probe::HttpAnswer {
+                rtt: ms(5),
+                status: 301,
+                version: Some("1.1".into()),
+                timing: Some(probe::HttpTiming {
+                    dns: Some(ms(1)),
+                    connect: Some(ms(2)),
+                    tls: None,
+                    request_sent: Some(std::time::Duration::from_micros(250)),
+                    first_byte: Some(ms(3)),
+                }),
+            })),
+        );
+        assert!(
+            http.ends_with(r#""status":301,"http_version":"1.1","timing":{"dns_ms":1.0,"connect_ms":2.0,"tls_ms":null,"request_sent_ms":0.25,"first_byte_ms":3.0}}"#),
+            "{http}"
+        );
+        // A router's unreachable is an answer, though the host's round trip is lost.
+        let unreachable = Reply {
+            rtt_ms: None,
+            ..with(Detail::Icmp {
+                from: "10.0.0.1".parse().unwrap(),
+                rtt_ms: 4.0,
+                status: 11003,
+                reply_ttl: Some(254),
+            })
+        };
+        let icmp = line(Kind::Icmp, "1.1.1.1", &unreachable);
+        assert!(icmp.ends_with(r#""result":"answered","rtt_ms":4.0,"responder_ip":"10.0.0.1","reply_ttl":254,"status":"dest_host_unreachable"}"#), "{icmp}");
+        let csv = records(
+            AT,
+            "https://one.one.one.one/",
+            Kind::Http,
+            &with(Detail::Http(probe::HttpAnswer {
+                rtt: ms(5),
+                status: 200,
+                version: None,
+                timing: Some(probe::HttpTiming {
+                    dns: Some(ms(1)),
+                    ..Default::default()
+                }),
+            })),
+            &cx(),
+            || "id".into(),
+        );
+        let text = format!("{}\n{}\n", COLUMNS.join(","), csv[0].csv());
+        assert_eq!(
+            read(text.as_bytes(), Format::Csv),
+            csv,
+            "nested timing round-trips through CSV"
+        );
     }
 
     #[test]
@@ -768,7 +928,7 @@ mod tests {
             let path = reply.path.as_ref().unwrap();
             assert_eq!(path.len(), 3);
             assert_eq!(path[1], None);
-            assert!(path[2].unwrap().2, "reached");
+            assert!(path[2].unwrap().reached, "reached");
             assert!(replies[1].1.unresolved.is_some());
             assert!(
                 replay(&back, "icmp://example.com", AT + 1).len() == 1,
