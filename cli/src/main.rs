@@ -1,5 +1,5 @@
-//! `blinkengraphs`: the command line. It starts the tray (`blinkengraphs-tray.exe`), which
-//! measures, and asks it over a pipe what it sees (ADR 0024).
+//! `blinkengraphs`: the command line. It starts the tray (`blinkengraphs-tray.exe`) when asked,
+//! and asks it over a pipe what it measures (ADR 0024).
 
 #[cfg(windows)]
 mod tray;
@@ -10,7 +10,9 @@ use std::time::Duration;
 const USAGE: &str = "\
 usage: blinkengraphs [command]
 
-  (none)                      this version and help; starts the tray if it isn't running
+  (none)                      this version and help
+  start                       start the tray, unless it is already running
+  restart                     quit the running tray, whatever its version, and start this one
   status [--json]             what the tray measures now
   watch [--json] [--every S]  status, again every S seconds (default 1) until Ctrl+C
   linkcheck [--label TEXT] [--raw] [--resume [N]]
@@ -21,7 +23,9 @@ usage: blinkengraphs [command]
 
 #[derive(Debug, PartialEq)]
 enum Cmd {
+    Banner,
     Start,
+    Restart,
     Status { json: bool },
     Watch { json: bool, every: Duration },
     Linkcheck(Vec<String>),
@@ -33,7 +37,7 @@ enum Cmd {
 fn parse(args: Vec<String>) -> Result<Cmd, String> {
     let mut it = args.into_iter();
     let Some(cmd) = it.next() else {
-        return Ok(Cmd::Start);
+        return Ok(Cmd::Banner);
     };
     let rest: Vec<String> = it.collect();
     let flags = |allowed: &[&str]| -> Result<(bool, Option<f64>), String> {
@@ -65,6 +69,11 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
                 every: Duration::from_secs_f64(every.unwrap_or(1.0)),
             }
         }
+        "start" | "restart" if !rest.is_empty() => {
+            return Err(format!("{cmd} takes no arguments\n\n{USAGE}"));
+        }
+        "start" => Cmd::Start,
+        "restart" => Cmd::Restart,
         "linkcheck" => Cmd::Linkcheck(rest),
         "version" | "--version" | "-V" => Cmd::Version,
         "quit" => Cmd::Quit,
@@ -141,11 +150,9 @@ fn main() {
             println!("{USAGE}");
             0
         }
-        Cmd::Start => {
-            // Bare `blinkengraphs` shows what it is, and still starts the tray: an upgrade from
-            // 4.2, whose tray had this name, relaunches it with no arguments (ADR 0024).
+        Cmd::Banner => {
             print!("{}", banner());
-            run(Cmd::Start)
+            0
         }
         Cmd::Linkcheck(args) => linkcheck::run(args),
         other => run(other),
@@ -166,9 +173,6 @@ fn run(cmd: Cmd) -> i32 {
 
 #[cfg(not(windows))]
 fn run(cmd: Cmd) -> i32 {
-    if cmd == Cmd::Start {
-        return 0;
-    }
     if cmd == Cmd::Version {
         println!("blinkengraphs {}", model::VERSION);
         return 0;
@@ -187,7 +191,10 @@ mod tests {
 
     #[test]
     fn parses_commands() {
-        assert_eq!(args(""), Ok(Cmd::Start));
+        assert_eq!(args(""), Ok(Cmd::Banner));
+        assert_eq!(args("start"), Ok(Cmd::Start));
+        assert_eq!(args("restart"), Ok(Cmd::Restart));
+        assert!(args("start now").is_err());
         assert_eq!(args("status --json"), Ok(Cmd::Status { json: true }));
         assert_eq!(
             args("watch --every 5"),

@@ -60,7 +60,7 @@ jobs:
             if ([Environment]::GetEnvironmentVariable('PATH', $c.env) -like "*$($c.dir)*") { throw "$($c.name): uninstall left PATH" }
             "$($c.name): installed to $($c.dir), Run = $run, on the $($c.env) PATH, uninstalled" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           }
-      - name: the command line starts the tray, reads its status and closes it (ADR 0024)
+      - name: the command line starts the tray only when asked, reads its status and closes it (ADR 0024)
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -69,21 +69,35 @@ jobs:
           $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /norestart /l*v msi.log $scope" -PassThru
           $p.WaitForExit()
           $cli = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe"
+          function Tray { Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue }
           & $cli version
+          & $cli
+          & $cli status --json 2>$null
+          if ($LASTEXITCODE -ne 1) { throw "status with no tray exited $LASTEXITCODE, not 1" }
+          if (Tray) { throw 'a command other than start started the tray' }
+          & $cli start
+          if ($LASTEXITCODE -ne 0) { Get-Content "$env:APPDATA\blinkengraphs\crash.log" -ErrorAction SilentlyContinue; throw "start exited $LASTEXITCODE" }
+          $first = Tray
+          if (-not $first) { throw 'start did not start the tray' }
+          & $cli start
+          if ($LASTEXITCODE -ne 0) { throw "start with the tray running exited $LASTEXITCODE" }
           $json = & $cli status --json
-          if ($LASTEXITCODE -ne 0) { Get-Content "$env:APPDATA\blinkengraphs\crash.log" -ErrorAction SilentlyContinue; throw "status exited $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { throw "status exited $LASTEXITCODE" }
           $status = $json | ConvertFrom-Json
           if ($status.sections.Count -ne 5) { throw "status has $($status.sections.Count) sections: $json" }
-          if (-not (Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue)) { throw 'status did not start the tray' }
           $text = & $cli status | Out-String
           @('## blinkengraphs status (CI runner)', '```', $text, '```') | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          & $cli restart
+          if ($LASTEXITCODE -ne 0) { throw "restart exited $LASTEXITCODE" }
+          $second = Tray
+          if (-not $second -or $second.Id -eq $first.Id) { throw 'restart did not replace the tray' }
           & $cli quit
           if ($LASTEXITCODE -ne 0) { throw "quit exited $LASTEXITCODE" }
           Start-Sleep 1
-          if (Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue) { throw 'quit left the tray running' }
+          if (Tray) { throw 'quit left the tray running' }
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart $scope" -PassThru
           $p.WaitForExit()
-      - name: upgrading from 4.2.1, the last release without a command line, ends with the new tray running
+      - name: upgrading from 4.2.1, the last release without a command line, closes its tray
         timeout-minutes: 8
         shell: pwsh
         env:
@@ -93,6 +107,7 @@ jobs:
           $old = (Resolve-Path legacy/blinkengraphs-x64.msi).Path
           $new = (Resolve-Path dist/blinkengraphs-x64.msi).Path
           $scope = 'MSIINSTALLPERUSER=1 ALLUSERS=2'
+          $cli = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe"
           function Msi([string]$a) {
             $p = Start-Process msiexec -ArgumentList $a -PassThru
             $null = $p.Handle
@@ -100,24 +115,19 @@ jobs:
             if ($p.ExitCode -ne 0) { Get-Content msi.log -Tail 60 -ErrorAction SilentlyContinue; throw "msiexec $a exited $($p.ExitCode)" }
           }
           Msi "/i `"$old`" /qn /norestart /l*v msi.log $scope"
-          $before = Start-Process "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe" -PassThru
+          $before = Start-Process $cli -PassThru
           # Windows restarts only apps that have run for 60 s.
           Start-Sleep 65
           Msi "/i `"$new`" /qn /norestart /l*v msi.log $scope"
           if (-not $before.HasExited) { throw 'upgrade left the 4.2.1 tray running' }
-          # Restart Manager relaunches the old path, now the command line, which starts the tray.
-          $tray = $null
-          foreach ($i in 1..30) {
-            $tray = Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue
-            if ($tray) { break }
-            Start-Sleep 1
-          }
-          if (-not $tray) {
-            Select-String -Path msi.log -Pattern 'RESTART MANAGER|in use|blinkengraphs' | Select-Object -Last 30
-            throw 'after the upgrade no tray is running'
-          }
-          "upgrade from 4.2.1: closed pid $($before.Id), tray now pid $($tray.Id)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
-          & "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe" quit
+          # Restart Manager relaunches the old path, now the command line, which no longer starts
+          # the tray; it runs again at sign-in, or now with `start` (ADR 0024).
+          & $cli start
+          if ($LASTEXITCODE -ne 0) { throw "start after the upgrade exited $LASTEXITCODE" }
+          $tray = Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue
+          if (-not $tray) { throw 'start after the upgrade left no tray running' }
+          "upgrade from 4.2.1: closed pid $($before.Id); start ran pid $($tray.Id)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          & $cli quit
           Msi "/x `"$new`" /qn /norestart /l*v msi.log $scope"
       - name: build a newer MSI for the upgrade test
         shell: bash
