@@ -1,0 +1,335 @@
+//! What `ping` keeps per host and per hop: mtr's columns, and the points gping graphs.
+
+use std::{collections::VecDeque, net::IpAddr};
+
+/// Running figures for one destination or hop. Jitter is the mean absolute difference
+/// between consecutive replies, as mtr's "Javg".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub sent: u64,
+    pub lost: u64,
+    pub last: Option<f32>,
+    pub best: Option<f32>,
+    pub worst: Option<f32>,
+    sum: f64,
+    jitter_sum: f64,
+    jitter_n: u64,
+}
+
+impl Stats {
+    pub fn add(&mut self, rtt_ms: Option<f32>) {
+        self.sent += 1;
+        let Some(v) = rtt_ms else {
+            self.lost += 1;
+            return;
+        };
+        if let Some(prev) = self.last {
+            self.jitter_sum += f64::from((v - prev).abs());
+            self.jitter_n += 1;
+        }
+        self.last = Some(v);
+        self.best = Some(self.best.map_or(v, |b| b.min(v)));
+        self.worst = Some(self.worst.map_or(v, |w| w.max(v)));
+        self.sum += f64::from(v);
+    }
+
+    pub fn avg(&self) -> Option<f32> {
+        let got = self.sent - self.lost;
+        (got > 0).then(|| (self.sum / got as f64) as f32)
+    }
+
+    /// Lost share, 0 to 1; 0 before anything was sent.
+    pub fn loss(&self) -> f32 {
+        if self.sent == 0 {
+            0.0
+        } else {
+            self.lost as f32 / self.sent as f32
+        }
+    }
+
+    pub fn jitter(&self) -> Option<f32> {
+        (self.jitter_n > 0).then(|| (self.jitter_sum / self.jitter_n as f64) as f32)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Column {
+    Loss,
+    Sent,
+    Last,
+    Avg,
+    Best,
+    Worst,
+    Jitter,
+}
+
+impl Column {
+    pub const ALL: [Column; 7] = [
+        Column::Loss,
+        Column::Sent,
+        Column::Last,
+        Column::Avg,
+        Column::Best,
+        Column::Worst,
+        Column::Jitter,
+    ];
+
+    /// The sets `c` cycles through: everything, mtr's own, then the short one.
+    pub const SETS: [&[Column]; 3] = [
+        &Column::ALL,
+        &[
+            Column::Loss,
+            Column::Sent,
+            Column::Last,
+            Column::Avg,
+            Column::Best,
+            Column::Worst,
+        ],
+        &[Column::Loss, Column::Avg, Column::Jitter],
+    ];
+
+    pub fn parse_list(s: &str) -> Result<Vec<Column>, String> {
+        s.split(',')
+            .map(|c| match c.trim() {
+                "loss" => Ok(Column::Loss),
+                "sent" => Ok(Column::Sent),
+                "last" => Ok(Column::Last),
+                "avg" => Ok(Column::Avg),
+                "best" => Ok(Column::Best),
+                "worst" => Ok(Column::Worst),
+                "jitter" => Ok(Column::Jitter),
+                other => Err(format!(
+                    "{other}: columns are loss, sent, last, avg, best, worst, jitter"
+                )),
+            })
+            .collect()
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Column::Loss => "Loss%",
+            Column::Sent => "Sent",
+            Column::Last => "Last",
+            Column::Avg => "Avg",
+            Column::Best => "Best",
+            Column::Worst => "Worst",
+            Column::Jitter => "Jitter",
+        }
+    }
+
+    pub fn cell(self, s: &Stats) -> String {
+        let ms = |v: Option<f32>| v.map_or("–".into(), |v| format!("{v:.1}"));
+        match self {
+            Column::Loss => format!("{:.1}", s.loss() * 100.0),
+            Column::Sent => s.sent.to_string(),
+            Column::Last => ms(s.last),
+            Column::Avg => ms(s.avg()),
+            Column::Best => ms(s.best),
+            Column::Worst => ms(s.worst),
+            Column::Jitter => ms(s.jitter()),
+        }
+    }
+}
+
+/// How a host is measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Icmp,
+    Tcp(u16),
+    /// A query to a DNS server.
+    Dns,
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Kind::Icmp => write!(f, "icmp"),
+            Kind::Tcp(p) => write!(f, "tcp {p}"),
+            Kind::Dns => write!(f, "dns"),
+        }
+    }
+}
+
+/// One TTL's replies on the way to a host.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hop {
+    pub addr: Option<IpAddr>,
+    pub stats: Stats,
+}
+
+/// One TTL's answer on a traced path: the address, its round trip, and whether it was the
+/// host itself. `None` where nothing came back.
+pub type PathHop = Option<(IpAddr, Option<f32>, bool)>;
+
+/// One round's answer for a host: its own reply, and the path if one was traced. Each hop is
+/// `(address, rtt, reached the host)`; `None` where nothing came back for that TTL.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reply {
+    pub addr: Option<IpAddr>,
+    pub rtt_ms: Option<f32>,
+    pub path: Option<Vec<PathHop>>,
+    /// Why nothing could be sent, such as no ICMP on this system.
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Host {
+    /// As typed: `1.1.1.1`, `example.com`, `gateway`.
+    pub name: String,
+    pub kind: Kind,
+    pub addr: Option<IpAddr>,
+    pub stats: Stats,
+    /// Seconds since the session began, and the reply; lost replies are `None`.
+    pub points: VecDeque<(f64, Option<f32>)>,
+    pub hops: Vec<Hop>,
+    pub error: Option<String>,
+}
+
+impl Host {
+    pub fn new(name: &str, kind: Kind) -> Host {
+        Host {
+            name: name.to_string(),
+            kind,
+            addr: None,
+            stats: Stats::default(),
+            points: VecDeque::new(),
+            hops: Vec::new(),
+            error: None,
+        }
+    }
+
+    /// Adds one round at `at` seconds, keeping graph points for `window` seconds.
+    pub fn record(&mut self, at: f64, window: f64, r: &Reply) {
+        if r.addr.is_some() {
+            self.addr = r.addr;
+        }
+        self.error.clone_from(&r.error);
+        if r.error.is_some() {
+            return;
+        }
+        self.stats.add(r.rtt_ms);
+        self.points.push_back((at, r.rtt_ms));
+        while self.points.front().is_some_and(|(t, _)| *t < at - window) {
+            self.points.pop_front();
+        }
+        let Some(path) = &r.path else { return };
+        // The path ends at the first TTL the host itself answered; later TTLs only repeat it.
+        let len = path
+            .iter()
+            .position(|h| matches!(h, Some((_, _, true))))
+            .map_or(path.len(), |i| i + 1);
+        // Trailing silence past the last router that answered is no path at all.
+        let len = path[..len]
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |i| i + 1);
+        if self.hops.len() < len {
+            self.hops.resize(len, Hop::default());
+        }
+        for (hop, reply) in self.hops.iter_mut().zip(path.iter()).take(len) {
+            match reply {
+                Some((addr, rtt, _)) => {
+                    hop.addr = Some(*addr);
+                    hop.stats.add(*rtt);
+                }
+                None => hop.stats.add(None),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stats_follow_mtr() {
+        let mut s = Stats::default();
+        for v in [Some(10.0), None, Some(14.0), Some(12.0)] {
+            s.add(v);
+        }
+        assert_eq!((s.sent, s.lost), (4, 1));
+        assert_eq!(s.loss(), 0.25);
+        assert_eq!(s.avg(), Some(12.0));
+        assert_eq!(
+            (s.best, s.worst, s.last),
+            (Some(10.0), Some(14.0), Some(12.0))
+        );
+        assert_eq!(s.jitter(), Some(3.0));
+        assert_eq!(Stats::default().loss(), 0.0);
+        assert_eq!(Stats::default().avg(), None);
+    }
+
+    #[test]
+    fn columns_parse_and_format() {
+        assert_eq!(
+            Column::parse_list("loss,avg, jitter"),
+            Ok(vec![Column::Loss, Column::Avg, Column::Jitter])
+        );
+        assert!(Column::parse_list("loss,median").is_err());
+        let mut s = Stats::default();
+        s.add(None);
+        assert_eq!(Column::Loss.cell(&s), "100.0");
+        assert_eq!(Column::Avg.cell(&s), "–");
+    }
+
+    fn hop(n: u8, rtt: f32, reached: bool) -> PathHop {
+        Some((format!("10.0.0.{n}").parse().unwrap(), Some(rtt), reached))
+    }
+
+    #[test]
+    fn the_path_stops_where_the_host_answered() {
+        let mut h = Host::new("example.com", Kind::Icmp);
+        let path = vec![
+            hop(1, 1.0, false),
+            None,
+            hop(3, 9.0, true),
+            hop(3, 9.0, true),
+        ];
+        h.record(
+            0.0,
+            60.0,
+            &Reply {
+                addr: Some("10.0.0.3".parse().unwrap()),
+                rtt_ms: Some(9.0),
+                path: Some(path),
+                error: None,
+            },
+        );
+        assert_eq!(h.hops.len(), 3);
+        assert_eq!(h.hops[1].stats.lost, 1);
+        assert_eq!(h.hops[2].stats.last, Some(9.0));
+        assert_eq!(h.stats.sent, 1);
+    }
+
+    #[test]
+    fn silence_past_the_last_router_is_dropped_and_points_age_out() {
+        let mut h = Host::new("x", Kind::Icmp);
+        let silent = Reply {
+            rtt_ms: None,
+            path: Some(vec![hop(1, 1.0, false), None, None]),
+            ..Default::default()
+        };
+        for t in 0..5 {
+            h.record(t as f64 * 30.0, 60.0, &silent);
+        }
+        assert_eq!(h.hops.len(), 1);
+        assert_eq!(h.points.len(), 3, "{:?}", h.points);
+        assert_eq!(h.stats.loss(), 1.0);
+    }
+
+    #[test]
+    fn an_error_records_nothing() {
+        let mut h = Host::new("x", Kind::Icmp);
+        h.record(
+            0.0,
+            60.0,
+            &Reply {
+                error: Some("no ICMP here".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(h.stats.sent, 0);
+        assert_eq!(h.error.as_deref(), Some("no ICMP here"));
+    }
+}

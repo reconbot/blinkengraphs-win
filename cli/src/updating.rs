@@ -3,7 +3,7 @@
 use std::io::{BufRead, IsTerminal, Write};
 
 pub fn run(check_only: bool, yes: bool, prerelease: bool) -> Result<(), String> {
-    let (config, _) = config::Config::load(&config::dir().join("config.toml"));
+    let config = config::Config::read(&config::dir().join("config.toml"));
     let prereleases = prerelease || config.updates.prereleases;
     let offer = update::win::check(model::VERSION, prereleases)?;
     // The tray's next look at the cache then agrees, unless this run widened the search.

@@ -9,9 +9,12 @@ publish = false
 model.workspace = true
 ipc.workspace = true
 config.workspace = true
+history.workspace = true
+probe.workspace = true
 update.workspace = true
 linkcheck.workspace = true
 serde_json.workspace = true
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

@@ -44,6 +44,8 @@ enum UiEvent {
     EndSession,
     /// The command line asked the tray to quit (ADR 0024).
     Quit,
+    /// The command line's `set`: apply these settings, then say whether they were saved.
+    Apply(Box<Config>, mpsc::Sender<Result<(), String>>),
 }
 
 const SHOW_EVENT: &str = "Local\\blinkengraphs-show\0";
@@ -226,7 +228,7 @@ impl App {
         let end = forward(tx.clone(), ctx.clone());
         watch_session_end(move || end(UiEvent::EndSession));
         let quit = forward(tx.clone(), ctx.clone());
-        let f = forward(tx, ctx.clone());
+        let f = forward(tx.clone(), ctx.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e| f(UiEvent::Hotkey(e))));
 
         let db = config::dir().join("history.db");
@@ -240,9 +242,19 @@ impl App {
         );
         watch_power(engine.commands());
         let served = Arc::new(Mutex::new(config.clone()));
-        serve_cli(engine.shared.clone(), served.clone(), move || {
-            quit(UiEvent::Quit)
-        });
+        let apply = forward(tx.clone(), ctx.clone());
+        serve_cli(
+            engine.shared.clone(),
+            served.clone(),
+            move || quit(UiEvent::Quit),
+            move |c: Config| {
+                let (reply, answer) = mpsc::channel();
+                apply(UiEvent::Apply(Box::new(c), reply));
+                answer
+                    .recv_timeout(Duration::from_secs(10))
+                    .unwrap_or_else(|_| Err("the tray didn't apply it in time".into()))
+            },
+        );
 
         let px = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16) as u32;
         let mut menu = Vec::new();
@@ -320,17 +332,32 @@ impl App {
         }
     }
 
-    /// Runs off the UI thread with its own read-only connection; the result lands in the Panel's notice.
+    /// Asks where to save with Windows' Save dialog, then writes off the UI thread with its own
+    /// read-only connection; the result lands in the Panel's notice.
     fn export_history(&self, ctx: egui::Context) {
-        let dir = std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join("Downloads"))
-            .filter(|d| d.is_dir())
-            .unwrap_or_else(config::dir);
-        let out = dir.join(format!("blinkengraphs-history-{}.csv", model::now()));
         let (db, status) = (self.db.clone(), self.export.clone());
-        *status.lock().unwrap() = Some("Exporting…".into());
         std::thread::spawn(move || {
-            let msg = match history::export_csv(&db, &out) {
+            let Some(out) = save_dialog(&format!(
+                "blinkengraphs-history-{}.csv",
+                history::utc_string(model::now())
+                    .replace([':', '-'], "")
+                    .trim_end_matches("00Z")
+                    .to_owned()
+                    + "Z"
+            )) else {
+                return;
+            };
+            *status.lock().unwrap() = Some("Exporting…".into());
+            ctx.request_repaint();
+            let format = if out.extension().is_some_and(|e| e == "jsonl") {
+                history::Format::Jsonl
+            } else {
+                history::Format::Csv
+            };
+            let written = std::fs::File::create(&out).and_then(|mut f| {
+                history::export(&db, &history::Filter::default(), format, &mut f)
+            });
+            let msg = match written {
                 Ok(rows) => {
                     let _ = std::process::Command::new("explorer")
                         .arg(format!("/select,{}", out.display()))
@@ -536,6 +563,11 @@ impl App {
                     self.keep_dragged_height(ctx);
                     self.quit()
                 }
+                UiEvent::Apply(c, reply) => {
+                    let dragged = self.config.panel_height;
+                    self.config = *c;
+                    let _ = reply.send(self.config_changed(ctx, dragged));
+                }
             }
         }
         self.redraw_icons();
@@ -586,19 +618,7 @@ impl App {
         for a in actions {
             match a {
                 Action::ConfigChanged => {
-                    if dragged.is_some() && self.config.panel_height.is_none() {
-                        // Reset in Settings: back to the default height, in place.
-                        self.show(ui.ctx(), self.anchor, Some(self.panel.tab));
-                    }
-                    if let Err(e) = self.config.save(&self.path) {
-                        self.error = Some(e.to_string());
-                    }
-                    self.engine
-                        .send(Command::Reconfigure(Box::new(self.config.clone())));
-                    *self.served.lock().unwrap() = self.config.clone();
-                    self.apply_visibility();
-                    self.register_hotkey();
-                    self.drawn_samples = u64::MAX;
+                    let _ = self.config_changed(ui.ctx(), dragged);
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
                 Action::InstallUpdate => {
@@ -629,6 +649,26 @@ impl App {
         }
     }
 
+    /// Saves and applies `self.config` after Settings or `blinkengraphs set` changed it.
+    /// `dragged` is the Panel height before the change.
+    fn config_changed(&mut self, ctx: &egui::Context, dragged: Option<f32>) -> Result<(), String> {
+        if self.visible && dragged.is_some() && self.config.panel_height.is_none() {
+            // Reset in Settings: back to the default height, in place.
+            self.show(ctx, self.anchor, Some(self.panel.tab));
+        }
+        let saved = self.config.save(&self.path).map_err(|e| e.to_string());
+        if let Err(e) = &saved {
+            self.error = Some(e.clone());
+        }
+        self.engine
+            .send(Command::Reconfigure(Box::new(self.config.clone())));
+        *self.served.lock().unwrap() = self.config.clone();
+        self.apply_visibility();
+        self.register_hotkey();
+        self.drawn_samples = u64::MAX;
+        saved
+    }
+
     /// Saves the height the user dragged the Panel to, if it differs from the one it was given.
     fn keep_dragged_height(&mut self, ctx: &egui::Context) {
         if !self.visible {
@@ -647,6 +687,46 @@ impl App {
         }
         *self.served.lock().unwrap() = self.config.clone();
     }
+}
+
+/// Windows' Save dialog, starting in Downloads with `name`; `None` if cancelled. It blocks
+/// until closed, so it runs on its own thread, which COM needs single-threaded.
+/// https://learn.microsoft.com/windows/win32/api/commdlg/nf-commdlg-getsavefilenamew
+fn save_dialog(name: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+        UI::Controls::Dialogs::*,
+    };
+    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let mut file = [0u16; 1024];
+    for (d, s) in file.iter_mut().zip(name.encode_utf16()) {
+        *d = s;
+    }
+    let filter: Vec<u16> = "CSV (*.csv)\0*.csv\0JSON Lines (*.jsonl)\0*.jsonl\0\0"
+        .encode_utf16()
+        .collect();
+    let dir: Option<Vec<u16>> = std::env::var_os("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Downloads"))
+        .filter(|d| d.is_dir())
+        .map(|d| d.as_os_str().encode_wide().chain([0]).collect());
+    let ext: Vec<u16> = "csv\0".encode_utf16().collect();
+    let title: Vec<u16> = "Export History\0".encode_utf16().collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrInitialDir = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.lpstrDefExt = ext.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&file[..len])))
 }
 
 /// Checks GitHub once a day, while Settings allow it, and again at once when the prerelease
@@ -950,6 +1030,7 @@ fn serve_cli(
     shared: Arc<Mutex<engine::Shared>>,
     config: Arc<Mutex<Config>>,
     quit: impl Fn() + Send + Sync + Clone + 'static,
+    apply: impl Fn(Config) -> Result<(), String> + Send + Sync + Clone + 'static,
 ) {
     std::thread::spawn(move || {
         let me = ipc::Hello::me(ipc::Role::Tray);
@@ -985,6 +1066,19 @@ fn serve_cli(
                         )))
                     }
                     ipc::Request::Quit => ipc::Response::Quitting,
+                    ipc::Request::Get => ipc::Response::Config {
+                        toml: config.lock().unwrap().to_toml(),
+                    },
+                    ipc::Request::Set { set, reset } => {
+                        let next = config.lock().unwrap().with(set, reset);
+                        match next.and_then(|c| {
+                            let toml = c.to_toml();
+                            apply(c).map(|()| toml)
+                        }) {
+                            Ok(toml) => ipc::Response::Config { toml },
+                            Err(message) => ipc::Response::Error { message },
+                        }
+                    }
                 });
                 if matches!(answered, Ok(true)) {
                     quit();

@@ -13,7 +13,7 @@ pub mod pipe;
 
 /// The protocol this build speaks. Bump it only for a change an older peer can't ignore;
 /// a new optional field doesn't need it.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// The oldest protocol this build still understands.
 pub const OLDEST: u32 = 1;
 
@@ -63,6 +63,14 @@ pub enum Request {
     Status,
     /// Save and exit. Frozen, like [`Hello`].
     Quit,
+    /// The tray's settings, as TOML (protocol 2).
+    Get,
+    /// Set each dotted key to its value and reset each of `reset` to its default, as the
+    /// Settings tab would: applied, saved, and answered with the new settings (protocol 2).
+    Set {
+        set: Vec<(String, String)>,
+        reset: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,6 +78,7 @@ pub enum Request {
 pub enum Response {
     Status(Box<Status>),
     Quitting,
+    Config { toml: String },
     Error { message: String },
 }
 
@@ -347,6 +356,12 @@ mod tests {
                 ..Default::default()
             })),
             Request::Quit => Response::Quitting,
+            Request::Get => Response::Config {
+                toml: "hotkey = \"x\"".into(),
+            },
+            Request::Set { set, .. } => Response::Error {
+                message: format!("{} keys", set.len()),
+            },
         })
         .unwrap();
         let out = String::from_utf8(w).unwrap();
@@ -376,6 +391,27 @@ mod tests {
         let unknown: Response = serde_json::from_str(&out[2]).unwrap();
         assert!(matches!(unknown, Response::Error { .. }));
         assert_eq!(out[3], json(&Response::Quitting));
+    }
+
+    #[test]
+    fn protocol_2_gets_and_sets_settings() {
+        let set = Request::Set {
+            set: vec![("appearance.theme".into(), "nord".into())],
+            reset: vec!["hotkey".into()],
+        };
+        assert_eq!(
+            json(&set),
+            r#"{"request":"set","set":[["appearance.theme","nord"]],"reset":["hotkey"]}"#
+        );
+        let cli = hello(Role::Cli, "4.3.0", [1, 1]);
+        let (out, _) = session(&[json(&cli), json(&Request::Get), json(&set)]);
+        assert_eq!(
+            out[1],
+            json(&Response::Config {
+                toml: "hotkey = \"x\"".into()
+            })
+        );
+        assert!(out[2].contains("1 keys"), "{out:?}");
     }
 
     #[test]

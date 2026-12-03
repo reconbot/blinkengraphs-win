@@ -871,7 +871,39 @@ pub fn probe_stats(
 
 /// Writes every Archive Row of every key to `out` as CSV, reading `db` through its own connection
 /// so the engine keeps sampling. Returns the number of rows.
-pub fn export_csv(db: &Path, out: &Path) -> std::io::Result<u64> {
+/// Which stored Rows an export or a series listing covers. Empty `series` means every one.
+#[derive(Clone, Debug, Default)]
+pub struct Filter {
+    /// Unix seconds; a Row is in when its start is within `since..=until`.
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+    /// Globs over series names: `*` any run, `?` one character.
+    pub series: Vec<String>,
+    /// One archive's index (0 is the finest), or all of them.
+    pub archive: Option<usize>,
+}
+
+impl Filter {
+    fn names(&self, name: &str) -> bool {
+        self.series.is_empty() || self.series.iter().any(|g| glob(g, name))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Csv,
+    /// One JSON object per line, the CSV's columns as keys; empty cells are `null`.
+    Jsonl,
+}
+
+/// Every stored Row `filter` admits, oldest first per series, read through its own read-only
+/// connection so it never waits on the writer (WAL). Returns how many Rows it wrote.
+pub fn export(
+    db: &Path,
+    filter: &Filter,
+    format: Format,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<u64> {
     use std::io::Write;
     let err = |e: rusqlite::Error| std::io::Error::other(e);
     let c =
@@ -879,51 +911,197 @@ pub fn export_csv(db: &Path, out: &Path) -> std::io::Result<u64> {
     let mut stmt = c
         .prepare(
             "SELECT k.name, r.archive, r.m, r.n, r.lost, r.sum, r.min, r.max, r.sk FROM row r
-             JOIN key k ON k.id = r.key ORDER BY k.name, r.archive, r.m",
+             JOIN key k ON k.id = r.key
+             WHERE r.m >= ?1 AND r.m <= ?2 AND (?3 < 0 OR r.archive = ?3)
+             ORDER BY k.name, r.archive, r.m",
         )
         .map_err(err)?;
-    let mut rows = stmt.query([]).map_err(err)?;
-    let mut w = std::io::BufWriter::new(std::fs::File::create(out)?);
-    writeln!(
-        w,
-        "series,archive,start_utc,unix,samples,lost,loss,avg,min,max,p50,p95,p99"
-    )?;
+    let mut rows = stmt
+        .query(rusqlite::params![
+            filter.since.unwrap_or(0) as i64,
+            filter.until.map_or(i64::MAX, |u| u as i64),
+            filter.archive.map_or(-1, |a| a as i64),
+        ])
+        .map_err(err)?;
+    let mut w = std::io::BufWriter::new(out);
+    if format == Format::Csv {
+        writeln!(w, "{}", EXPORT_COLUMNS.join(","))?;
+    }
     let mut count = 0;
     while let Some(r) = rows.next().map_err(err)? {
-        let m = store::row(r, 3).map_err(err)?;
-        let archive = ["A1", "A2", "A3"]
-            .get(r.get::<_, i64>(1).map_err(err)? as usize)
-            .copied()
-            .unwrap_or("?");
-        let at = r.get::<_, i64>(2).map_err(err)? as u64;
         let name: String = r.get(0).map_err(err)?;
-        let v = |a| m.value(a).map(|v| format!("{v}")).unwrap_or_default();
-        let bound = |v: f64| {
-            if m.n > 0 {
-                format!("{v}")
-            } else {
-                String::new()
+        if !filter.names(&name) {
+            continue;
+        }
+        let m = store::row(r, 3).map_err(err)?;
+        let archive = archive_name(r.get::<_, i64>(1).map_err(err)? as usize);
+        let at = r.get::<_, i64>(2).map_err(err)? as u64;
+        let v = |a| m.value(a);
+        let bound = |v: f64| (m.n > 0).then_some(v);
+        let cells: [Cell; 13] = [
+            Cell::Text(name),
+            Cell::Text(archive.into()),
+            Cell::Text(utc(at)),
+            Cell::Int(at),
+            Cell::Int(m.n as u64),
+            Cell::Int(m.lost as u64),
+            Cell::Num(Some(m.loss() as f64)),
+            Cell::Num(v(Aggregate::Avg)),
+            Cell::Num(bound(m.min)),
+            Cell::Num(bound(m.max)),
+            Cell::Num(v(Aggregate::P50)),
+            Cell::Num(v(Aggregate::P95)),
+            Cell::Num(v(Aggregate::P99)),
+        ];
+        match format {
+            Format::Csv => {
+                let line: Vec<String> = cells.iter().map(Cell::csv).collect();
+                writeln!(w, "{}", line.join(","))?;
             }
-        };
-        writeln!(
-            w,
-            "{},{archive},{},{at},{},{},{},{},{},{},{},{},{}",
-            csv_field(&name),
-            utc(at),
-            m.n,
-            m.lost,
-            m.loss(),
-            v(Aggregate::Avg),
-            bound(m.min),
-            bound(m.max),
-            v(Aggregate::P50),
-            v(Aggregate::P95),
-            v(Aggregate::P99),
-        )?;
+            Format::Jsonl => {
+                let obj: serde_json::Map<String, serde_json::Value> = EXPORT_COLUMNS
+                    .iter()
+                    .zip(cells.iter())
+                    .map(|(k, c)| (k.to_string(), c.json()))
+                    .collect();
+                writeln!(w, "{}", serde_json::Value::Object(obj))?;
+            }
+        }
         count += 1;
     }
     w.flush()?;
     Ok(count)
+}
+
+const EXPORT_COLUMNS: [&str; 13] = [
+    "series",
+    "archive",
+    "start_utc",
+    "unix",
+    "samples",
+    "lost",
+    "loss",
+    "avg",
+    "min",
+    "max",
+    "p50",
+    "p95",
+    "p99",
+];
+
+enum Cell {
+    Text(String),
+    Int(u64),
+    Num(Option<f64>),
+}
+
+impl Cell {
+    fn csv(&self) -> String {
+        match self {
+            Cell::Text(s) => csv_field(s),
+            Cell::Int(n) => n.to_string(),
+            Cell::Num(v) => v.map(|v| format!("{v}")).unwrap_or_default(),
+        }
+    }
+
+    fn json(&self) -> serde_json::Value {
+        match self {
+            Cell::Text(s) => s.clone().into(),
+            Cell::Int(n) => (*n).into(),
+            Cell::Num(v) => v
+                .and_then(serde_json::Number::from_f64)
+                .map_or(serde_json::Value::Null, Into::into),
+        }
+    }
+}
+
+fn archive_name(i: usize) -> &'static str {
+    ["A1", "A2", "A3"].get(i).copied().unwrap_or("?")
+}
+
+/// Every stored Row as CSV, into a new file.
+pub fn export_csv(db: &Path, out: &Path) -> std::io::Result<u64> {
+    let mut f = std::fs::File::create(out)?;
+    export(db, &Filter::default(), Format::Csv, &mut f)
+}
+
+/// One series' stored Rows in one archive.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Span {
+    pub series: String,
+    pub archive: &'static str,
+    pub first: u64,
+    pub last: u64,
+    pub rows: u64,
+}
+
+/// What History holds, per series and archive, within `filter`.
+pub fn spans(db: &Path, filter: &Filter) -> std::io::Result<Vec<Span>> {
+    let err = |e: rusqlite::Error| std::io::Error::other(e);
+    let c =
+        Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+    let mut stmt = c
+        .prepare(
+            "SELECT k.name, r.archive, MIN(r.m), MAX(r.m), COUNT(*) FROM row r
+             JOIN key k ON k.id = r.key
+             WHERE r.m >= ?1 AND r.m <= ?2 AND (?3 < 0 OR r.archive = ?3)
+             GROUP BY k.name, r.archive ORDER BY k.name, r.archive",
+        )
+        .map_err(err)?;
+    let rows = stmt
+        .query_map(
+            rusqlite::params![
+                filter.since.unwrap_or(0) as i64,
+                filter.until.map_or(i64::MAX, |u| u as i64),
+                filter.archive.map_or(-1, |a| a as i64),
+            ],
+            |r| {
+                Ok(Span {
+                    series: r.get(0)?,
+                    archive: archive_name(r.get::<_, i64>(1)? as usize),
+                    first: r.get::<_, i64>(2)? as u64,
+                    last: r.get::<_, i64>(3)? as u64,
+                    rows: r.get::<_, i64>(4)? as u64,
+                })
+            },
+        )
+        .map_err(err)?;
+    let mut out = Vec::new();
+    for s in rows {
+        let s = s.map_err(err)?;
+        if filter.names(&s.series) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// `*` matches any run of characters and `?` one; everything else matches itself.
+pub fn glob(pattern: &str, s: &str) -> bool {
+    let (p, s): (Vec<char>, Vec<char>) = (pattern.chars().collect(), s.chars().collect());
+    let (mut pi, mut si, mut star, mut mark) = (0, 0, None, 0);
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = si;
+            pi += 1;
+        } else if let Some(st) = star {
+            pi = st + 1;
+            mark += 1;
+            si = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+/// `secs` as ISO 8601 UTC, to the minute.
+pub fn utc_string(secs: u64) -> String {
+    utc(secs)
 }
 
 fn csv_field(s: &str) -> String {
@@ -1459,6 +1637,67 @@ mod tests {
         assert!(first.starts_with("probe:icmp 1.1.1.1,A1,"), "{first}");
         assert!(first.contains(",290,10,"), "{first}");
         let _ = std::fs::remove_file(&out);
+    }
+
+    #[test]
+    fn export_filters_by_time_series_and_archive_and_writes_jsonl() {
+        let db = TempDb::new("export-filter");
+        let mut h = History::open(Some(&db.0), limits());
+        let t0 = recent_start();
+        feed(&mut h, t0, t0 + 610, |t| Some((t % 7) as f32));
+        drop(h);
+        let mut out = Vec::new();
+        let all = Filter::default();
+        assert_eq!(export(&db.0, &all, Format::Jsonl, &mut out).unwrap(), 2);
+        let first: serde_json::Value =
+            serde_json::from_str(std::str::from_utf8(&out).unwrap().lines().next().unwrap())
+                .unwrap();
+        assert_eq!(first["series"], "probe:icmp 1.1.1.1");
+        assert_eq!(first["archive"], "A1");
+        assert_eq!(first["unix"], t0);
+        let none = |f: Filter| export(&db.0, &f, Format::Csv, &mut Vec::new()).unwrap();
+        let since = Filter {
+            since: Some(t0 + 1),
+            ..Filter::default()
+        };
+        assert_eq!(none(since), 1);
+        let other = Filter {
+            series: vec!["metric:*".into()],
+            ..Filter::default()
+        };
+        assert_eq!(none(other), 0);
+        let probes = Filter {
+            series: vec!["probe:icmp *".into()],
+            archive: Some(0),
+            ..Filter::default()
+        };
+        assert_eq!(none(probes), 2);
+        let coarse = Filter {
+            archive: Some(2),
+            ..Filter::default()
+        };
+        assert_eq!(none(coarse), 0);
+        let spans = spans(&db.0, &all).unwrap();
+        assert_eq!(spans.len(), 1);
+        assert_eq!(
+            (
+                spans[0].archive,
+                spans[0].first,
+                spans[0].last,
+                spans[0].rows
+            ),
+            ("A1", t0, t0 + 300, 2)
+        );
+    }
+
+    #[test]
+    fn globs() {
+        assert!(glob("probe:*", "probe:icmp 1.1.1.1"));
+        assert!(glob("*1.1.1.1*", "probe:icmp 1.1.1.1 on x"));
+        assert!(glob("metric:Cpu?usy", "metric:CpuBusy"));
+        assert!(!glob("metric:*", "probe:icmp 1.1.1.1"));
+        assert!(glob("*", ""));
+        assert!(!glob("a*b", "acd"));
     }
 
     #[test]
