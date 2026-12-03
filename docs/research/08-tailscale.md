@@ -87,6 +87,33 @@ Reports hide public and Tailscale addresses, NRPT domains and the device bytes o
 - **The block times out.** The app can't tell it from loss per Probe. It would have to infer the block from the VPN state, for example by skipping the physical Link's non-DNS Probes while a full-tunnel VPN carries the default route and that Link has no permitted route to the Target. That is a spec question: whether a Link a VPN firewalls off is measured at all.
 - Either way, the Verdict's Gateway Probes under an exit node with LAN access off measure nothing useful. The Verdict should treat them as absent, not lost.
 
+## 5. Results
+
+Measured 2026-12-02 on Windows 11 build 26200 over Wi-Fi with Tailscale. Runs 1, 2, 4 and 5 were made. Run 3 (LAN access off) was not, because device policy keeps LAN access on, so the LAN-access-off rows of §2 stay unverified.
+
+**Questions 1–4 of §3:**
+1. **The WFP block shows as an error at once, not a timeout.** Under an exit node, Probes pinned to Wi-Fi fail with `11050 IP_GENERAL_FAILURE` for ICMP and `10013 WSAEACCES` for TCP 443. DNS to 1.1.1.1 pinned to Wi-Fi gets through, as port 53 is permitted [S6]. So Windows can record a blocked Probe as `denied` (§4, first case).
+2. **Tailscale is `IfType` 53**, so the Link is classed `Vpn`. With an exit node it holds the default route at metric 0 [S4].
+3. **`GetBestRoute2` constrained to Wi-Fi still answers through Wi-Fi** (`via 192.168.1.1`) under an exit node, so routing alone does not reveal the block.
+4. **ICMP from Wi-Fi's address follows the source**: it is blocked (11050), not sent down the tunnel.
+
+**Run 2: Tailscale without an exit node changes nothing**, as §2 predicted. Tailscale is not a Link; every Target answers on Wi-Fi, pinned and unpinned.
+
+**Run 4 also found what §2 did not predict:**
+- **An exit node can drop ICMP.** ICMP to 1.1.1.1 timed out through the tunnel, while TCP 443 and DNS to it answered in about 31 ms. The owner's exit node is believed to block ping (not checked on a node that answers ping). With `via_vpn` the Verdict reads this as Warn `Vpn` "ICMP blocked; TCP gets through: VPN filters ping" (spec `rules/verdict.md`, rule 4). But the default primary Probe is ICMP to 1.1.1.1 (spec `defaults.json`), so the main graph shows 100% loss on a working path.
+- **The exit node carried no IPv6.** IPv6 ICMP failed with `11002 IP_DEST_NET_UNREACHABLE`, and TCP and DNS timed out, while IPv6 DNS pinned to Wi-Fi answered. The Verdict's VPN family rule already reads this as "VPN has no IPv6 route".
+
+**Run 5 (resume, exit node on):**
+
+| Wake | Wall | Unbiased | Counted as slept | First Probe reply |
+|---|---|---|---|---|
+| 1 | 3.0 s | 0.1 s | 2.9 s | 1.3 s |
+| 2 | 60.7 s | 58.9 s | 1.9 s | 1.0 s |
+| 3 | 61.0 s | 57.4 s | 3.5 s | 0.5 s |
+
+- **Under Modern Standby the unbiased clock keeps running.** About a minute asleep counts as 1.9–3.5 s of sleep (research 07 §1). Missed-sleep detection still fires above 1 s, and the Pause it records spans wall-clock time (`engine` `catch_missed_sleep`), so the length is right. The margin is thin: a short sleep may count below 1 s and go undetected.
+- **The first Probe reply came 0.5–1.3 s after wake**, with the tunnel reconnecting, inside the 2 s settle time (ADR 0019).
+
 ## Sources
 
 - [S1] tailscale/tailscale at `af9bfa07c3425b144330f6fa61bc0221f930dd95` (2026-11-22). https://github.com/tailscale/tailscale/tree/af9bfa07c3425b144330f6fa61bc0221f930dd95
