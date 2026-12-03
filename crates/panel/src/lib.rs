@@ -117,6 +117,8 @@ pub struct Panel {
     graph_aggregate: model::Aggregate,
     /// One Link to graph, or every Link (`None`, the default: spec `rules/history.md`).
     pub link: Option<LinkId>,
+    /// The Theme hovered in Settings this frame, which the taskbar draws too.
+    pub previewing: Option<palette::Preset>,
 }
 
 /// Impact ranks by CPU and memory together, each as a share of the busiest process listed.
@@ -137,6 +139,7 @@ impl Default for Panel {
             scroll_to_top: false,
             graph_aggregate: config::defaults::get().graph_aggregate,
             link: None,
+            previewing: None,
         }
     }
 }
@@ -150,7 +153,9 @@ impl Panel {
 
     pub fn show(&mut self, ui: &mut Ui, view: &View, config: &mut Config) -> Vec<Action> {
         let mut actions = Vec::new();
-        match theme::take_preview(ui.ctx()) {
+        let preview = theme::take_preview(ui.ctx());
+        self.previewing = preview.map(|(p, _)| p);
+        match preview {
             Some((p, shade)) => {
                 let mut a = config.appearance.clone();
                 a.theme = config::Themes::both(p);
@@ -188,6 +193,9 @@ impl Panel {
                         if asked.clear_history {
                             actions.push(Action::ClearHistory);
                         }
+                        if asked.quit {
+                            actions.push(Action::Quit);
+                        }
                     }
                 });
             });
@@ -202,9 +210,6 @@ impl Panel {
                     .size(theme::text_size(15.0)),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Quit").clicked() {
-                    actions.push(Action::Quit);
-                }
                 for (tab, label) in [
                     (Tab::Settings, "Settings"),
                     (Tab::Network, "Network"),

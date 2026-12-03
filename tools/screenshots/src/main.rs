@@ -133,7 +133,7 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         ("idle", Tab::Settings, Range::Min1),
     ];
     for (name, tab, range) in targets {
-        let height = if tab == Tab::Settings { 2400.0 } else { 1080.0 };
+        let height = if tab == Tab::Settings { 3050.0 } else { 1080.0 };
         let img = panel_image(name, tab, range, config::Config::default(), height, 2.0);
         let suffix = if range == Range::Min1 {
             String::new()

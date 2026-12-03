@@ -12,149 +12,196 @@ pub struct Asked {
     pub export: bool,
     /// Forget all history; already confirmed.
     pub clear_history: bool,
+    pub quit: bool,
 }
 
 /// Returns true when `config` changed.
 pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) -> bool {
     let before = config.clone();
 
-    group(ui, "General", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Taskbar display");
-            ui.radio_value(&mut config.surface, Surface::TaskbarStrip, "Strip");
-            ui.radio_value(&mut config.surface, Surface::TrayIcons, "Tray Icons");
-        });
-        ui.add_enabled_ui(config.surface == Surface::TaskbarStrip, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Tray icon");
-                egui::ComboBox::from_id_salt("menu_icon")
-                    .selected_text(config.menu_icon.label())
-                    .show_ui(ui, |ui| {
-                        let choices = [MenuIcon::App, MenuIcon::Verdict]
-                            .into_iter()
-                            .chain(Section::ALL.map(MenuIcon::Meter));
-                        for m in choices {
-                            ui.selectable_value(&mut config.menu_icon, m, m.label());
-                        }
-                    });
-            })
-            .response
-            .on_disabled_hover_text("With Tray Icons, each Section has its own icon");
-        });
-        ui.horizontal(|ui| {
-            ui.label("Appearance");
-            let mode = &mut config.appearance.mode;
-            ui.radio_value(mode, Mode::System, "System");
-            ui.radio_value(mode, Mode::Light, "Light");
-            ui.radio_value(mode, Mode::Dark, "Dark");
-        });
-        ui.horizontal(|ui| {
-            ui.label("Taskbar appearance");
-            let mode = &mut config.appearance.taskbar;
-            ui.radio_value(mode, Mode::System, "System");
-            ui.radio_value(mode, Mode::Light, "Light");
-            ui.radio_value(mode, Mode::Dark, "Dark");
-        })
-        .response
-        .on_hover_text(
-            "The Taskbar Strip and Tray Icons. System matches the taskbar's own light or dark.",
-        );
-        for (label, shade) in [("Light Theme", Shade::Light), ("Dark Theme", Shade::Dark)] {
-            ui.horizontal(|ui| {
-                ui.label(label);
-                let preset = config.appearance.theme.get_mut(shade);
-                swatches(ui, *preset, shade);
-                egui::ComboBox::from_id_salt(label)
-                    .selected_text(preset.label())
-                    .height(600.0)
-                    .show_ui(ui, |ui| {
-                        for p in Preset::ALL.into_iter().filter(|p| p.has(shade)) {
-                            let row = ui.horizontal(|ui| {
-                                swatches(ui, p, shade);
-                                ui.selectable_value(preset, p, p.label())
-                            });
-                            // Hovering a Theme draws the whole Panel in it until the pointer leaves.
-                            if row.response.hovered() || row.inner.hovered() {
-                                crate::theme::preview(ui.ctx(), p, shade);
-                            }
-                        }
-                    })
-                    .response
-                    .on_hover_text(format!(
-                        "Drawn while the Panel is {}. Hover a Theme in the list to see the Panel in it",
-                        if shade == Shade::Light { "light" } else { "dark" }
-                    ));
+    heading(ui, "Look");
+    group(ui, "Theme", |ui| {
+        form(ui, "theme", |ui| {
+            row(ui, "Panel", Some("Light or dark for the Panel"), |ui| {
+                mode_radios(ui, &mut config.appearance.mode)
             });
-        }
-        ui.horizontal(|ui| {
-            ui.label("Graph values");
-            egui::ComboBox::from_id_salt("graph_aggregate")
-                .selected_text(config.graph_aggregate.label())
-                .show_ui(ui, |ui| {
-                    for a in Aggregate::ALL {
-                        ui.selectable_value(&mut config.graph_aggregate, a, a.label());
-                    }
-                });
-        })
-        .response
-        .on_hover_text("How each point of a history graph sums up the samples it covers");
-        ui.horizontal(|ui| {
-            ui.label("Panel height");
-            let dragged = config.panel_height.is_some();
-            ui.label(
-                RichText::new(if dragged {
-                    "as you dragged it"
+            for (label, shade) in [("Light Theme", Shade::Light), ("Dark Theme", Shade::Dark)] {
+                let tip = if shade == Shade::Light {
+                    "Drawn when the Panel or taskbar is light. Hover a Theme in the list to preview it"
                 } else {
-                    "default; drag the Panel's top or bottom edge"
-                })
-                .weak(),
-            );
-            if dragged && ui.small_button("Reset").clicked() {
-                config.panel_height = None;
+                    "Drawn when the Panel or taskbar is dark. Hover a Theme in the list to preview it"
+                };
+                row(ui, label, Some(tip), |ui| {
+                    theme_picker(ui, config, label, shade)
+                });
             }
+            row(
+                ui,
+                "Graph values",
+                Some("How each point of a history graph sums up the samples it covers"),
+                |ui| {
+                    egui::ComboBox::from_id_salt("graph_aggregate")
+                        .selected_text(config.graph_aggregate.label())
+                        .show_ui(ui, |ui| {
+                            for a in Aggregate::ALL {
+                                ui.selectable_value(&mut config.graph_aggregate, a, a.label());
+                            }
+                        });
+                },
+            );
         });
-        ui.horizontal(|ui| {
-            ui.label("Panel hotkey");
-            ui.text_edit_singleline(&mut config.hotkey);
+    });
+    group(ui, "Taskbar", |ui| {
+        form(ui, "taskbar", |ui| {
+            row(ui, "Show", None, |ui| {
+                ui.radio_value(&mut config.surface, Surface::TaskbarStrip, "Strip");
+                ui.radio_value(&mut config.surface, Surface::TrayIcons, "Tray Icons");
+            });
+            row(
+                ui,
+                "Tray icon",
+                Some("The one icon kept beside the Strip; it opens the Panel"),
+                |ui| {
+                    ui.add_enabled_ui(config.surface == Surface::TaskbarStrip, |ui| {
+                        egui::ComboBox::from_id_salt("menu_icon")
+                            .selected_text(config.menu_icon.label())
+                            .show_ui(ui, |ui| {
+                                let choices = [MenuIcon::App, MenuIcon::Verdict]
+                                    .into_iter()
+                                    .chain(Section::ALL.map(MenuIcon::Meter));
+                                for m in choices {
+                                    ui.selectable_value(&mut config.menu_icon, m, m.label());
+                                }
+                            })
+                            .response
+                            .on_disabled_hover_text(
+                                "With Tray Icons, each Section has its own icon",
+                            );
+                    });
+                },
+            );
+            row(
+                ui,
+                "Light or dark",
+                Some(
+                    "System matches the taskbar's own light or dark, which Windows sets apart from apps",
+                ),
+                |ui| mode_radios(ui, &mut config.appearance.taskbar),
+            );
         });
-        ui.checkbox(
-            &mut config.pause_when_idle,
-            "Pause while locked or screen saver running",
-        );
     });
 
+    heading(ui, "Sections");
     for section in Section::ALL {
         ui.push_id(("monitor", section), |ui| monitor(ui, config, section));
     }
 
-    group(ui, "Updates", |ui| {
-        ui.add_enabled_ui(!view.updates_managed, |ui| {
-            let mut check = config.updates.check && !view.updates_managed;
-            ui.checkbox(&mut check, "Check GitHub for a newer release daily");
-            if !view.updates_managed {
-                config.updates.check = check;
-            }
-            ui.add_enabled(
-                check,
-                egui::Checkbox::new(
-                    &mut config.updates.prereleases,
-                    "Include prereleases (a build of every change)",
+    heading(ui, "Network");
+    group(ui, "Probing", |ui| {
+        form(ui, "probing", |ui| {
+            row(
+                ui,
+                "Adapter",
+                Some(
+                    "Which network the Probes measure; Follow default route tracks the one Windows uses",
                 ),
+                |ui| {
+                    let current = match &config.adapter {
+                        Adapter::FollowDefaultRoute => "Follow default route".to_string(),
+                        Adapter::Pinned(a) => a.clone(),
+                    };
+                    egui::ComboBox::from_id_salt("adapter")
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut config.adapter,
+                                Adapter::FollowDefaultRoute,
+                                "Follow default route",
+                            );
+                            for a in view.adapters {
+                                ui.selectable_value(
+                                    &mut config.adapter,
+                                    Adapter::Pinned(a.clone()),
+                                    a,
+                                );
+                            }
+                        });
+                },
             );
         });
-        if view.updates_managed {
-            ui.label(RichText::new("Turned off by your organization's policy.").weak());
+        if ui.button("Add Probe Group").clicked() {
+            let n = config.groups.len() + 1;
+            let mut row = TargetRow::new(Target::from("1.1.1.1".to_string()));
+            row.icmp = true;
+            config
+                .groups
+                .push(ProbeGroup::new(format!("Group {n}"), vec![row]));
         }
-        ui.label(RichText::new(format!("This is blinkengraphs {}.", model::VERSION)).weak());
     });
+    let mut remove_group = None;
+    for (gi, g) in config.groups.iter_mut().enumerate() {
+        ui.push_id(("group", gi), |ui| {
+            group(ui, "Probe Group", |ui| {
+                probe_group(ui, g, &mut remove_group, gi)
+            });
+        });
+    }
+    if let Some(i) = remove_group {
+        config.groups.remove(i);
+    }
 
+    heading(ui, "App");
+    group(ui, "Panel", |ui| {
+        form(ui, "panel", |ui| {
+            row(ui, "Hotkey", Some("Opens and closes the Panel"), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut config.hotkey).desired_width(140.0));
+            });
+            row(ui, "Height", None, |ui| {
+                let dragged = config.panel_height.is_some();
+                ui.label(
+                    RichText::new(if dragged {
+                        "as you dragged it"
+                    } else {
+                        "default; drag the Panel's top or bottom edge"
+                    })
+                    .weak(),
+                );
+                if dragged && ui.small_button("Reset").clicked() {
+                    config.panel_height = None;
+                }
+            });
+        });
+    });
+    group(ui, "Sampling", |ui| {
+        form(ui, "sampling", |ui| {
+            row(ui, "System metrics", None, |ui| {
+                seconds(ui, &mut config.system_interval_ms)
+            });
+            row(
+                ui,
+                "Process list",
+                Some("Only while the Panel is open"),
+                |ui| seconds(ui, &mut config.process_interval_ms),
+            );
+        });
+        ui.checkbox(
+            &mut config.pause_when_idle,
+            "Pause while locked or the screen saver runs",
+        );
+    });
     group(ui, "History", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Keep the All range for");
-            ui.add(
-                egui::DragValue::new(&mut config.history.archive_days)
-                    .range(1..=config::HistoryConfig::MAX_DAYS)
-                    .suffix(" days"),
+        form(ui, "history", |ui| {
+            row(
+                ui,
+                "Keep for",
+                Some("How far back the All range reaches"),
+                |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut config.history.archive_days)
+                            .range(1..=config::HistoryConfig::MAX_DAYS)
+                            .suffix(" days"),
+                    );
+                },
             );
         });
         let series = model::Metric::ALL.len()
@@ -179,6 +226,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
             text.push_str(&format!(" Using {} now.", verdict::bytes(s.bytes as f64)));
         }
         ui.label(RichText::new(text).small().weak());
+        ui.add_space(GAP);
         ui.horizontal(|ui| {
             if ui
                 .button("Export all…")
@@ -194,55 +242,25 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
             }
         });
     });
-
-    group(ui, "Sampling", |ui| {
-        interval(ui, "System metrics", &mut config.system_interval_ms);
-        interval(
-            ui,
-            "Process list (Panel open)",
-            &mut config.process_interval_ms,
-        );
-        ui.horizontal(|ui| {
-            ui.label("Network adapter");
-            let current = match &config.adapter {
-                Adapter::FollowDefaultRoute => "Follow default route".to_string(),
-                Adapter::Pinned(a) => a.clone(),
-            };
-            egui::ComboBox::from_id_salt("adapter")
-                .selected_text(current)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut config.adapter,
-                        Adapter::FollowDefaultRoute,
-                        "Follow default route",
-                    );
-                    for a in view.adapters {
-                        ui.selectable_value(&mut config.adapter, Adapter::Pinned(a.clone()), a);
-                    }
-                });
+    group(ui, "Updates", |ui| {
+        ui.add_enabled_ui(!view.updates_managed, |ui| {
+            let mut check = config.updates.check && !view.updates_managed;
+            ui.checkbox(&mut check, "Check GitHub for a newer release daily");
+            if !view.updates_managed {
+                config.updates.check = check;
+            }
+            ui.add_enabled(
+                check,
+                egui::Checkbox::new(
+                    &mut config.updates.prereleases,
+                    "Include prereleases (a build of every change)",
+                ),
+            );
         });
+        if view.updates_managed {
+            ui.label(RichText::new("Turned off by your organization's policy.").weak());
+        }
     });
-
-    let mut remove_group = None;
-    for (gi, g) in config.groups.iter_mut().enumerate() {
-        ui.push_id(("group", gi), |ui| {
-            group(ui, "Probe Group", |ui| {
-                probe_group(ui, g, &mut remove_group, gi)
-            });
-        });
-    }
-    if let Some(i) = remove_group {
-        config.groups.remove(i);
-    }
-    if ui.button("Add Probe Group").clicked() {
-        let n = config.groups.len() + 1;
-        let mut row = TargetRow::new(Target::from("1.1.1.1".to_string()));
-        row.icmp = true;
-        config
-            .groups
-            .push(ProbeGroup::new(format!("Group {n}"), vec![row]));
-    }
-
     group(ui, "Start over", |ui| {
         if confirmed(
             ui,
@@ -252,6 +270,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
         ) {
             asked.clear_history = true;
         }
+        ui.add_space(GAP);
         if confirmed(
             ui,
             "Reset settings",
@@ -261,10 +280,82 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
             *config = Config::default();
         }
     });
-    ui.add_space(12.0);
-    ui.label(RichText::new(version()).small().weak());
+    ui.add_space(GAP);
+    ui.horizontal(|ui| {
+        if ui
+            .button("Quit blinkengraphs")
+            .on_hover_text(
+                "Closes the Strip, the tray icons and the Panel until you start it again",
+            )
+            .clicked()
+        {
+            asked.quit = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(version()).small().weak());
+        });
+    });
+    ui.add_space(GAP * 2.0);
 
     *config != before
+}
+
+/// The space between rows, and between a card's title and its first row.
+const GAP: f32 = 6.0;
+/// Every card's labels share one column width, so controls line up down the page.
+const LABEL_WIDTH: f32 = 104.0;
+
+/// A page-level heading over a run of cards.
+fn heading(ui: &mut Ui, text: &str) {
+    ui.add_space(GAP);
+    ui.label(RichText::new(text.to_uppercase()).small().strong().weak());
+    ui.add_space(GAP / 2.0);
+}
+
+/// A card's labelled rows: labels in one fixed column, controls beside them.
+fn form(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui)) {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .min_col_width(LABEL_WIDTH)
+        .spacing([8.0, GAP])
+        .show(ui, body);
+}
+
+/// One row of a [`form`]; the hint shows when the label is hovered.
+fn row(ui: &mut Ui, label: &str, hint: Option<&str>, controls: impl FnOnce(&mut Ui)) {
+    let l = ui.label(label);
+    if let Some(h) = hint {
+        l.on_hover_text(h);
+    }
+    ui.horizontal(controls);
+    ui.end_row();
+}
+
+fn mode_radios(ui: &mut Ui, mode: &mut Mode) {
+    ui.radio_value(mode, Mode::System, "System");
+    ui.radio_value(mode, Mode::Light, "Light");
+    ui.radio_value(mode, Mode::Dark, "Dark");
+}
+
+fn theme_picker(ui: &mut Ui, config: &mut Config, id: &str, shade: Shade) {
+    let preset = config.appearance.theme.get_mut(shade);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(preset.label())
+        .width(150.0)
+        .height(600.0)
+        .show_ui(ui, |ui| {
+            for p in Preset::ALL.into_iter().filter(|p| p.has(shade)) {
+                let row = ui.horizontal(|ui| {
+                    swatches(ui, p, shade);
+                    ui.selectable_value(preset, p, p.label())
+                });
+                // Hovering a Theme draws the whole Panel and taskbar in it until the pointer leaves.
+                if row.response.hovered() || row.inner.hovered() {
+                    crate::theme::preview(ui.ctx(), p, shade);
+                }
+            }
+        });
+    swatches(ui, *preset, shade);
 }
 
 /// The Gateway and System DNS presets, offered under a Target cell while its text matches
@@ -344,31 +435,39 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
             &Default::default(),
         )
         .section(section);
-        color_row(
-            ui,
-            "Color",
-            &mut config.appearance.overrides.sections,
-            section,
-            base,
-        );
-        if section == Section::Latency {
-            ui.horizontal(|ui| {
-                ui.label("Probe");
-                let all: Vec<Probe> = config
-                    .groups
-                    .iter()
-                    .flat_map(|g| g.latency_probes())
-                    .collect();
-                egui::ComboBox::from_id_salt("primary")
-                    .selected_text(config.primary.to_string())
-                    .show_ui(ui, |ui| {
-                        for p in all {
-                            let label = p.to_string();
-                            ui.selectable_value(&mut config.primary, p, label);
-                        }
-                    });
+        form(ui, "section", |ui| {
+            row(ui, "Color", None, |ui| {
+                color_row(
+                    ui,
+                    "",
+                    &mut config.appearance.overrides.sections,
+                    section,
+                    base,
+                )
             });
-        }
+            if section == Section::Latency {
+                row(
+                    ui,
+                    "Probe",
+                    Some("The Probe the Strip and the Latency Meter show"),
+                    |ui| {
+                        let all: Vec<Probe> = config
+                            .groups
+                            .iter()
+                            .flat_map(|g| g.latency_probes())
+                            .collect();
+                        egui::ComboBox::from_id_salt("primary")
+                            .selected_text(config.primary.to_string())
+                            .show_ui(ui, |ui| {
+                                for p in all {
+                                    let label = p.to_string();
+                                    ui.selectable_value(&mut config.primary, p, label);
+                                }
+                            });
+                    },
+                );
+            }
+        });
         // Only one Surface is on the taskbar at a time, so only its Readouts are offered; the
         // other keeps its own for when the user switches back.
         let strip = config.surface == Surface::TaskbarStrip;
@@ -508,11 +607,11 @@ fn group(ui: &mut Ui, title: impl Into<RichText>, body: impl FnOnce(&mut Ui)) {
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = GAP;
             ui.label(title.into().strong());
-            ui.add_space(4.0);
             body(ui);
         });
-    ui.add_space(8.0);
+    ui.add_space(GAP + 2.0);
 }
 
 fn toggle(ui: &mut Ui, list: &mut Vec<Readout>, m: Readout) {
@@ -530,19 +629,23 @@ fn toggle(ui: &mut Ui, list: &mut Vec<Readout>, m: Readout) {
 fn interval(ui: &mut Ui, label: &str, ms: &mut u64) {
     ui.horizontal(|ui| {
         ui.label(label);
-        let mut secs = *ms as f64 / 1000.0;
-        if ui
-            .add(
-                egui::DragValue::new(&mut secs)
-                    .range(0.25..=60.0)
-                    .speed(0.25)
-                    .suffix(" s"),
-            )
-            .changed()
-        {
-            *ms = (secs * 1000.0).round() as u64;
-        }
+        seconds(ui, ms);
     });
+}
+
+fn seconds(ui: &mut Ui, ms: &mut u64) {
+    let mut secs = *ms as f64 / 1000.0;
+    if ui
+        .add(
+            egui::DragValue::new(&mut secs)
+                .range(0.25..=60.0)
+                .speed(0.25)
+                .suffix(" s"),
+        )
+        .changed()
+    {
+        *ms = (secs * 1000.0).round() as u64;
+    }
 }
 
 // TCP and UDP fit a checkbox and a five-digit port.
