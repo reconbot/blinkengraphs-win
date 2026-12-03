@@ -607,7 +607,10 @@ impl App {
             elevated: self.elevated,
             config_error: self.error.as_deref(),
             notice: notice.as_deref(),
-            update: offer.as_ref().filter(|_| self.config.updates.check),
+            update: offer
+                .as_ref()
+                .filter(|_| self.config.updates.check && !update::managed()),
+            updates_managed: update::managed(),
             update_status: update_status.as_deref(),
             update_busy,
         };
@@ -742,7 +745,7 @@ fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
         loop {
             let want = config.lock().unwrap().updates.clone();
             let due = state.lock().unwrap().checked.due(model::now());
-            if want.check && (due || asked_for != Some(want.prereleases)) {
+            if want.check && !update::managed() && (due || asked_for != Some(want.prereleases)) {
                 let mut checked = state.lock().unwrap().checked.clone();
                 checked.at = model::now();
                 match update::win::check(model::VERSION, want.prereleases) {
@@ -1070,7 +1073,12 @@ fn serve_cli(
                         toml: config.lock().unwrap().to_toml(),
                     },
                     ipc::Request::Set { set, reset } => {
-                        let next = config.lock().unwrap().with(set, reset);
+                        let keys = set.iter().map(|(k, _)| k.as_str());
+                        let next = update::guard(
+                            update::managed(),
+                            keys.chain(reset.iter().map(String::as_str)),
+                        )
+                        .and_then(|()| config.lock().unwrap().with(set, reset));
                         match next.and_then(|c| {
                             let toml = c.to_toml();
                             apply(c).map(|()| toml)

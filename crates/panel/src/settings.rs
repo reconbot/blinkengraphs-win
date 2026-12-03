@@ -112,17 +112,23 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
     }
 
     group(ui, "Updates", |ui| {
-        ui.checkbox(
-            &mut config.updates.check,
-            "Check GitHub for a newer release daily",
-        );
-        ui.add_enabled(
-            config.updates.check,
-            egui::Checkbox::new(
-                &mut config.updates.prereleases,
-                "Include prereleases (a build of every change)",
-            ),
-        );
+        ui.add_enabled_ui(!view.updates_managed, |ui| {
+            let mut check = config.updates.check && !view.updates_managed;
+            ui.checkbox(&mut check, "Check GitHub for a newer release daily");
+            if !view.updates_managed {
+                config.updates.check = check;
+            }
+            ui.add_enabled(
+                check,
+                egui::Checkbox::new(
+                    &mut config.updates.prereleases,
+                    "Include prereleases (a build of every change)",
+                ),
+            );
+        });
+        if view.updates_managed {
+            ui.label(RichText::new("Turned off by your organization's policy.").weak());
+        }
         ui.label(RichText::new(format!("This is blinkengraphs {}.", model::VERSION)).weak());
     });
 

@@ -354,7 +354,7 @@ fn notice() {
         return;
     }
     let config = config::Config::read(&config::dir().join("config.toml"));
-    if !config.updates.check {
+    if !config.updates.check || update::managed() {
         return;
     }
     if let Some(o) = update::Checked::load().newer_than(model::VERSION) {

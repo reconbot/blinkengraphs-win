@@ -122,7 +122,14 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
                 thread::sleep(every);
             }
         }
-        Cmd::Set { set, reset } => match open()? {
+        Cmd::Set { set, reset } => match update::guard(
+            update::managed(),
+            set.iter()
+                .map(|(k, _)| k.as_str())
+                .chain(reset.iter().map(String::as_str)),
+        )
+        .and_then(|()| open())?
+        {
             Some(s) => {
                 let mut s = checked(s)?;
                 match s.ask(&Request::Set { set, reset })? {

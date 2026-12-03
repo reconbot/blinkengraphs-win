@@ -253,6 +253,7 @@ fn panel_image(
                 update: None,
                 update_status: None,
                 update_busy: false,
+                updates_managed: false,
             };
             panel.show(ui, &view, &mut config);
         });

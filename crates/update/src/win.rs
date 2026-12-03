@@ -9,6 +9,32 @@ use std::{
 };
 use windows_sys::Win32::System::ApplicationInstallationAndServicing::*;
 
+/// `DisableUpdates`, a non-zero DWORD under `SOFTWARE\Policies\blinkengraphs`, in HKLM (the
+/// installer's `UPDATES=0`, or a machine policy) or HKCU (a user policy).
+/// https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-reggetvaluew
+pub fn policy() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    let key = wide("SOFTWARE\\Policies\\blinkengraphs");
+    let name = wide("DisableUpdates");
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+        .into_iter()
+        .any(|root| {
+            let (mut v, mut n) = (0u32, 4u32);
+            let r = unsafe {
+                RegGetValueW(
+                    root,
+                    key.as_ptr(),
+                    name.as_ptr(),
+                    RRF_RT_REG_DWORD,
+                    null_mut(),
+                    (&raw mut v).cast(),
+                    &mut n,
+                )
+            };
+            r == 0 && v != 0
+        })
+}
+
 /// The release list, then the newest release to offer.
 pub fn check(current: &str, prereleases: bool) -> Result<Option<Offer>, String> {
     let body = fetch(crate::RELEASES, 4 << 20, Duration::from_secs(30))?;
