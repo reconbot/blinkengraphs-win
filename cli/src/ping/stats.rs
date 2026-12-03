@@ -222,9 +222,16 @@ pub struct Reply {
     pub addr: Option<IpAddr>,
     pub rtt_ms: Option<f32>,
     pub path: Option<Vec<PathHop>>,
+    /// The OS refused to send it, as a VPN's firewall does: no reply, and no loss.
+    pub denied: bool,
+    /// The target had no address, and why: nothing was sent.
+    pub unresolved: Option<String>,
     /// Why nothing could be sent, such as no ICMP on this system.
     pub error: Option<String>,
 }
+
+/// The OS refused the send, as a VPN's firewall does to other adapters: nothing went out.
+pub const NOT_SENT: &str = "not sent: refused by a firewall";
 
 /// An address with its reverse DNS name when one has come back: `one.one.one.one (1.1.1.1)`.
 pub fn named(addr: IpAddr) -> String {
@@ -241,7 +248,7 @@ pub struct Host {
     pub kind: Kind,
     pub addr: Option<IpAddr>,
     pub stats: Stats,
-    /// Seconds since the session began, and the reply; lost replies are `None`.
+    /// Seconds since the Unix epoch, and the reply; lost replies are `None`.
     pub points: VecDeque<(f64, Option<f32>)>,
     pub hops: Vec<Hop>,
     pub error: Option<String>,
@@ -269,18 +276,24 @@ impl Host {
         }
     }
 
-    /// Adds one round at `at` seconds, keeping graph points for `window` seconds.
-    pub fn record(&mut self, at: f64, window: f64, r: &Reply) {
+    /// Adds one round sent at `at`, in seconds since the Unix epoch, keeping points for
+    /// `memory` seconds.
+    pub fn record(&mut self, at: f64, memory: f64, r: &Reply) {
         if r.addr.is_some() {
             self.addr = r.addr;
         }
-        self.error.clone_from(&r.error);
-        if r.error.is_some() {
+        self.error = match (&r.unresolved, r.denied) {
+            (Some(why), _) if why.is_empty() => Some("unresolved".into()),
+            (Some(why), _) => Some(format!("unresolved: {why}")),
+            (None, true) => Some(NOT_SENT.into()),
+            (None, false) => r.error.clone(),
+        };
+        if self.error.is_some() {
             return;
         }
         self.stats.add(r.rtt_ms);
         self.points.push_back((at, r.rtt_ms));
-        while self.points.front().is_some_and(|(t, _)| *t < at - window) {
+        while self.points.front().is_some_and(|(t, _)| *t < at - memory) {
             self.points.pop_front();
         }
         let Some(path) = &r.path else { return };
@@ -394,7 +407,7 @@ mod tests {
                 addr: Some("10.0.0.3".parse().unwrap()),
                 rtt_ms: Some(9.0),
                 path: Some(path),
-                error: None,
+                ..Default::default()
             },
         );
         assert_eq!(h.hops.len(), 3);

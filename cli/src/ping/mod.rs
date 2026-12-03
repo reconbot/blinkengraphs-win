@@ -1,6 +1,7 @@
 //! `blinkengraphs ping`: a live graph of each host's round trips, as gping draws, and the hops
 //! to it, as mtr lists them. The command line probes on its own; the tray needn't run.
 
+pub mod log;
 pub mod stats;
 mod tui;
 
@@ -31,8 +32,8 @@ pub enum Output {
     Tui,
     /// A line per reply, and a report at the end.
     Plain,
-    /// A JSON object per reply, and one with the report at the end.
-    Json,
+    /// The log's records, as written to `--log` (ADR 0032).
+    Records(log::Format),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +46,13 @@ pub struct Options {
     pub interval: Duration,
     /// Seconds of graph.
     pub window: f64,
-    /// `None` chooses: the full-screen view at a console, plain lines in a pipe.
+    /// Seconds of results kept in memory, and replayed from the log.
+    pub memory: f64,
+    /// A file to append every record to, after replaying it.
+    pub log: Option<std::path::PathBuf>,
+    /// The log's format, when not taken from its extension; also stdout's, when piped.
+    pub log_format: Option<log::Format>,
+    /// `None` chooses: the full-screen view at a console, records in a pipe.
     pub output: Option<Output>,
     /// Rounds before stopping; `None` runs until q or Ctrl+C.
     pub count: Option<u64>,
@@ -60,6 +67,9 @@ impl Default for Options {
             columns: Column::ALL.to_vec(),
             interval: Duration::from_secs(1),
             window: 60.0,
+            memory: 86_400.0,
+            log: None,
+            log_format: None,
             output: None,
             count: None,
         }
@@ -80,6 +90,9 @@ fn settings(s: &config::PingSettings) -> Result<Options, String> {
         ("--interval", &s.interval),
         ("--window", &s.window),
         ("--view", &s.view),
+        ("--memory", &s.memory),
+        ("--log", &s.log),
+        ("--log-format", &s.log_format),
     ] {
         if let Some(v) = v {
             args.extend([flag.to_string(), v.clone()]);
@@ -140,8 +153,15 @@ fn parse_over(mut o: Options, args: &[String]) -> Result<Options, String> {
             }
             "--interval" => o.interval = Duration::from_secs_f64(secs(it.next(), a, 0.2)?),
             "--window" => o.window = secs(it.next(), a, 5.0)?,
+            "--memory" => o.memory = secs(it.next(), a, 60.0)?,
+            "--log" => o.log = Some(it.next().ok_or("--log needs a file")?.into()),
+            "--log-format" => {
+                o.log_format = Some(log::Format::parse(
+                    it.next().ok_or("--log-format is csv or jsonl")?,
+                )?)
+            }
             "--plain" => o.output = Some(Output::Plain),
-            "--json" => o.output = Some(Output::Json),
+            "--json" => o.output = Some(Output::Records(log::Format::Jsonl)),
             "--count" | "-c" => {
                 let n = it
                     .next()
@@ -172,15 +192,12 @@ fn ms(d: Duration) -> f32 {
     (d.as_secs_f64() * 1000.0) as f32
 }
 
-/// The OS refused the send, as a VPN's firewall does to other adapters: nothing went out.
-const NOT_SENT: &str = "not sent: refused by a firewall";
-
-/// A round trip, or why there is none: a loss is `(None, None)`.
-fn outcome(sent: Sent<Duration>) -> (Option<f32>, Option<String>) {
+/// A round trip, and whether the OS refused to send it.
+fn outcome(sent: Sent<Duration>) -> (Option<f32>, bool) {
     match sent {
-        Sent::Reply(d) => (Some(ms(d)), None),
-        Sent::Lost => (None, None),
-        Sent::Denied => (None, Some(NOT_SENT.into())),
+        Sent::Reply(d) => (Some(ms(d)), false),
+        Sent::Lost => (None, false),
+        Sent::Denied => (None, true),
     }
 }
 
@@ -192,8 +209,13 @@ fn hop(e: Sent<probe::Echo>) -> stats::PathHop {
 pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply {
     let target = Target::from(stats::host_of(name));
     let Some(addr) = t.lookup(&target) else {
+        let why = if target == Target::Gateway {
+            "no gateway"
+        } else {
+            "no address"
+        };
         return Reply {
-            rtt_ms: None,
+            unresolved: Some(why.into()),
             ..Default::default()
         };
     };
@@ -215,7 +237,7 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                     ..Default::default()
                 };
             };
-            let (rtt_ms, error) = outcome(match echoes[0] {
+            let (rtt_ms, denied) = outcome(match echoes[0] {
                 Sent::Reply(e) if !e.reached => Sent::Lost,
                 e => e.map(|e| e.rtt),
             });
@@ -226,11 +248,12 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                 addr: Some(addr),
                 rtt_ms,
                 path,
-                error,
+                denied,
+                ..Default::default()
             }
         }
         Kind::Tcp(port) => {
-            let (rtt_ms, error) = outcome(t.tcp(None, SocketAddr::new(addr, port), p.timeout));
+            let (rtt_ms, denied) = outcome(t.tcp(None, SocketAddr::new(addr, port), p.timeout));
             let path = match addr {
                 IpAddr::V4(v4) if p.trace => {
                     t.tcp_trace(None, v4, port, p.max_ttl, p.timeout)
@@ -252,7 +275,8 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                 addr: Some(addr),
                 rtt_ms,
                 path,
-                error,
+                denied,
+                ..Default::default()
             }
         }
         Kind::Http => {
@@ -263,22 +287,24 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                     ..Default::default()
                 };
             };
-            let (rtt_ms, error) = outcome(t.http(&url, p.timeout));
+            let (rtt_ms, denied) = outcome(t.http(&url, p.timeout));
             Reply {
                 addr: Some(addr),
                 rtt_ms,
                 path: if p.trace { echo_path(addr) } else { None },
-                error,
+                denied,
+                ..Default::default()
             }
         }
         Kind::Dns => {
-            let (rtt_ms, error) =
+            let (rtt_ms, denied) =
                 outcome(t.dns(None, SocketAddr::new(addr, 53), p.timeout, &p.dns_name));
             Reply {
                 addr: Some(addr),
                 rtt_ms,
                 path: if p.trace { echo_path(addr) } else { None },
-                error,
+                denied,
+                ..Default::default()
             }
         }
     }
@@ -287,26 +313,47 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
 /// The hosts being probed, which the full-screen view can add to and remove from.
 pub type Targets = Arc<Mutex<Vec<(u64, String, Kind)>>>;
 
-/// One round's replies, keyed by the id in [`Targets`], at seconds since the start.
+/// One round's replies, keyed by the id in [`Targets`], sent at `at` seconds since the Unix
+/// epoch, and the records they make in the log.
 pub struct Round {
     pub at: f64,
     pub replies: Vec<(u64, Reply)>,
+    pub records: Vec<log::Record>,
 }
 
-/// Probes every target each `interval`, in parallel, until the receiver goes away.
+/// Where the records go: a file, opened to append.
+pub struct Sink {
+    pub file: std::fs::File,
+    pub format: log::Format,
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Probes every target each `interval`, in parallel, until the receiver goes away, appending
+/// each round's records to `sink`.
 pub fn start(
     targets: Targets,
     probe: Probe,
     interval: Duration,
     paused: Arc<AtomicBool>,
+    mut sink: Option<Sink>,
 ) -> mpsc::Receiver<Round> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let t = probe::SystemTransport::default();
         let begin = Instant::now();
+        let begin_ms = epoch_ms();
         let mut next = begin;
         let mut links = probe::links();
         let mut listed = begin;
+        let cx = log::Context {
+            dns_query: &probe.dns_name,
+            rdns: &probe::names::name,
+        };
         loop {
             // Listed every 10 s, as the tray does: a new network may name addresses differently.
             if listed.elapsed() >= Duration::from_secs(10) {
@@ -318,9 +365,9 @@ pub fn start(
                 }
             }
             if !paused.load(Ordering::SeqCst) {
-                let at = next.duration_since(begin).as_secs_f64();
+                let at_ms = begin_ms + next.duration_since(begin).as_millis() as u64;
                 let list = targets.lock().unwrap().clone();
-                let replies = std::thread::scope(|s| {
+                let replies: Vec<(u64, Reply)> = std::thread::scope(|s| {
                     let handles: Vec<_> = list
                         .iter()
                         .map(|(id, name, kind)| {
@@ -330,7 +377,30 @@ pub fn start(
                         .collect();
                     handles.into_iter().filter_map(|h| h.join().ok()).collect()
                 });
-                if tx.send(Round { at, replies }).is_err() {
+                let records: Vec<log::Record> = replies
+                    .iter()
+                    .filter_map(|(id, r)| {
+                        let (_, name, kind) = list.iter().find(|(i, _, _)| i == id)?;
+                        Some(log::records(at_ms, name, *kind, r, &cx, || {
+                            uuid::Uuid::now_v7().to_string()
+                        }))
+                    })
+                    .flatten()
+                    .collect();
+                if let Some(s) = &mut sink {
+                    let text: String = records.iter().map(|r| r.line(s.format) + "\n").collect();
+                    // One write per round, so a crash leaves whole lines.
+                    if let Err(e) = s.file.write_all(text.as_bytes()) {
+                        eprintln!("blinkengraphs: the log stopped: {e}");
+                        sink = None;
+                    }
+                }
+                let round = Round {
+                    at: at_ms as f64 / 1000.0,
+                    replies,
+                    records,
+                };
+                if tx.send(round).is_err() {
                     return;
                 }
             }
@@ -367,11 +437,32 @@ fn hosts(o: &Options) -> Vec<String> {
     out
 }
 
+/// Replays an existing log into `hosts`, then opens it to append.
+fn open_log(o: &Options, hosts: &mut [(u64, Host)]) -> Result<Option<Sink>, String> {
+    let Some(path) = &o.log else {
+        return Ok(None);
+    };
+    let format = log::Format::of(path, o.log_format)?;
+    if let Ok(f) = std::fs::File::open(path) {
+        let records = log::read(std::io::BufReader::new(f), format);
+        let since = epoch_ms().saturating_sub((o.memory * 1000.0) as u64);
+        for (_, h) in hosts.iter_mut() {
+            for (at, reply) in log::replay(&records, &log::target_url(&h.name, h.kind), since) {
+                h.record(at as f64 / 1000.0, o.memory, &reply);
+            }
+        }
+    }
+    Ok(Some(Sink {
+        file: log::open(path, format)?,
+        format,
+    }))
+}
+
 pub fn run(o: Options) -> Result<(), String> {
     let output = o.output.unwrap_or(if std::io::stdout().is_terminal() {
         Output::Tui
     } else {
-        Output::Plain
+        Output::Records(o.log_format.unwrap_or(log::Format::Jsonl))
     });
     let names = hosts(&o);
     if names.is_empty() && output != Output::Tui {
@@ -394,29 +485,50 @@ pub fn run(o: Options) -> Result<(), String> {
             .map(|(i, n)| Ok((i as u64, n.clone(), Kind::of(n, o.kind)?)))
             .collect::<Result<Vec<_>, String>>()?,
     ));
-    let paused = Arc::new(AtomicBool::new(false));
-    let rounds = start(targets.clone(), probe, o.interval, paused.clone());
-    let hosts: Vec<(u64, Host)> = targets
+    let mut hosts: Vec<(u64, Host)> = targets
         .lock()
         .unwrap()
         .iter()
         .map(|(i, n, k)| (*i, Host::new(n, *k)))
         .collect();
+    let sink = open_log(&o, &mut hosts)?;
+    let paused = Arc::new(AtomicBool::new(false));
+    let rounds = start(targets.clone(), probe, o.interval, paused.clone(), sink);
     match output {
         Output::Tui => tui::run(&o, hosts, targets, rounds, paused),
-        Output::Plain => lines(&o, hosts, rounds, false),
-        Output::Json => lines(&o, hosts, rounds, true),
+        Output::Plain => plain(&o, hosts, rounds),
+        Output::Records(format) => records(&o, rounds, format),
     }
 }
 
+/// Each round's records, as the log has them; a CSV header first.
+fn records(o: &Options, rounds: mpsc::Receiver<Round>, format: log::Format) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    if format == log::Format::Csv && writeln!(out, "{}", log::COLUMNS.join(",")).is_err() {
+        return Ok(());
+    }
+    let mut n = 0;
+    while let Ok(round) = rounds.recv() {
+        for r in &round.records {
+            if writeln!(out, "{}", r.line(format)).is_err() {
+                return Ok(()); // The reader went away, as `| head` does.
+            }
+        }
+        let _ = out.flush();
+        n += 1;
+        if o.count.is_some_and(|c| n >= c) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// A line per reply, then, after `--count` rounds, a report like `mtr --report`.
-fn lines(
+fn plain(
     o: &Options,
     mut hosts: Vec<(u64, Host)>,
     rounds: mpsc::Receiver<Round>,
-    json: bool,
 ) -> Result<(), String> {
-    let started = model::now();
     let mut out = std::io::stdout().lock();
     let mut n = 0;
     while let Ok(round) = rounds.recv() {
@@ -424,38 +536,24 @@ fn lines(
             let Some((_, h)) = hosts.iter_mut().find(|(i, _)| i == id) else {
                 continue;
             };
-            h.record(round.at, o.window, reply);
-            let at = started + round.at as u64;
-            let line = if json {
-                serde_json::json!({
-                    "at": at,
-                    "host": h.name,
-                    "addr": h.addr.map(|a| a.to_string()),
-                    "rdns": h.addr.and_then(probe::names::name),
-                    "kind": h.kind.to_string(),
-                    "rtt_ms": reply.rtt_ms,
-                    "error": reply.error,
-                })
-                .to_string()
-            } else {
-                let what = match (&reply.error, reply.rtt_ms) {
-                    (Some(e), _) => e.clone(),
-                    (None, Some(v)) => format!("{v:.1} ms"),
-                    (None, None) => "lost".into(),
-                };
-                format!(
-                    "{}Z  {} ({}) {}  {what}",
-                    format_args!(
-                        "{:02}:{:02}:{:02}",
-                        at % 86_400 / 3600,
-                        at % 3600 / 60,
-                        at % 60
-                    ),
-                    h.name,
-                    h.addr.map_or("?".into(), |a| a.to_string()),
-                    h.kind
-                )
+            h.record(round.at, o.memory, reply);
+            let at = round.at as u64;
+            let what = match (&h.error, reply.rtt_ms) {
+                (Some(e), _) => e.clone(),
+                (None, Some(v)) => format!("{v:.1} ms"),
+                (None, None) => "lost".into(),
             };
+            let line = format!(
+                "{}Z  {} {}  {what}",
+                format_args!(
+                    "{:02}:{:02}:{:02}",
+                    at % 86_400 / 3600,
+                    at % 3600 / 60,
+                    at % 60
+                ),
+                h.label(),
+                h.kind
+            );
             if writeln!(out, "{line}").is_err() {
                 return Ok(()); // The reader went away, as `| head` does.
             }
@@ -467,15 +565,11 @@ fn lines(
         }
     }
     let hosts: Vec<Host> = hosts.into_iter().map(|(_, h)| h).collect();
-    let _ = if json {
-        writeln!(out, "{}", report_json(&hosts, &o.columns))
-    } else {
-        write!(
-            out,
-            "\n{}",
-            report(&hosts, &o.columns, o.view != View::Graph)
-        )
-    };
+    let _ = write!(
+        out,
+        "\n{}",
+        report(&hosts, &o.columns, o.view != View::Graph)
+    );
     Ok(())
 }
 
@@ -519,40 +613,6 @@ pub fn report(hosts: &[Host], columns: &[Column], hops: bool) -> String {
     s
 }
 
-fn report_json(hosts: &[Host], columns: &[Column]) -> serde_json::Value {
-    let figures = |st: &stats::Stats| {
-        let mut m = serde_json::Map::new();
-        for c in columns {
-            let v = match c {
-                Column::Loss => serde_json::json!(st.loss()),
-                Column::Sent => serde_json::json!(st.sent),
-                Column::Last => serde_json::json!(st.last),
-                Column::Avg => serde_json::json!(st.avg()),
-                Column::Best => serde_json::json!(st.best),
-                Column::Worst => serde_json::json!(st.worst),
-                Column::Jitter => serde_json::json!(st.jitter()),
-            };
-            m.insert(c.title().trim_end_matches('%').to_lowercase(), v);
-        }
-        serde_json::Value::Object(m)
-    };
-    serde_json::json!({
-        "report": hosts.iter().map(|h| serde_json::json!({
-            "host": h.name,
-            "addr": h.addr.map(|a| a.to_string()),
-            "rdns": h.addr.and_then(probe::names::name),
-            "kind": h.kind.to_string(),
-            "stats": figures(&h.stats),
-            "hops": h.hops.iter().enumerate().map(|(i, hop)| serde_json::json!({
-                "ttl": i + 1,
-                "addr": hop.addr.map(|a| a.to_string()),
-                "rdns": hop.addr.and_then(probe::names::name),
-                "stats": figures(&hop.stats),
-            })).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,7 +634,7 @@ mod tests {
         assert_eq!(o.interval, Duration::from_millis(500));
         assert_eq!(o.window, 120.0);
         assert_eq!(o.count, Some(3));
-        assert_eq!(o.output, Some(Output::Json));
+        assert_eq!(o.output, Some(Output::Records(log::Format::Jsonl)));
         let d = args("").unwrap();
         assert!(d.hosts.is_empty());
         assert_eq!((d.kind, d.view, d.output), (Kind::Icmp, View::Both, None));
@@ -583,6 +643,12 @@ mod tests {
         assert!(args("--view table").is_err());
         assert!(args("--count 0").is_err());
         assert!(args("--frobnicate").is_err());
+        let l = args("--log ping.csv --log-format jsonl --memory 12h").unwrap();
+        assert_eq!(l.log.as_deref(), Some(std::path::Path::new("ping.csv")));
+        assert_eq!(l.log_format, Some(log::Format::Jsonl));
+        assert_eq!(l.memory, 43_200.0);
+        assert!(args("--log-format xml").is_err());
+        assert_eq!(args("").unwrap().memory, 86_400.0, "a day by default");
     }
 
     #[test]
@@ -591,13 +657,15 @@ mod tests {
             targets: vec!["gateway".into(), "https://example.com".into()],
             interval: Some("500ms".into()),
             window: Some("2m".into()),
-            view: None,
+            memory: Some("1h".into()),
+            ..Default::default()
         };
         let o = settings(&s).unwrap();
         assert_eq!(o.hosts, ["gateway", "https://example.com"]);
         assert_eq!(o.interval, Duration::from_millis(500));
         assert_eq!(o.window, 120.0);
         assert_eq!(o.view, View::Both, "unset keeps the default");
+        assert_eq!(o.memory, 3600.0);
         let a = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
         let o = parse_over(o, &a("1.1.1.1 --interval 2s")).unwrap();
         assert_eq!(
@@ -630,7 +698,7 @@ mod tests {
                     Some(("10.0.0.1".parse().unwrap(), Some(1.0), false)),
                     Some(("10.0.0.9".parse().unwrap(), Some(20.0), true)),
                 ]),
-                error: None,
+                ..Default::default()
             },
         );
         let r = report(std::slice::from_ref(&h), &[Column::Loss, Column::Avg], true);
@@ -639,12 +707,6 @@ mod tests {
         assert!(lines[1].starts_with("example.com (10.0.0.9) icmp"), "{r}");
         assert!(lines[2].trim_start().starts_with("1. 10.0.0.1"), "{r}");
         assert!(lines[1].ends_with("0.0    20.0"), "{r}");
-        assert_eq!(
-            report(&[h.clone()], &[Column::Avg], false).lines().count(),
-            2
-        );
-        let j = report_json(&[h], &[Column::Loss, Column::Avg]);
-        assert_eq!(j["report"][0]["hops"][1]["stats"]["avg"], 20.0);
-        assert_eq!(j["report"][0]["stats"]["loss"], 0.0);
+        assert_eq!(report(&[h], &[Column::Avg], false).lines().count(), 2);
     }
 }

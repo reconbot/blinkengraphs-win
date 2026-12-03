@@ -4,7 +4,7 @@
 
 ## Settings
 
-`[cli.ping]` in config.toml sets `targets`, `interval`, `window` and `view`. Each layer overrides the one before: built-in defaults, then `[cli.ping]`, then the command line. Targets named on the command line replace the settings' list; with neither, the enabled Probe Groups' Targets are used. Settings are parsed as the flags they stand for, so a bad value is reported the same way, prefixed with `[cli.ping] in config.toml`. Durations take `ms`, `s`, `m` or `h`, and a bare number is seconds.
+`[cli.ping]` in config.toml sets `targets`, `interval`, `window`, `view`, `memory`, `log` and `log-format`. Each layer overrides the one before: built-in defaults, then `[cli.ping]`, then the command line. Targets named on the command line replace the settings' list; with neither, the enabled Probe Groups' Targets are used. Settings are parsed as the flags they stand for, so a bad value is reported the same way, prefixed with `[cli.ping] in config.toml`. Durations take `ms`, `s`, `m` or `h`, and a bare number is seconds.
 
 The tray reads and rewrites config.toml. It keeps `[cli]` as read and writes nothing when it is unset, so a user's file only gains the table if they add it.
 

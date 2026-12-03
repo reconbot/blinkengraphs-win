@@ -55,7 +55,9 @@ pub struct State {
     /// The kind a bare host gets.
     kind: Kind,
     pub window: f64,
-    /// Seconds since the start of the newest round.
+    /// Seconds of results each host keeps.
+    memory: f64,
+    /// When the newest round was sent, in seconds since the Unix epoch.
     pub now: f64,
     next_id: u64,
 }
@@ -68,7 +70,12 @@ impl State {
                 column_sets.push(s.to_vec());
             }
         }
+        let now = hosts
+            .iter()
+            .filter_map(|(_, h)| h.points.back().map(|(t, _)| *t))
+            .fold(0.0, f64::max);
         State {
+            now,
             next_id: hosts.iter().map(|(i, _)| i + 1).max().unwrap_or(0),
             hosts,
             selected: 0,
@@ -81,7 +88,7 @@ impl State {
             problem: None,
             kind: o.kind,
             window: o.window,
-            now: 0.0,
+            memory: o.memory,
         }
     }
 
@@ -89,7 +96,7 @@ impl State {
         self.now = self.now.max(round.at);
         for (id, reply) in round.replies {
             if let Some((_, h)) = self.hosts.iter_mut().find(|(i, _)| *i == id) {
-                h.record(round.at, self.window, &reply);
+                h.record(round.at, self.memory, &reply);
             }
         }
     }
@@ -256,6 +263,7 @@ fn draw_graph(f: &mut Frame, area: Rect, st: &State) {
         .map(|(_, h)| {
             h.points
                 .iter()
+                .filter(|(t, _)| *t >= from)
                 .filter_map(|(t, v)| v.map(|v| (*t, f64::from(v))))
                 .collect()
         })
@@ -272,7 +280,7 @@ fn draw_graph(f: &mut Frame, area: Rect, st: &State) {
         .flat_map(|(_, h)| {
             h.points
                 .iter()
-                .filter(|(_, v)| v.is_none())
+                .filter(|(t, v)| *t >= from && v.is_none())
                 .map(|(t, _)| (*t, top * 0.98))
         })
         .collect();
@@ -447,9 +455,10 @@ mod tests {
                             Some(("192.168.1.1".parse().unwrap(), Some(1.0), false)),
                             Some(("1.1.1.1".parse().unwrap(), Some(10.0), true)),
                         ]),
-                        error: None,
+                        ..Default::default()
                     },
                 )],
+                records: Vec::new(),
             });
         }
         st
