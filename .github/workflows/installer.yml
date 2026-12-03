@@ -71,6 +71,9 @@ jobs:
           $cli = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe"
           function Tray { Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue }
           & $cli version
+          # Reads GitHub's release list; an unsigned CI build may report but never install.
+          & $cli update --check
+          if ($LASTEXITCODE -ne 0) { throw "update --check exited $LASTEXITCODE" }
           & $cli
           & $cli status --json 2>$null
           if ($LASTEXITCODE -ne 1) { throw "status with no tray exited $LASTEXITCODE, not 1" }

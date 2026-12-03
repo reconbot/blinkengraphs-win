@@ -3,6 +3,8 @@
 
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod updating;
 
 use ipc::Status;
 use std::time::Duration;
@@ -18,6 +20,10 @@ usage: blinkengraphs [command]
   linkcheck [--label TEXT] [--raw] [--resume [N]]
                               test each network Link (docs/research/08-tailscale.md)
   version                     this command line's version, and the running tray's
+  update [--check] [--yes] [--prerelease]
+                              install a newer release from GitHub after asking; --check only
+                              reports it, --yes doesn't ask, --prerelease includes prereleases
+                              this once (Settings can include them always)
   quit                        save and close the tray
   help                        this text";
 
@@ -26,10 +32,20 @@ enum Cmd {
     Banner,
     Start,
     Restart,
-    Status { json: bool },
-    Watch { json: bool, every: Duration },
+    Status {
+        json: bool,
+    },
+    Watch {
+        json: bool,
+        every: Duration,
+    },
     Linkcheck(Vec<String>),
     Version,
+    Update {
+        check: bool,
+        yes: bool,
+        prerelease: bool,
+    },
     Quit,
     Help,
 }
@@ -75,6 +91,22 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
         "start" => Cmd::Start,
         "restart" => Cmd::Restart,
         "linkcheck" => Cmd::Linkcheck(rest),
+        "update" => {
+            let (mut check, mut yes, mut prerelease) = (false, false, false);
+            for a in &rest {
+                match a.as_str() {
+                    "--check" => check = true,
+                    "--yes" | "-y" => yes = true,
+                    "--prerelease" => prerelease = true,
+                    other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
+                }
+            }
+            Cmd::Update {
+                check,
+                yes,
+                prerelease,
+            }
+        }
         "version" | "--version" | "-V" => Cmd::Version,
         "quit" => Cmd::Quit,
         "help" | "--help" | "-h" | "/?" => Cmd::Help,
@@ -155,14 +187,56 @@ fn main() {
             0
         }
         Cmd::Linkcheck(args) => linkcheck::run(args),
-        other => run(other),
+        other => {
+            let quiet = notice_is_noise(&other);
+            let code = run(other);
+            if !quiet {
+                notice();
+            }
+            code
+        }
     };
     std::process::exit(code);
 }
 
+/// Output a script reads, or a command that already says what it found.
+fn notice_is_noise(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Status { json: true } | Cmd::Watch { .. } | Cmd::Update { .. }
+    )
+}
+
+/// Names the newer release the tray found, on stderr and only for a person at a console:
+/// never in a pipe, a redirect or JSON (ADR 0028).
+fn notice() {
+    use std::io::IsTerminal;
+    if !(std::io::stdout().is_terminal() && std::io::stderr().is_terminal()) {
+        return;
+    }
+    let (config, _) = config::Config::load(&config::dir().join("config.toml"));
+    if !config.updates.check {
+        return;
+    }
+    if let Some(o) = update::Checked::load().newer_than(model::VERSION) {
+        eprintln!(
+            "\nblinkengraphs {} is available; run `blinkengraphs update`.",
+            o.version
+        );
+    }
+}
+
 #[cfg(windows)]
 fn run(cmd: Cmd) -> i32 {
-    match tray::run(cmd) {
+    let r = match cmd {
+        Cmd::Update {
+            check,
+            yes,
+            prerelease,
+        } => updating::run(check, yes, prerelease),
+        other => tray::run(other),
+    };
+    match r {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("blinkengraphs: {e}");
@@ -212,6 +286,23 @@ mod tests {
             ]))
         );
         assert_eq!(args("--version"), Ok(Cmd::Version));
+        assert_eq!(
+            args("update --check --prerelease"),
+            Ok(Cmd::Update {
+                check: true,
+                yes: false,
+                prerelease: true
+            })
+        );
+        assert_eq!(
+            args("update -y"),
+            Ok(Cmd::Update {
+                check: false,
+                yes: true,
+                prerelease: false
+            })
+        );
+        assert!(args("update --force").is_err());
         assert!(args("status --every 2").is_err());
         assert!(args("watch --every 0").is_err());
         assert!(args("frobnicate").is_err());

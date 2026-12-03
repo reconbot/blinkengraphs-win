@@ -56,6 +56,7 @@ The installer also puts `blinkengraphs` on your PATH. The portable zip holds the
 | `blinkengraphs watch` | `status` every second until Ctrl+C; `--every S`, `--json` (one object per line) |
 | `blinkengraphs linkcheck` | test routes and pinned sends on each network Link ([research 08](docs/research/08-tailscale.md)) |
 | `blinkengraphs version` | its version and the running tray's |
+| `blinkengraphs update` | install a newer release after asking; `--check` only reports it ([ADR 0028](docs/adr/0028-auto-update.md)) |
 | `blinkengraphs quit` | save and close the tray |
 
 The command line starts the tray only when asked. If the tray is another version, commands stop and say to run `blinkengraphs restart`, so two versions never share the same history and settings.

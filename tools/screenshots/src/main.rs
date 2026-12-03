@@ -250,6 +250,9 @@ fn panel_image(
                 elevated: false,
                 config_error: None,
                 notice: None,
+                update: None,
+                update_status: None,
+                update_busy: false,
             };
             panel.show(ui, &view, &mut config);
         });

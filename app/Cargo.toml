@@ -15,6 +15,7 @@ render.workspace = true
 panel.workspace = true
 meters.workspace = true
 ipc.workspace = true
+update.workspace = true
 softpanel = { path = "../crates/softpanel" }
 softbuffer = { version = "0.4", default-features = false }
 bytemuck = "1"
