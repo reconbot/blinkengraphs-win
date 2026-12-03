@@ -459,6 +459,7 @@ name = "blinkengraphs"
 version = "5.1.0"
 dependencies = [
  "config",
+ "history",
  "ipc",
  "linkcheck",
  "model",
@@ -1958,6 +1959,8 @@ version = "5.1.0"
 dependencies = [
  "model",
  "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

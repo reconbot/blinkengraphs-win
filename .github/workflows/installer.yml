@@ -98,6 +98,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "quit exited $LASTEXITCODE" }
           Start-Sleep 1
           if (Tray) { throw 'quit left the tray running' }
+          # History is read straight from the file, with no tray running.
+          & $cli series --json
+          if ($LASTEXITCODE -ne 0) { throw "series exited $LASTEXITCODE" }
+          & $cli export - --format jsonl --since 1h
+          if ($LASTEXITCODE -ne 0) { throw "export exited $LASTEXITCODE" }
+          & $cli export
+          if ($LASTEXITCODE -ne 0) { throw "export to a file exited $LASTEXITCODE" }
+          if (-not (Get-ChildItem blinkengraphs-history-*.csv)) { throw 'export wrote no file' }
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart $scope" -PassThru
           $p.WaitForExit()
       - name: upgrading from 4.2.1, the last release without a command line, closes its tray

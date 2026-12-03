@@ -2,7 +2,7 @@
 
 The owner wants `blinkengraphs status` in a terminal. A GUI-subsystem exe can't serve that: the shell doesn't wait for it, so its output lands after the prompt. So the app is two programs in one folder, as Tailscale ships `tailscale.exe` beside its GUI:
 
-- **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `version`, `update` (ADR 0028), `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
+- **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `export`, `series`, `version`, `update` (ADR 0028), `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
 - **`blinkengraphs-tray.exe`**, today's app. It measures, owns History and draws the Strip and Panel. The Run key and the Start menu shortcut start it.
 - Later, the companion service for the Elevated Extras (ADR 0008, ADR 0025).
 
@@ -15,7 +15,7 @@ The tray serves `\\.\pipe\blinkengraphs-<user SID>-<session>` (`crates/ipc`). Th
 - **The tray** creates the first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, so it fails, rather than joins, if another process holds the name. The pipe is owned by the user and grants access only to that user, which includes the right to create instances. It rejects remote clients. The next instance always exists before the current one is handed off, so the name is never free.
 - **The command line** refuses a pipe that another user owns or that grants anyone else access: either would let another user be the one answering. It also checks that the server's PID is the one its Hello names.
 
-`status` asks the tray rather than reading `history.db`: the tray's Raw is up to 5 s newer than the file, and only one program then reads the History format.
+`status` asks the tray rather than reading `history.db`: the tray's Raw is up to 5 s newer than the file. `export` and `series` (5.2) read the file's Rows themselves, read-only beside the tray's WAL writes, so they work with no tray running; with one running they need the same release, as below.
 
 ## Versions
 

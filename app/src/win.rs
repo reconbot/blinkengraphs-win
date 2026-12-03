@@ -320,17 +320,32 @@ impl App {
         }
     }
 
-    /// Runs off the UI thread with its own read-only connection; the result lands in the Panel's notice.
+    /// Asks where to save with Windows' Save dialog, then writes off the UI thread with its own
+    /// read-only connection; the result lands in the Panel's notice.
     fn export_history(&self, ctx: egui::Context) {
-        let dir = std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join("Downloads"))
-            .filter(|d| d.is_dir())
-            .unwrap_or_else(config::dir);
-        let out = dir.join(format!("blinkengraphs-history-{}.csv", model::now()));
         let (db, status) = (self.db.clone(), self.export.clone());
-        *status.lock().unwrap() = Some("Exporting…".into());
         std::thread::spawn(move || {
-            let msg = match history::export_csv(&db, &out) {
+            let Some(out) = save_dialog(&format!(
+                "blinkengraphs-history-{}.csv",
+                history::utc_string(model::now())
+                    .replace([':', '-'], "")
+                    .trim_end_matches("00Z")
+                    .to_owned()
+                    + "Z"
+            )) else {
+                return;
+            };
+            *status.lock().unwrap() = Some("Exporting…".into());
+            ctx.request_repaint();
+            let format = if out.extension().is_some_and(|e| e == "jsonl") {
+                history::Format::Jsonl
+            } else {
+                history::Format::Csv
+            };
+            let written = std::fs::File::create(&out).and_then(|mut f| {
+                history::export(&db, &history::Filter::default(), format, &mut f)
+            });
+            let msg = match written {
                 Ok(rows) => {
                     let _ = std::process::Command::new("explorer")
                         .arg(format!("/select,{}", out.display()))
@@ -647,6 +662,46 @@ impl App {
         }
         *self.served.lock().unwrap() = self.config.clone();
     }
+}
+
+/// Windows' Save dialog, starting in Downloads with `name`; `None` if cancelled. It blocks
+/// until closed, so it runs on its own thread, which COM needs single-threaded.
+/// https://learn.microsoft.com/windows/win32/api/commdlg/nf-commdlg-getsavefilenamew
+fn save_dialog(name: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+        UI::Controls::Dialogs::*,
+    };
+    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let mut file = [0u16; 1024];
+    for (d, s) in file.iter_mut().zip(name.encode_utf16()) {
+        *d = s;
+    }
+    let filter: Vec<u16> = "CSV (*.csv)\0*.csv\0JSON Lines (*.jsonl)\0*.jsonl\0\0"
+        .encode_utf16()
+        .collect();
+    let dir: Option<Vec<u16>> = std::env::var_os("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Downloads"))
+        .filter(|d| d.is_dir())
+        .map(|d| d.as_os_str().encode_wide().chain([0]).collect());
+    let ext: Vec<u16> = "csv\0".encode_utf16().collect();
+    let title: Vec<u16> = "Export History\0".encode_utf16().collect();
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file.as_mut_ptr();
+    ofn.nMaxFile = file.len() as u32;
+    ofn.lpstrInitialDir = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.lpstrDefExt = ext.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&file[..len])))
 }
 
 /// Checks GitHub once a day, while Settings allow it, and again at once when the prerelease

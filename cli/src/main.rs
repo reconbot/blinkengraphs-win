@@ -1,6 +1,7 @@
 //! `blinkengraphs`: the command line. It starts the tray (`blinkengraphs-tray.exe`) when asked,
 //! and asks it over a pipe what it measures (ADR 0024).
 
+mod data;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
@@ -19,6 +20,13 @@ usage: blinkengraphs [command]
   watch [--json] [--every S]  status, again every S seconds (default 1) until Ctrl+C
   linkcheck [--label TEXT] [--raw] [--resume [N]]
                               test each network Link (docs/research/08-tailscale.md)
+  export [PATH] [--format csv|jsonl] [FILTERS]
+                              write stored History to PATH (- is stdout; default a new
+                              blinkengraphs-history-<UTC>.csv here)
+  series [FILTERS] [--json]   each stored series: resolution, first and last time, rows
+                              FILTERS: --since T --until T (T is an age like 24h or 7d, or a
+                              UTC date like 2026-12-01T09:30), --series GLOB (repeatable),
+                              --resolution 5m|1h|1d
   version                     this command line's version, and the running tray's
   update [--check] [--yes] [--prerelease]
                               install a newer release from GitHub after asking; --check only
@@ -40,6 +48,11 @@ enum Cmd {
         every: Duration,
     },
     Linkcheck(Vec<String>),
+    Export(data::Export),
+    Series {
+        query: data::Query,
+        json: bool,
+    },
     Version,
     Update {
         check: bool,
@@ -91,6 +104,44 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
         "start" => Cmd::Start,
         "restart" => Cmd::Restart,
         "linkcheck" => Cmd::Linkcheck(rest),
+        "export" => {
+            let (mut path, mut format, mut query) = (None, None, data::Query::default());
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                if a == "--format" {
+                    format = Some(match it.next().map(String::as_str) {
+                        Some("csv") => history::Format::Csv,
+                        Some("jsonl") => history::Format::Jsonl,
+                        _ => return Err("--format is csv or jsonl".into()),
+                    });
+                } else if data::QUERY_FLAGS.contains(&a.as_str()) {
+                    data::query_flag(&mut query, a, it.next())?;
+                } else if path.is_none() && (a == "-" || !a.starts_with('-')) {
+                    path = Some(a.clone());
+                } else {
+                    return Err(format!("unknown argument {a}\n\n{USAGE}"));
+                }
+            }
+            Cmd::Export(data::Export {
+                path,
+                format,
+                query,
+            })
+        }
+        "series" => {
+            let (mut json, mut query) = (false, data::Query::default());
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                if a == "--json" {
+                    json = true;
+                } else if data::QUERY_FLAGS.contains(&a.as_str()) {
+                    data::query_flag(&mut query, a, it.next())?;
+                } else {
+                    return Err(format!("unknown argument {a}\n\n{USAGE}"));
+                }
+            }
+            Cmd::Series { query, json }
+        }
         "update" => {
             let (mut check, mut yes, mut prerelease) = (false, false, false);
             for a in &rest {
@@ -203,8 +254,11 @@ fn main() {
 fn notice_is_noise(cmd: &Cmd) -> bool {
     matches!(
         cmd,
-        Cmd::Status { json: true } | Cmd::Watch { .. } | Cmd::Update { .. }
-    )
+        Cmd::Status { json: true }
+            | Cmd::Watch { .. }
+            | Cmd::Update { .. }
+            | Cmd::Series { json: true, .. }
+    ) || matches!(cmd, Cmd::Export(e) if e.path.as_deref() == Some("-"))
 }
 
 /// Names the newer release the tray found, on stderr and only for a person at a console:
@@ -234,6 +288,10 @@ fn run(cmd: Cmd) -> i32 {
             yes,
             prerelease,
         } => updating::run(check, yes, prerelease),
+        Cmd::Export(e) => tray::same_version_if_running().and_then(|()| data::export(&e)),
+        Cmd::Series { query, json } => {
+            tray::same_version_if_running().and_then(|()| data::series(&query, json))
+        }
         other => tray::run(other),
     };
     match r {
@@ -303,6 +361,39 @@ mod tests {
             })
         );
         assert!(args("update --force").is_err());
+        assert_eq!(
+            args("export - --format jsonl --since 7d --series probe:* --series metric:*"),
+            Ok(Cmd::Export(data::Export {
+                path: Some("-".into()),
+                format: Some(history::Format::Jsonl),
+                query: data::Query {
+                    since: Some("7d".into()),
+                    series: vec!["probe:*".into(), "metric:*".into()],
+                    ..Default::default()
+                },
+            }))
+        );
+        assert_eq!(
+            args("export"),
+            Ok(Cmd::Export(data::Export {
+                path: None,
+                format: None,
+                query: data::Query::default(),
+            }))
+        );
+        assert!(args("export a.csv b.csv").is_err());
+        assert!(args("export --resolution 2m").is_err());
+        assert!(args("export --since").is_err());
+        assert_eq!(
+            args("series --resolution 1h --json"),
+            Ok(Cmd::Series {
+                query: data::Query {
+                    resolution: Some("1h".into()),
+                    ..Default::default()
+                },
+                json: true
+            })
+        );
         assert!(args("status --every 2").is_err());
         assert!(args("watch --every 0").is_err());
         assert!(args("frobnicate").is_err());

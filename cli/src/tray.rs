@@ -146,7 +146,12 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             println!("blinkengraphs tray closed");
             Ok(())
         }
-        Cmd::Banner | Cmd::Help | Cmd::Linkcheck(_) | Cmd::Update { .. } => {
+        Cmd::Banner
+        | Cmd::Help
+        | Cmd::Linkcheck(_)
+        | Cmd::Update { .. }
+        | Cmd::Export(_)
+        | Cmd::Series { .. } => {
             unreachable!("handled in main")
         }
     }
@@ -224,6 +229,15 @@ fn checked(s: Session) -> Result<Session, String> {
     match ipc::meet(&Hello::me(Role::Cli), &s.tray) {
         Meeting::Proceed => Ok(s),
         Meeting::Mismatch(m) => Err(m),
+    }
+}
+
+/// Fails only when a tray of another version runs: commands that read History themselves
+/// can run with no tray, but never beside another release's (ADR 0024).
+pub fn same_version_if_running() -> Result<(), String> {
+    match open()? {
+        Some(s) => checked(s).map(drop),
+        None => Ok(()),
     }
 }
 

@@ -9,6 +9,7 @@ publish = false
 model.workspace = true
 ipc.workspace = true
 config.workspace = true
+history.workspace = true
 update.workspace = true
 linkcheck.workspace = true
 serde_json.workspace = true
