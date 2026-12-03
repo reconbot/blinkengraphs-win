@@ -283,6 +283,16 @@ pub fn named(addr: IpAddr) -> String {
     }
 }
 
+/// One round of a host: when it was sent, its round trip, and each traced hop's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Point {
+    /// Seconds since the Unix epoch.
+    pub at: f64,
+    /// `None` when lost.
+    pub rtt_ms: Option<f32>,
+    pub hops: Box<[Option<f32>]>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Host {
     /// As typed: `1.1.1.1`, `example.com`, `gateway`.
@@ -290,8 +300,8 @@ pub struct Host {
     pub kind: Kind,
     pub addr: Option<IpAddr>,
     pub stats: Stats,
-    /// Seconds since the Unix epoch, and the reply; lost replies are `None`.
-    pub points: VecDeque<(f64, Option<f32>)>,
+    /// The rounds of the last `memory` seconds, oldest first.
+    pub points: VecDeque<Point>,
     pub hops: Vec<Hop>,
     pub error: Option<String>,
 }
@@ -334,11 +344,7 @@ impl Host {
             return;
         }
         self.stats.add(r.rtt_ms);
-        self.points.push_back((at, r.rtt_ms));
-        while self.points.front().is_some_and(|(t, _)| *t < at - memory) {
-            self.points.pop_front();
-        }
-        let Some(path) = &r.path else { return };
+        let path = r.path.as_deref().unwrap_or_default();
         // The path ends at the first TTL the host itself answered; later TTLs only repeat it.
         let len = path
             .iter()
@@ -352,15 +358,37 @@ impl Host {
         if self.hops.len() < len {
             self.hops.resize(len, Hop::default());
         }
-        for (hop, reply) in self.hops.iter_mut().zip(path.iter()).take(len) {
-            match reply {
-                Some(h) => {
-                    hop.addr = Some(h.from);
-                    hop.stats.add(h.rtt_ms);
-                }
-                None => hop.stats.add(None),
+        for (hop, reply) in self.hops.iter_mut().zip(path).take(len) {
+            if let Some(h) = reply {
+                hop.addr = Some(h.from);
+            }
+            hop.stats.add(reply.and_then(|h| h.rtt_ms));
+        }
+        self.points.push_back(Point {
+            at,
+            rtt_ms: r.rtt_ms,
+            hops: path[..len]
+                .iter()
+                .map(|h| h.and_then(|h| h.rtt_ms))
+                .collect(),
+        });
+        while self.points.front().is_some_and(|p| p.at < at - memory) {
+            self.points.pop_front();
+        }
+    }
+
+    /// The figures for the rounds sent from `from` to `to`, in seconds since the Unix epoch:
+    /// the host's, then each hop's.
+    pub fn between(&self, from: f64, to: f64) -> (Stats, Vec<Stats>) {
+        let mut host = Stats::default();
+        let mut hops = vec![Stats::default(); self.hops.len()];
+        for p in self.points.iter().filter(|p| p.at >= from && p.at <= to) {
+            host.add(p.rtt_ms);
+            for (s, v) in hops.iter_mut().zip(&p.hops) {
+                s.add(*v);
             }
         }
+        (host, hops)
     }
 }
 
@@ -476,6 +504,37 @@ mod tests {
         assert_eq!(h.hops.len(), 1);
         assert_eq!(h.points.len(), 3, "{:?}", h.points);
         assert_eq!(h.stats.loss(), 1.0);
+    }
+
+    #[test]
+    fn a_window_sums_only_its_own_rounds() {
+        let mut h = Host::new("x", Kind::Icmp);
+        for (t, v) in [
+            (0.0, Some(10.0)),
+            (1.0, None),
+            (2.0, Some(30.0)),
+            (3.0, Some(40.0)),
+        ] {
+            let path = vec![
+                hop(1, 1.0 + t as f32, false),
+                hop(2, v.unwrap_or(0.0), true),
+            ];
+            h.record(
+                t,
+                60.0,
+                &Reply {
+                    rtt_ms: v,
+                    path: Some(path),
+                    ..Default::default()
+                },
+            );
+        }
+        let (host, hops) = h.between(1.0, 2.0);
+        assert_eq!((host.sent, host.lost, host.avg()), (2, 1, Some(30.0)));
+        assert_eq!(hops[0].avg(), Some(2.5));
+        assert_eq!(hops[0].sent, 2);
+        let (all, _) = h.between(0.0, 3.0);
+        assert_eq!(all, h.stats);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 
 use super::{
     Options, Round, Targets, View,
-    stats::{Column, Host, Kind, named},
+    log::Record,
+    stats::{Column, Host, Kind, Stats, named},
 };
 use ratatui::{
     Frame,
@@ -15,6 +16,8 @@ use ratatui::{
     widgets::{Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph, Row, Table},
 };
 use std::{
+    cell::Cell,
+    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -27,6 +30,9 @@ use std::{
 /// by side.
 const TALL: u16 = 24;
 const WIDE: u16 = 140;
+
+/// The most records the log view keeps; older ones go first.
+const LOG_LINES: usize = 20_000;
 
 const COLORS: [Color; 8] = [
     Color::Cyan,
@@ -59,7 +65,17 @@ pub struct State {
     memory: f64,
     /// When the newest round was sent, in seconds since the Unix epoch.
     pub now: f64,
+    /// Where the graph ends when scrolled back in time; `None` follows `now`.
+    pub until: Option<f64>,
     next_id: u64,
+    /// The records of this run and those replayed from `--log`, oldest first.
+    pub log: VecDeque<Record>,
+    /// The log replaces the graph and the hops.
+    pub log_shown: bool,
+    /// The first record on screen; `None` follows the newest.
+    pub log_top: Option<usize>,
+    /// How many records the log view showed last, for paging.
+    log_rows: Cell<usize>,
 }
 
 impl State {
@@ -72,7 +88,7 @@ impl State {
         }
         let now = hosts
             .iter()
-            .filter_map(|(_, h)| h.points.back().map(|(t, _)| *t))
+            .filter_map(|(_, h)| h.points.back().map(|p| p.at))
             .fold(0.0, f64::max);
         State {
             now,
@@ -89,7 +105,75 @@ impl State {
             kind: o.kind,
             window: o.window,
             memory: o.memory,
+            until: None,
+            log: VecDeque::new(),
+            log_shown: false,
+            log_top: None,
+            log_rows: Cell::new(20),
         }
+    }
+
+    /// Adds records to the log view, dropping the oldest past [`LOG_LINES`] or `memory`.
+    pub fn remember(&mut self, records: impl IntoIterator<Item = Record>) {
+        self.log.extend(records);
+        let since = ((self.now - self.memory) * 1000.0).max(0.0) as u64;
+        let mut dropped = 0;
+        while self.log.len() > LOG_LINES
+            || self
+                .log
+                .front()
+                .is_some_and(|r| r.at_ms().is_some_and(|t| t < since))
+        {
+            self.log.pop_front();
+            dropped += 1;
+        }
+        // What's on screen stays put while older records go.
+        self.log_top = self.log_top.map(|t| t.saturating_sub(dropped));
+    }
+
+    /// The span the graph and the figures cover, in seconds since the Unix epoch.
+    pub fn span(&self) -> (f64, f64) {
+        let to = self.until.unwrap_or(self.now);
+        ((to - self.window).max(0.0), to.max(1.0))
+    }
+
+    /// The figures to show for a host and its hops: all of them when live, else only the
+    /// rounds on the graph.
+    fn figures(&self, h: &Host) -> (Stats, Vec<Stats>) {
+        match self.until {
+            None => (
+                h.stats.clone(),
+                h.hops.iter().map(|h| h.stats.clone()).collect(),
+            ),
+            Some(_) => {
+                let (from, to) = self.span();
+                h.between(from, to)
+            }
+        }
+    }
+
+    /// Moves the graph `by` seconds, no earlier than a full window after the oldest round,
+    /// and back to following `now` once it reaches it.
+    fn pan(&mut self, by: f64) {
+        let oldest = self
+            .hosts
+            .iter()
+            .filter_map(|(_, h)| h.points.front().map(|p| p.at))
+            .fold(self.now, f64::min);
+        let to = (self.until.unwrap_or(self.now) + by).max(oldest + self.window);
+        self.until = (to < self.now).then_some(to);
+    }
+
+    /// Scrolls the log `by` records, holding it still until it reaches the newest.
+    fn scroll(&mut self, by: isize) {
+        let page = self.log_rows.get();
+        let last = self.log.len().saturating_sub(page);
+        let top = self
+            .log_top
+            .unwrap_or(last)
+            .saturating_add_signed(by)
+            .min(last);
+        self.log_top = (top < last).then_some(top);
     }
 
     pub fn apply(&mut self, round: Round) {
@@ -99,6 +183,7 @@ impl State {
                 h.record(round.at, self.memory, &reply);
             }
         }
+        self.remember(round.records);
     }
 
     fn shows(&self, graph: bool) -> bool {
@@ -168,7 +253,24 @@ pub fn key(st: &mut State, code: KeyCode, mods: KeyModifiers) -> Effect {
         }
         return Effect::None;
     }
+    let page = st.log_rows.get().max(1) as isize;
     match code {
+        KeyCode::Char('l') => st.log_shown = !st.log_shown,
+        KeyCode::Up if st.log_shown => st.scroll(-1),
+        KeyCode::Down if st.log_shown => st.scroll(1),
+        KeyCode::PageUp if st.log_shown => st.scroll(-page),
+        KeyCode::PageDown if st.log_shown => st.scroll(page),
+        KeyCode::Home if st.log_shown => st.log_top = Some(0),
+        KeyCode::End if st.log_shown => st.log_top = None,
+        KeyCode::Left | KeyCode::Right => {
+            let step = if mods.contains(KeyModifiers::SHIFT) {
+                st.window
+            } else {
+                st.window / 2.0
+            };
+            st.pan(if code == KeyCode::Left { -step } else { step });
+        }
+        KeyCode::End => st.until = None,
         KeyCode::Char('q') | KeyCode::Esc => return Effect::Quit,
         KeyCode::Char('a') => st.input = Some(String::new()),
         KeyCode::Char('d') if !st.hosts.is_empty() => {
@@ -222,12 +324,16 @@ pub fn panes(area: Rect, st: &State) -> (Option<Rect>, Option<Rect>) {
 pub fn draw(f: &mut Frame, st: &State) {
     let [body, footer] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
-    let (graph, hops) = panes(body, st);
-    if let Some(a) = graph {
-        draw_graph(f, a, st);
-    }
-    if let Some(a) = hops {
-        draw_hops(f, a, st);
+    if st.log_shown {
+        draw_log(f, body, st);
+    } else {
+        let (graph, hops) = panes(body, st);
+        if let Some(a) = graph {
+            draw_graph(f, a, st);
+        }
+        if let Some(a) = hops {
+            draw_hops(f, a, st);
+        }
     }
     let line = match &st.input {
         Some(buf) => Line::from(vec![
@@ -241,9 +347,19 @@ pub fn draw(f: &mut Frame, st: &State) {
                 ),
             },
         ]),
+        None if st.log_shown => Line::from(vec![
+            Span::styled(
+                " ↑↓ PgUp PgDn Home scroll  End follow  l close  p pause  q quit",
+                Style::new().fg(Color::DarkGray),
+            ),
+            Span::styled(
+                if st.paused { "  PAUSED" } else { "" },
+                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            ),
+        ]),
         None => Line::from(vec![
             Span::styled(
-                " a add  d remove  ↑↓ select  Tab view  g graph  h hops  c columns  p pause  q quit",
+                " a add  d remove  ↑↓ select  ←→ time  End live  Tab view  g graph  h hops  l log  c columns  p pause  q quit",
                 Style::new().fg(Color::DarkGray),
             ),
             Span::styled(
@@ -256,15 +372,16 @@ pub fn draw(f: &mut Frame, st: &State) {
 }
 
 fn draw_graph(f: &mut Frame, area: Rect, st: &State) {
-    let (from, to) = ((st.now - st.window).max(0.0), st.now.max(1.0));
+    let (from, to) = st.span();
+    let shown = |t: f64| t >= from && t <= to;
     let replies: Vec<Vec<(f64, f64)>> = st
         .hosts
         .iter()
         .map(|(_, h)| {
             h.points
                 .iter()
-                .filter(|(t, _)| *t >= from)
-                .filter_map(|(t, v)| v.map(|v| (*t, f64::from(v))))
+                .filter(|p| shown(p.at))
+                .filter_map(|p| p.rtt_ms.map(|v| (p.at, f64::from(v))))
                 .collect()
         })
         .collect();
@@ -280,8 +397,8 @@ fn draw_graph(f: &mut Frame, area: Rect, st: &State) {
         .flat_map(|(_, h)| {
             h.points
                 .iter()
-                .filter(|(t, v)| *t >= from && v.is_none())
-                .map(|(t, _)| (*t, top * 0.98))
+                .filter(|p| shown(p.at) && p.rtt_ms.is_none())
+                .map(|p| (p.at, top * 0.98))
         })
         .collect();
     let mut sets: Vec<Dataset> = st
@@ -290,13 +407,10 @@ fn draw_graph(f: &mut Frame, area: Rect, st: &State) {
         .zip(&replies)
         .enumerate()
         .map(|(i, ((_, h), data))| {
-            let avg = h.stats.avg().map_or("–".into(), |v| format!("{v:.1} ms"));
+            let (s, _) = st.figures(h);
+            let avg = s.avg().map_or("–".into(), |v| format!("{v:.1} ms"));
             Dataset::default()
-                .name(format!(
-                    "{} {avg} {:.0}% lost",
-                    h.name,
-                    h.stats.loss() * 100.0
-                ))
+                .name(format!("{} {avg} {:.0}% lost", h.name, s.loss() * 100.0))
                 .marker(Marker::Braille)
                 .graph_type(GraphType::Line)
                 .style(Style::new().fg(COLORS[i % COLORS.len()]))
@@ -314,14 +428,22 @@ fn draw_graph(f: &mut Frame, area: Rect, st: &State) {
         );
     }
     let ms = |v: f64| format!("{v:.0} ms");
+    let title = match st.until {
+        None => " Round trip ".to_string(),
+        Some(_) => format!(" Round trip · {} ago · End for live ", ago(st.now - to)),
+    };
+    let right = match st.until {
+        None => "now".to_string(),
+        Some(_) => format!("-{}", ago(st.now - to)),
+    };
     let chart = Chart::new(sets)
-        .block(Block::bordered().title(" Round trip "))
+        .block(Block::bordered().title(title))
         .legend_position(Some(LegendPosition::TopLeft))
         .hidden_legend_constraints((Constraint::Percentage(90), Constraint::Percentage(90)))
         .x_axis(
             Axis::default()
                 .bounds([from, to])
-                .labels([format!("-{:.0}s", to - from), "now".into()])
+                .labels([format!("-{}", ago(st.now - from)), right])
                 .style(Style::new().fg(Color::DarkGray)),
         )
         .y_axis(
@@ -344,8 +466,9 @@ fn draw_hops(f: &mut Frame, area: Rect, st: &State) {
             Some(e) => format!("● {} {}: {e}", h.label(), h.kind),
             None => format!("● {} {}", h.label(), h.kind),
         };
+        let (stats, hop_stats) = st.figures(h);
         let mut cells = vec![label];
-        cells.extend(st.columns.iter().map(|c| c.cell(&h.stats)));
+        cells.extend(st.columns.iter().map(|c| c.cell(&stats)));
         rows.push(
             Row::new(cells).style(
                 Style::new()
@@ -353,13 +476,13 @@ fn draw_hops(f: &mut Frame, area: Rect, st: &State) {
                     .add_modifier(Modifier::BOLD),
             ),
         );
-        for (n, hop) in h.hops.iter().enumerate() {
+        for (n, (hop, stats)) in h.hops.iter().zip(&hop_stats).enumerate() {
             let mut cells = vec![format!(
                 "  {:>2}. {}",
                 n + 1,
                 hop.addr.map_or("???".into(), named)
             )];
-            cells.extend(st.columns.iter().map(|c| c.cell(&hop.stats)));
+            cells.extend(st.columns.iter().map(|c| c.cell(stats)));
             rows.push(Row::new(cells));
         }
     }
@@ -369,20 +492,122 @@ fn draw_hops(f: &mut Frame, area: Rect, st: &State) {
     widths.extend(st.columns.iter().map(|_| Constraint::Length(7)));
     let table = Table::new(rows, widths)
         .header(Row::new(header).style(Style::new().add_modifier(Modifier::UNDERLINED)))
-        .block(Block::bordered().title(" Hops "))
+        .block(Block::bordered().title(match st.until {
+            None => " Hops ".to_string(),
+            Some(_) => format!(" Hops · the graph's {} ", ago(st.window)),
+        }))
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     let mut state = ratatui::widgets::TableState::default().with_selected(selected_row);
     f.render_stateful_widget(table, area, &mut state);
 }
 
+/// `90` → `1m30s`: how far back, as the graph's axis says it.
+fn ago(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, 0) => format!("{m}m"),
+        (0, m, s) => format!("{m}m{s:02}s"),
+        (h, 0, _) => format!("{h}h"),
+        (h, m, _) => format!("{h}h{m:02}m"),
+    }
+}
+
+/// One record as a row: when, what, where, and what came back.
+fn log_row(r: &Record) -> Row<'_> {
+    let text = |v: Option<&String>| v.cloned().unwrap_or_default();
+    let what = match (r.ty.as_str(), &r.kind) {
+        ("reply", Some(k)) => k.clone(),
+        (ty, _) => ty.to_string(),
+    };
+    let status = match &r.status {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+        None => String::new(),
+    };
+    let detail: Vec<String> = [
+        Some(status),
+        r.rcode.clone(),
+        r.http_version.clone(),
+        r.reason.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|s| !s.is_empty())
+    .collect();
+    let answered = r.result.as_deref() == Some("answered");
+    Row::new(vec![
+        r.at.get(11..23).unwrap_or(&r.at).to_string(),
+        what,
+        r.target.clone(),
+        text(r.target_ip.as_ref()),
+        r.ttl.map_or(String::new(), |t| t.to_string()),
+        text(r.result.as_ref()),
+        r.rtt_ms.map_or(String::new(), |v| format!("{v:.1}")),
+        text(r.responder_rdns.as_ref().or(r.responder_ip.as_ref())),
+        detail.join(" "),
+    ])
+    .style(if answered {
+        Style::new()
+    } else {
+        Style::new().fg(Color::LightRed)
+    })
+}
+
+fn draw_log(f: &mut Frame, area: Rect, st: &State) {
+    // Borders and the header row.
+    let rows = usize::from(area.height.saturating_sub(3)).max(1);
+    st.log_rows.set(rows);
+    let last = st.log.len().saturating_sub(rows);
+    let top = st.log_top.unwrap_or(last).min(last);
+    let shown: Vec<Row> = st.log.iter().skip(top).take(rows).map(log_row).collect();
+    let title = match st.log_top {
+        None => format!(" Log · {} records · following ", st.log.len()),
+        Some(_) => format!(
+            " Log · {}–{} of {} · End to follow ",
+            top + 1,
+            (top + rows).min(st.log.len()),
+            st.log.len()
+        ),
+    };
+    let header = [
+        "Time (UTC)",
+        "Kind",
+        "Target",
+        "IP",
+        "TTL",
+        "Result",
+        "RTT",
+        "Responder",
+        "Status",
+    ];
+    let widths = [
+        Constraint::Length(12),
+        Constraint::Length(10),
+        Constraint::Fill(2),
+        Constraint::Length(15),
+        Constraint::Length(3),
+        Constraint::Length(9),
+        Constraint::Length(7),
+        Constraint::Fill(2),
+        Constraint::Fill(1),
+    ];
+    let table = Table::new(shown, widths)
+        .header(Row::new(header).style(Style::new().add_modifier(Modifier::UNDERLINED)))
+        .block(Block::bordered().title(title));
+    f.render_widget(table, area);
+}
+
 pub fn run(
     o: &Options,
     hosts: Vec<(u64, Host)>,
+    log: Vec<Record>,
     targets: Targets,
     rounds: mpsc::Receiver<Round>,
     paused: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let mut st = State::new(o, hosts);
+    st.remember(log);
     if st.hosts.is_empty() {
         st.input = Some(String::new());
     }
@@ -501,6 +726,84 @@ mod tests {
         assert!(s.contains("Loss%"), "{s}");
         assert!(s.contains("1. 192.168.1.1"), "{s}");
         assert!(s.contains("a add"), "{s}");
+    }
+
+    fn record(at_ms: u64, result: &str) -> Record {
+        Record {
+            ty: "reply".into(),
+            at: crate::ping::log::utc_ms(at_ms),
+            target: "icmp://1.1.1.1".into(),
+            kind: Some("icmp".into()),
+            target_ip: Some("1.1.1.1".into()),
+            result: Some(result.into()),
+            rtt_ms: Some(12.5),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn arrows_scroll_the_graph_back_and_its_figures_follow() {
+        let mut st = state();
+        st.window = 4.0;
+        let none = KeyModifiers::NONE;
+        key(&mut st, KeyCode::Left, none);
+        assert_eq!(st.until, Some(7.0), "half a window back");
+        key(&mut st, KeyCode::Left, KeyModifiers::SHIFT);
+        assert_eq!(
+            st.until,
+            Some(4.0),
+            "no earlier than a window past the oldest round"
+        );
+        let (s, hops) = st.figures(&st.hosts[0].1);
+        assert_eq!((s.sent, s.lost), (5, 1), "rounds 0 to 4");
+        assert_eq!(hops[0].sent, 5);
+        let screen = screen(&st, 110, 40);
+        assert!(screen.contains("5s ago"), "{screen}");
+        key(&mut st, KeyCode::Right, KeyModifiers::SHIFT);
+        key(&mut st, KeyCode::Right, KeyModifiers::SHIFT);
+        assert_eq!(st.until, None, "back to live");
+        key(&mut st, KeyCode::Left, none);
+        key(&mut st, KeyCode::End, none);
+        assert_eq!(st.until, None);
+        assert_eq!(st.figures(&st.hosts[0].1).0, st.hosts[0].1.stats);
+    }
+
+    #[test]
+    fn the_log_view_follows_until_scrolled() {
+        let mut st = state();
+        st.remember((0..100).map(|i| record(i * 100, if i == 99 { "lost" } else { "answered" })));
+        let none = KeyModifiers::NONE;
+        key(&mut st, KeyCode::Char('l'), none);
+        let s = screen(&st, 140, 20);
+        assert!(s.contains("100 records · following"), "{s}");
+        assert!(s.contains("icmp://1.1.1.1"), "{s}");
+        assert!(s.contains("lost"), "the newest is on screen: {s}");
+        key(&mut st, KeyCode::PageUp, none);
+        assert!(st.log_top.is_some());
+        let before = st.log_top;
+        st.remember([record(10_000, "answered")]);
+        assert_eq!(st.log_top, before, "new records don't move a scrolled view");
+        key(&mut st, KeyCode::Home, none);
+        let s = screen(&st, 140, 20);
+        assert!(s.contains("1–"), "{s}");
+        key(&mut st, KeyCode::End, none);
+        assert_eq!(st.log_top, None);
+        key(&mut st, KeyCode::Down, none);
+        assert_eq!(
+            st.log_top, None,
+            "scrolling past the newest keeps following"
+        );
+        key(&mut st, KeyCode::Char('l'), none);
+        assert!(screen(&st, 110, 40).contains("Round trip"));
+    }
+
+    #[test]
+    fn ago_reads_like_the_axis() {
+        assert_eq!(ago(42.0), "42s");
+        assert_eq!(ago(120.0), "2m");
+        assert_eq!(ago(90.0), "1m30s");
+        assert_eq!(ago(7200.0), "2h");
+        assert_eq!(ago(3900.0), "1h05m");
     }
 
     #[test]
