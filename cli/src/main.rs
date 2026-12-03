@@ -35,12 +35,15 @@ usage: blinkengraphs [command]
                               tray applies and saves them, else config.toml changes
   get [KEY ...] [--json]      every setting, or the ones named
   ping [TARGET ...] [--tcp PORT | --dns] [--view graph|hops|both] [--columns LIST]
-       [--interval 1s] [--window 60s] [--count N] [--plain | --json]
+       [--interval 1s] [--window 60s] [--memory 24h] [--log FILE] [--log-format csv|jsonl]
+       [--count N] [--plain | --json]
                               round trips graphed live, and the hops to each target. A target
                               is a host, gateway, tcp://host:port, dns://host or an http(s)://
                               URL. With none, [cli.ping] targets in config.toml, else the Probe
                               Groups'. Keys: a add, d remove, Tab view, g graph, h hops,
-                              c columns, p pause, q quit. Lines when piped
+                              c columns, p pause, q quit. --log appends every reply and
+                              hop, after replaying the file's last --memory. Piped, the same
+                              records go to stdout; --plain prints lines and a report
   version                     this command line's version, and the running tray's
   update [--check] [--yes] [--prerelease]
                               install a newer release from GitHub after asking; --check only

@@ -66,8 +66,12 @@ fn lookup(_: IpAddr) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The cache is global, and `forget` would clear it under the other test.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[test]
     fn first_call_never_blocks_and_repeats_are_cached() {
+        let _serial = SERIAL.lock().unwrap();
         let a: IpAddr = "192.0.2.1".parse().unwrap();
         assert_eq!(name(a), None);
         assert!(cache().lock().unwrap().contains_key(&a));
@@ -75,6 +79,7 @@ mod tests {
 
     #[test]
     fn forgetting_drops_names_and_lookups_already_running() {
+        let _serial = SERIAL.lock().unwrap();
         let a: IpAddr = "192.0.2.2".parse().unwrap();
         cache()
             .lock()

@@ -66,6 +66,15 @@ pub struct PingSettings {
     /// `graph`, `hops` or `both`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    /// How far back results are kept in memory and replayed from the log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
+    /// A file to append every record to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// `csv` or `jsonl`; otherwise taken from the log's extension.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_format: Option<String>,
 }
 
 impl PingSettings {
