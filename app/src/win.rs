@@ -171,6 +171,8 @@ pub(crate) struct App {
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey: Option<HotKey>,
     drawn_samples: u64,
+    /// The Theme hovered in Settings, drawn on the taskbar until the pointer leaves it.
+    previewing: Option<palette::Preset>,
     visible: bool,
     shown_at: Instant,
     px: u32,
@@ -297,6 +299,7 @@ impl App {
             hotkeys: GlobalHotKeyManager::new().ok(),
             hotkey: None,
             drawn_samples: u64::MAX,
+            previewing: None,
             visible: false,
             shown_at: Instant::now(),
             px,
@@ -391,13 +394,18 @@ impl App {
             return;
         }
         self.drawn_samples = s.sample_count;
+        // A copy, as apply_visibility below needs all of self; a hovered Theme replaces both.
+        let mut config = self.config.clone();
+        if let Some(p) = self.previewing {
+            config.appearance.theme = config::Themes::both(p);
+        }
         let taskbar = taskbar_theme();
         let now = model::now();
-        let attached = self.config.surface == Surface::TaskbarStrip
+        let attached = config.surface == Surface::TaskbarStrip
             && self.strip.geometry().is_some_and(|(scale, h)| {
                 let img = meters::strip(
                     &s.history,
-                    &self.config,
+                    &config,
                     h,
                     scale,
                     self.font.as_ref(),
@@ -418,13 +426,13 @@ impl App {
                 continue;
             }
             let img = if attached {
-                meters::menu_icon(&s.history, &self.config, &s.findings, self.px, taskbar, now)
+                meters::menu_icon(&s.history, &config, &s.findings, self.px, taskbar, now)
             } else {
                 meters::draw(
                     *section,
                     &s.history,
-                    &self.config,
-                    &self.config.section(*section).tray,
+                    &config,
+                    &config.section(*section).tray,
                     self.px,
                     taskbar,
                     now,
@@ -433,14 +441,14 @@ impl App {
             if let Ok(i) = Icon::from_rgba(render::to_rgba(&img), self.px, self.px) {
                 let _ = icon.set_icon(Some(i));
             }
-            let tip = match self.config.menu_icon {
+            let tip = match config.menu_icon {
                 MenuIcon::Meter(m) if attached => m,
                 _ => *section,
             };
             let _ = icon.set_tooltip(Some(meters::tooltip(
                 tip,
                 &s.history,
-                &self.config,
+                &config,
                 &s.findings,
                 now,
             )));
@@ -617,6 +625,10 @@ impl App {
         let dragged = self.config.panel_height;
         let actions = self.panel.show(ui, &view, &mut self.config);
         drop(s);
+        if self.panel.previewing != self.previewing {
+            self.previewing = self.panel.previewing;
+            self.drawn_samples = u64::MAX;
+        }
         resize_handles(ui);
         for a in actions {
             match a {

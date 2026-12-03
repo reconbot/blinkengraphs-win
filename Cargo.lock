@@ -496,6 +496,7 @@ dependencies = [
  "ipc",
  "meters",
  "model",
+ "palette 5.2.0",
  "panel",
  "render",
  "softbuffer",
