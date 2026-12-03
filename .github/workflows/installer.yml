@@ -7,9 +7,10 @@ on:
     paths: [installer/**, tools/brand/**, app/**, cli/**, crates/ipc/**, spec, .github/workflows/installer.yml]
   workflow_dispatch:
 
+# As screenshots.yml: each commit on main keeps its run, since its screenshots go in the notes.
 concurrency:
-  group: installer-${{ github.ref }}
-  cancel-in-progress: true
+  group: installer-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   test:

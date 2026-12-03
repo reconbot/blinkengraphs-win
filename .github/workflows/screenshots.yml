@@ -4,9 +4,12 @@ on:
   push:
     branches: [main]
 
+# A newer push to a pull request supersedes its last render. Each commit on main keeps its
+# own: the release notes show the commit a release is built from, and release-please's release
+# commit, pushed right after it, would otherwise cancel that render.
 concurrency:
-  group: screenshots-${{ github.ref }}
-  cancel-in-progress: true
+  group: screenshots-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
