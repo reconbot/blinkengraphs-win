@@ -177,6 +177,7 @@ fn round(start: f64, end: f64) -> probe::Round {
             rtt_ms: Some(12.0),
         }],
         hops: vec![],
+        denied: vec![],
     }
 }
 
@@ -465,4 +466,23 @@ fn each_link_s_throughput_is_recorded_under_that_link() {
     let h = &m.shared.lock().unwrap().history;
     let down = h.recent(&history::Key::LinkMetric(wifi.id, Metric::NetDown), 5);
     assert_eq!(down, [Some(5000.0)]);
+}
+
+#[test]
+fn a_probe_the_os_refused_is_denied_on_its_link_not_lost() {
+    let wifi = link(2, "Wi-Fi", false);
+    let mut m = monitor(Fake::default(), false);
+    let primary = Config::default().primary;
+    m.round(probe::Round {
+        probes: vec![],
+        denied: vec![primary.clone()],
+        ..round_on(&wifi, WALL + 0.1, WALL + 0.2)
+    });
+    let h = &m.shared.lock().unwrap().history;
+    assert!(h.denied_on(Some(&wifi.id), &primary, AT));
+    assert!(
+        h.recent(&history::Key::Probe(Some(wifi.id.clone()), primary), 10)
+            .is_empty(),
+        "nothing recorded, not a loss"
+    );
 }

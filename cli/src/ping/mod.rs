@@ -5,7 +5,7 @@ pub mod stats;
 mod tui;
 
 use model::Target;
-use probe::Transport;
+use probe::{Sent, Transport};
 use stats::{Column, Host, Kind, Reply};
 use std::{
     io::{IsTerminal, Write},
@@ -120,6 +120,22 @@ fn ms(d: Duration) -> f32 {
     (d.as_secs_f64() * 1000.0) as f32
 }
 
+/// The OS refused the send, as a VPN's firewall does to other adapters: nothing went out.
+const NOT_SENT: &str = "not sent: refused by a firewall";
+
+/// A round trip, or why there is none: a loss is `(None, None)`.
+fn outcome(sent: Sent<Duration>) -> (Option<f32>, Option<String>) {
+    match sent {
+        Sent::Reply(d) => (Some(ms(d)), None),
+        Sent::Lost => (None, None),
+        Sent::Denied => (None, Some(NOT_SENT.into())),
+    }
+}
+
+fn hop(e: Sent<probe::Echo>) -> stats::PathHop {
+    e.reply().map(|e| (e.from, Some(ms(e.rtt)), e.reached))
+}
+
 /// One round to one host.
 pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply {
     let target = Target::from(name.to_string());
@@ -131,11 +147,8 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
     };
     let echo_path = |addr: IpAddr| -> Option<Vec<stats::PathHop>> {
         let reqs: Vec<(IpAddr, u8)> = (1..=p.max_ttl).map(|ttl| (addr, ttl)).collect();
-        t.echo(None, &reqs, p.timeout).map(|v| {
-            v.into_iter()
-                .map(|e| e.map(|e| (e.from, Some(ms(e.rtt)), e.reached)))
-                .collect()
-        })
+        t.echo(None, &reqs, p.timeout)
+            .map(|v| v.into_iter().map(hop).collect())
     };
     match kind {
         Kind::Icmp => {
@@ -150,22 +163,22 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                     ..Default::default()
                 };
             };
-            let rtt = echoes[0].filter(|e| e.reached).map(|e| ms(e.rtt));
-            let path = p.trace.then(|| {
-                echoes[1..]
-                    .iter()
-                    .map(|e| e.map(|e| (e.from, Some(ms(e.rtt)), e.reached)))
-                    .collect()
+            let (rtt_ms, error) = outcome(match echoes[0] {
+                Sent::Reply(e) if !e.reached => Sent::Lost,
+                e => e.map(|e| e.rtt),
             });
+            let path = p
+                .trace
+                .then(|| echoes[1..].iter().copied().map(hop).collect());
             Reply {
                 addr: Some(addr),
-                rtt_ms: rtt,
+                rtt_ms,
                 path,
-                error: None,
+                error,
             }
         }
         Kind::Tcp(port) => {
-            let rtt = t.tcp(None, SocketAddr::new(addr, port), p.timeout).map(ms);
+            let (rtt_ms, error) = outcome(t.tcp(None, SocketAddr::new(addr, port), p.timeout));
             let path = match addr {
                 IpAddr::V4(v4) if p.trace => {
                     t.tcp_trace(None, v4, port, p.max_ttl, p.timeout)
@@ -185,19 +198,21 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
             };
             Reply {
                 addr: Some(addr),
-                rtt_ms: rtt,
+                rtt_ms,
                 path,
-                error: None,
+                error,
             }
         }
-        Kind::Dns => Reply {
-            addr: Some(addr),
-            rtt_ms: t
-                .dns(None, SocketAddr::new(addr, 53), p.timeout, &p.dns_name)
-                .map(ms),
-            path: if p.trace { echo_path(addr) } else { None },
-            error: None,
-        },
+        Kind::Dns => {
+            let (rtt_ms, error) =
+                outcome(t.dns(None, SocketAddr::new(addr, 53), p.timeout, &p.dns_name));
+            Reply {
+                addr: Some(addr),
+                rtt_ms,
+                path: if p.trace { echo_path(addr) } else { None },
+                error,
+            }
+        }
     }
 }
 

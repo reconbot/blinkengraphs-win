@@ -426,6 +426,14 @@ impl Panel {
                     view.history
                         .aggregate_on(l.as_ref(), p, view.now, v.window_secs, v.aggregate);
                 let st = view.history.now_on(l.as_ref(), p, view.now);
+                // Refused by the OS, as a VPN's firewall refuses other adapters: not a loss.
+                if view.history.denied_on(l.as_ref(), p, view.now) {
+                    let text = format!("{}  not sent", line_name(p, l.as_ref(), view.links));
+                    dot(ui, theme::probe(p, i), 3.5);
+                    ui.label(RichText::new(text).small().color(theme::text_weak()))
+                        .on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
+                    continue;
+                }
                 // A p50 readout is the plain RTT, so it goes unnamed (spec `rules/probe-stats.md`).
                 let named = match v.aggregate {
                     model::Aggregate::P50 => String::new(),

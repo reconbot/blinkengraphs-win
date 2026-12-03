@@ -1,7 +1,7 @@
 //! The Prober's spec rules (`rules/probe-stats.md`, `rules/hop-trace.md`) over a scripted network.
 
 use model::{HopResult, Link, LinkId, LinkKind, Probe, ProbeResult, Protocol, Target};
-use probe::{Echo, Event, Limits, ProbeGroup, Prober, Transport, transport::Hop};
+use probe::{Echo, Event, Limits, ProbeGroup, Prober, Sent, Transport, transport::Hop};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex, mpsc::Receiver},
@@ -14,7 +14,7 @@ const V6: IpAddr = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0,
 const HOPS: u8 = 3;
 
 /// Each send: the Link's NET_LUID it went out on, and where to.
-type Sent = Arc<Mutex<Vec<(Option<u64>, IpAddr)>>>;
+type Sends = Arc<Mutex<Vec<(Option<u64>, IpAddr)>>>;
 
 #[derive(Default)]
 struct Net {
@@ -22,7 +22,9 @@ struct Net {
     v6: bool,
     /// Destinations a Link doesn't route.
     unrouted: Vec<IpAddr>,
-    sent: Sent,
+    /// Destinations a firewall refuses to send to.
+    denied: Vec<IpAddr>,
+    sent: Sends,
 }
 
 impl Net {
@@ -33,8 +35,9 @@ impl Net {
             ..Net::default()
         }
     }
-    fn send(&self, via: Option<&Link>, to: IpAddr) {
+    fn send(&self, via: Option<&Link>, to: IpAddr) -> bool {
         self.sent.lock().unwrap().push((via.map(|l| l.id.luid), to));
+        !self.denied.contains(&to)
     }
 }
 
@@ -51,32 +54,40 @@ impl Transport for Net {
     fn routes(&self, _: &Link, to: IpAddr) -> bool {
         !self.unrouted.contains(&to)
     }
-    fn tcp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Option<Duration> {
-        self.send(via, to.ip());
-        Some(Duration::from_millis(7))
+    fn tcp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Sent<Duration> {
+        if !self.send(via, to.ip()) {
+            return Sent::Denied;
+        }
+        Sent::Reply(Duration::from_millis(7))
     }
-    fn udp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Option<Duration> {
-        self.send(via, to.ip());
-        None
+    fn udp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Sent<Duration> {
+        if !self.send(via, to.ip()) {
+            return Sent::Denied;
+        }
+        Sent::Lost
     }
-    fn dns(&self, via: Option<&Link>, to: SocketAddr, _: Duration, _: &str) -> Option<Duration> {
-        self.send(via, to.ip());
-        Some(Duration::from_millis(9))
+    fn dns(&self, via: Option<&Link>, to: SocketAddr, _: Duration, _: &str) -> Sent<Duration> {
+        if !self.send(via, to.ip()) {
+            return Sent::Denied;
+        }
+        Sent::Reply(Duration::from_millis(9))
     }
     fn echo(
         &self,
         via: Option<&Link>,
         requests: &[(IpAddr, u8)],
         _: Duration,
-    ) -> Option<Vec<Option<Echo>>> {
-        for (to, _) in requests {
-            self.send(via, *to);
-        }
+    ) -> Option<Vec<Sent<Echo>>> {
+        let sent: Vec<bool> = requests.iter().map(|(to, _)| self.send(via, *to)).collect();
         Some(
             requests
                 .iter()
-                .map(|&(to, ttl)| {
-                    Some(Echo {
+                .zip(sent)
+                .map(|(&(to, ttl), sent)| {
+                    if !sent {
+                        return Sent::Denied;
+                    }
+                    Sent::Reply(Echo {
                         from: if ttl >= HOPS {
                             to
                         } else {
@@ -308,4 +319,32 @@ fn a_target_its_link_does_not_route_is_absent_not_lost() {
     let r = round(&rx);
     let to: Vec<&Target> = r.probes.iter().map(|r| &r.probe.target).collect();
     assert_eq!(to, [&Target::Addr(V6)]);
+}
+
+#[test]
+fn a_probe_the_os_refuses_to_send_is_denied_not_lost() {
+    let net = Net {
+        denied: vec![V4],
+        ..Net::up()
+    };
+    let (_p, rx) = start_on(
+        net,
+        Some(wifi()),
+        vec![
+            p(Protocol::Icmp, Target::Addr(V4)),
+            p(Protocol::Tcp(443), Target::Addr(V4)),
+            p(Protocol::Tcp(443), Target::Addr(V6)),
+        ],
+        vec![p(Protocol::Icmp, Target::Addr(V4))],
+    );
+    let r = round(&rx);
+    let to: Vec<&Target> = r.probes.iter().map(|r| &r.probe.target).collect();
+    assert_eq!(to, [&Target::Addr(V6)]);
+    let mut denied: Vec<String> = r.denied.iter().map(|p| p.to_string()).collect();
+    denied.sort();
+    assert_eq!(denied, ["icmp 192.0.2.1", "tcp:443 192.0.2.1"]);
+    assert!(
+        r.hops.is_empty(),
+        "a trace that couldn't be sent measured nothing"
+    );
 }

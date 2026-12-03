@@ -325,6 +325,13 @@ pub fn status(
         probes
             .into_iter()
             .filter_map(|p| {
+                if h.denied_on(id, &p, now) {
+                    return Some(ipc::ProbeStatus {
+                        probe: p.to_string(),
+                        denied: true,
+                        ..Default::default()
+                    });
+                }
                 let st = h.now_on(id, &p, now)?;
                 Some(ipc::ProbeStatus {
                     probe: p.to_string(),
@@ -332,6 +339,7 @@ pub fn status(
                     rtt_ms: st.rtt_ms,
                     baseline_ms: st.baseline_ms,
                     jitter_ms: st.jitter_ms,
+                    denied: false,
                 })
             })
             .collect()
