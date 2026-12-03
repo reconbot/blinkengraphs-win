@@ -174,7 +174,13 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
     v.extreme_bg_color = color(pal.field);
     v.faint_bg_color = color(pal.faint);
     v.override_text_color = Some(color(pal.text));
-    v.selection.bg_fill = if light {
+    v.selection.bg_fill = if pal.themed() {
+        color(palette::mix(
+            pal.card,
+            pal.section(Section::Network),
+            if light { 0.35 } else { 0.5 },
+        ))
+    } else if light {
         Color32::from_rgb(0xb3, 0xd4, 0xf5)
     } else {
         Color32::from_rgb(0x2b, 0x5b, 0x8a)
@@ -186,7 +192,9 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
     ] {
         w.corner_radius = CornerRadius::same(6);
     }
-    v.widgets.inactive.weak_bg_fill = if light {
+    v.widgets.inactive.weak_bg_fill = if pal.themed() {
+        color(palette::mix(pal.bg, pal.text, 0.1))
+    } else if light {
         Color32::from_rgb(0xe4, 0xe7, 0xec)
     } else {
         Color32::from_rgb(0x22, 0x28, 0x33)

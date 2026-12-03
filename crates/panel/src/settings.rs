@@ -42,14 +42,14 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
             .on_disabled_hover_text("With Tray Icons, each Section has its own icon");
         });
         ui.horizontal(|ui| {
-            ui.label("Theme");
+            ui.label("Appearance");
             let mode = &mut config.appearance.mode;
             ui.radio_value(mode, Mode::System, "System");
             ui.radio_value(mode, Mode::Light, "Light");
             ui.radio_value(mode, Mode::Dark, "Dark");
         });
         ui.horizontal(|ui| {
-            ui.label("Taskbar theme");
+            ui.label("Taskbar appearance");
             let mode = &mut config.appearance.taskbar;
             ui.radio_value(mode, Mode::System, "System");
             ui.radio_value(mode, Mode::Light, "Light");
@@ -60,9 +60,9 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
             "The Taskbar Strip and Tray Icons. System matches the taskbar's own light or dark.",
         );
         ui.horizontal(|ui| {
-            ui.label("Colors");
-            let preset = &mut config.appearance.preset;
-            egui::ComboBox::from_id_salt("preset")
+            ui.label("Theme");
+            let preset = &mut config.appearance.theme;
+            egui::ComboBox::from_id_salt("theme")
                 .selected_text(preset.label())
                 .show_ui(ui, |ui| {
                     for p in Preset::ALL {
@@ -302,7 +302,7 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
             Shade::Light
         };
         let base =
-            Palette::new(config.appearance.preset, shade, &Default::default()).section(section);
+            Palette::new(config.appearance.theme, shade, &Default::default()).section(section);
         color_row(
             ui,
             "Color",
@@ -394,7 +394,7 @@ fn probe_views(ui: &mut Ui, config: &mut Config) {
     } else {
         Shade::Light
     };
-    let plain = Palette::new(config.appearance.preset, shade, &Default::default());
+    let plain = Palette::new(config.appearance.theme, shade, &Default::default());
     crate::table_cells(ui, &VIEW_WIDTHS, false, |i, ui| {
         let h = ["Probe", "Color", "Window", "Value"][i];
         ui.label(RichText::new(h).small().weak());

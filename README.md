@@ -17,6 +17,7 @@ Live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. Wh
 - **History.** Up to a year of rollups, browsable from one minute to all time.
 - **Light on the machine.** Native Rust, no Administrator rights, no account, no telemetry.
 - **Scriptable.** `blinkengraphs status --json` reads the same numbers.
+- **Themes.** blinkengraphs, Hacker, Miami, Solarized (dark and light), Kanagawa, Nord, Everforest and Catppuccin Frappé, plus high-contrast and color-blind-safe palettes. A Theme colors the Panel as well as the graphs.
 
 Inspired by iStat Menus, MenuMeters, gping and mtr. Screenshots are rendered by CI from fixture data on every push to `main`.
 

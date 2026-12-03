@@ -84,7 +84,9 @@ pub struct Appearance {
     /// Light or dark for the Surfaces on the taskbar. Apart from `mode` so a dark Panel doesn't
     /// draw pale colors on a light taskbar (ADR 0023).
     pub taskbar: Mode,
-    pub preset: palette::Preset,
+    /// Spec `CONTEXT.md` Theme. Configs before 5.1 called it `preset`.
+    #[serde(alias = "preset")]
+    pub theme: palette::Preset,
     #[serde(flatten)]
     pub overrides: palette::Overrides,
 }
@@ -111,7 +113,7 @@ impl Appearance {
 
     /// The Panel's colors.
     pub fn palette(&self, system: palette::Shade) -> palette::Palette {
-        palette::Palette::new(self.preset, self.shade(system), &self.overrides)
+        palette::Palette::new(self.theme, self.shade(system), &self.overrides)
     }
 
     /// The colors for the Strip and tray icons, drawn on a taskbar of shade `taskbar`.
@@ -121,7 +123,7 @@ impl Appearance {
             Mode::Light => palette::Shade::Light,
             Mode::Dark => palette::Shade::Dark,
         };
-        palette::Palette::new(self.preset, shade, &self.overrides)
+        palette::Palette::new(self.theme, shade, &self.overrides)
     }
 }
 
@@ -460,6 +462,7 @@ impl Default for Config {
             menu_icon: MenuIcon::App,
             appearance: Appearance {
                 mode: d.appearance,
+                theme: d.theme,
                 ..Default::default()
             },
             graph_aggregate: d.graph_aggregate,
@@ -805,7 +808,7 @@ mod tests {
         let mut c = Config::default();
         c.appearance.mode = Mode::Light;
         c.appearance.taskbar = Mode::Dark;
-        c.appearance.preset = palette::Preset::ColorBlind;
+        c.appearance.theme = palette::Preset::ColorBlind;
         c.appearance
             .overrides
             .sections
