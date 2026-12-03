@@ -302,8 +302,16 @@ jobs:
             | while read -r old; do gh release delete "$old" --cleanup-tag -y; done
           # The single rolling prerelease these replace (ADR 0027).
           gh release delete main-latest --cleanup-tag -y 2>/dev/null || true
-      - if: needs.version.outputs.prerelease != 'true'
-        run: gh release upload "$TAG" dist/*.zip dist/*.msi --clobber
+      # release-please leaves a release as a draft (its tag already made) so every file is attached
+      # before publishing: GitHub's immutable releases lock assets at publish (research 09).
+      # A manual run with the tag finishes a draft the same way.
+      - name: attach the files, then publish the release
+        if: needs.version.outputs.prerelease != 'true'
+        run: |
+          gh release upload "$TAG" dist/*.zip dist/*.msi --clobber
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAG" --draft=false
+          fi
 
   screenshots:
     needs: [release-please, publish]
