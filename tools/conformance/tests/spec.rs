@@ -415,6 +415,8 @@ fn palette_matches_the_tokens() {
             (p.card_edge, "surface.card-edge"),
             (p.text, "surface.text"),
             (p.text_weak, "surface.text-weak"),
+            (p.accent, "surface.accent"),
+            (p.accent_text, "surface.accent-text"),
         ] {
             assert_eq!(hex(c), tok(k), "{shade:?} {k}");
         }
@@ -422,6 +424,87 @@ fn palette_matches_the_tokens() {
     let th = |k: &str| base["threshold"][k]["$value"].as_f64().unwrap() as f32;
     assert_eq!(palette::METER_WARN, th("meter-warn"));
     assert_eq!(palette::METER_CRIT, th("meter-crit"));
+}
+
+/// Every Theme the spec ships is offered, and draws its file's colors and Style (spec
+/// `tokens/README.md`, Themes).
+#[test]
+fn every_spec_theme_is_offered_with_its_colors_and_style() {
+    use palette::{Palette, Preset, Shade, Stroke};
+    let dir = spec("tokens/themes");
+    let mut ids: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .trim_end_matches(".tokens.json")
+                .to_string()
+        })
+        .collect();
+    ids.sort();
+    let mut offered: Vec<String> = Preset::ALL
+        .iter()
+        .filter(|p| **p != Preset::Default)
+        .map(|p| {
+            serde_json::to_value(p)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    offered.sort();
+    assert_eq!(offered, ids, "Preset::ALL against tokens/themes/");
+    for p in Preset::ALL.into_iter().filter(|p| *p != Preset::Default) {
+        let id = serde_json::to_value(p).unwrap();
+        let file = load(&format!(
+            "tokens/themes/{}.tokens.json",
+            id.as_str().unwrap()
+        ));
+        for (shade, key) in [(Shade::Dark, "dark"), (Shade::Light, "light")] {
+            let Some(colors) = file.get(key) else {
+                continue;
+            };
+            let pal = Palette::new(p, shade, &Default::default());
+            let tok = |path: &str| {
+                path.split('.').fold(&colors["color"], |v, k| &v[k])["$value"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            };
+            for (c, k) in [
+                (pal.bg, "surface.background"),
+                (pal.accent, "surface.accent"),
+                (pal.accent_text, "surface.accent-text"),
+                (pal.loss, "loss"),
+            ] {
+                assert_eq!(String::from(c), tok(k), "{id} {key} {k}");
+            }
+        }
+        let st = Palette::new(p, Shade::Dark, &Default::default()).style;
+        let num = |k: &str| file["style"][k]["$value"].as_f64().unwrap() as f32;
+        assert_eq!(st.line_width, num("line-width"), "{id}");
+        assert_eq!(st.fill_opacity, num("fill-opacity"), "{id}");
+        assert_eq!(st.glow, num("glow"), "{id}");
+        assert_eq!(st.corner_radius, num("corner-radius"), "{id}");
+        assert_eq!(st.border_width, num("border-width"), "{id}");
+        assert_eq!(
+            st.monospace,
+            file["style"]["font"]["$value"] == "monospace",
+            "{id}"
+        );
+        let dashed = |s: Stroke| match s {
+            Stroke::Solid => "solid",
+            Stroke::Dashed => "dashed",
+            Stroke::Dotted => "dotted",
+        };
+        assert_eq!(
+            dashed(st.stroke(model::Section::Memory)),
+            file["style"]["stroke"]["memory"]["$value"],
+            "{id}"
+        );
+    }
 }
 
 #[test]

@@ -61,6 +61,24 @@ pub fn upload() -> Color32 {
 pub fn faint() -> Color32 {
     with(|p| color(p.faint))
 }
+pub fn loss() -> Color32 {
+    with(|p| color(p.loss))
+}
+
+/// The Theme's Style (spec `tokens/README.md`, Style).
+pub fn style() -> palette::Style {
+    with(|p| p.style.clone())
+}
+
+/// A Style radius in egui's whole points.
+pub fn radius() -> CornerRadius {
+    CornerRadius::same(with(|p| p.style.corner_radius).round() as u8)
+}
+
+/// `color` faded to `alpha`, for the halo a Style's glow draws around lines and dots.
+pub fn halo(c: Color32, alpha: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha * 255.0) as u8)
+}
 
 /// Same colors as the Meters so a Tray Icon and its Panel card read as one thing.
 pub fn accent(s: Section) -> Color32 {
@@ -99,10 +117,17 @@ pub fn window_frame() -> Frame {
 }
 
 pub fn card(ui: &mut Ui, s: Section, body: impl FnOnce(&mut Ui)) {
+    card_edged(ui, s, None, body)
+}
+
+/// A card whose left edge shows `edge`, as the latency card shows the Verdict's severity
+/// (spec `tokens/README.md`, The latency graph).
+pub fn card_edged(ui: &mut Ui, s: Section, edge: Option<Color32>, body: impl FnOnce(&mut Ui)) {
+    let st = style();
     Frame::new()
         .fill(card_fill())
-        .stroke(Stroke::new(1.0, card_edge()))
-        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(st.border_width, card_edge()))
+        .corner_radius(radius())
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -111,14 +136,25 @@ pub fn card(ui: &mut Ui, s: Section, body: impl FnOnce(&mut Ui)) {
         .response
         .rect
         .pipe(|r| {
+            let p = ui.painter();
             let y = r.top() + 0.5;
-            ui.painter().line_segment(
+            p.line_segment(
                 [
                     egui::pos2(r.left() + 12.0, y),
                     egui::pos2(r.left() + 40.0, y),
                 ],
                 Stroke::new(2.0, accent(s)),
             );
+            if let Some(c) = edge {
+                let inset = st.corner_radius.min(r.height() / 2.0);
+                p.line_segment(
+                    [
+                        egui::pos2(r.left() + 1.5, r.top() + inset),
+                        egui::pos2(r.left() + 1.5, r.bottom() - inset),
+                    ],
+                    Stroke::new(3.0, c),
+                );
+            }
         });
 }
 
@@ -141,6 +177,23 @@ pub fn install(ctx: &egui::Context) {
             break;
         }
     }
+    // Hacker's monospace: Cascadia Mono or Consolas, narrower than egui's bundled Hack.
+    for path in [
+        r"C:\Windows\Fonts\CascadiaMono.ttf",
+        r"C:\Windows\Fonts\consola.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("system-mono".into(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .insert(0, "system-mono".into());
+            break;
+        }
+    }
     ctx.set_fonts(fonts);
 
     ctx.all_styles_mut(|s| {
@@ -148,6 +201,22 @@ pub fn install(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(10.0, 4.0);
     });
     apply(ctx, &Appearance::default());
+}
+
+fn preview_id() -> egui::Id {
+    egui::Id::unique("blinkengraphs-theme-preview")
+}
+
+/// Draws the next frame in `p`'s `shade` instead of the chosen Theme; Settings calls this each
+/// frame a Theme in its list is hovered, so a Light Theme shows light even in a dark Panel.
+pub fn preview(ctx: &egui::Context, p: Preset, shade: Shade) {
+    ctx.data_mut(|d| d.insert_temp(preview_id(), (p, shade)));
+    ctx.request_repaint();
+}
+
+/// The Theme being previewed, which lasts one frame.
+pub fn take_preview(ctx: &egui::Context) -> Option<(Preset, Shade)> {
+    ctx.data_mut(|d| d.remove_temp::<(Preset, Shade)>(preview_id()))
 }
 
 /// Rebuilds colors and visuals when the Appearance or Windows' app theme changes.
@@ -173,24 +242,28 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
     v.window_fill = color(pal.bg);
     v.extreme_bg_color = color(pal.field);
     v.faint_bg_color = color(pal.faint);
-    v.override_text_color = Some(color(pal.text));
-    v.selection.bg_fill = if pal.themed() {
-        color(palette::mix(
-            pal.card,
-            pal.section(Section::Network),
-            if light { 0.35 } else { 0.5 },
-        ))
-    } else if light {
-        Color32::from_rgb(0xb3, 0xd4, 0xf5)
-    } else {
-        Color32::from_rgb(0x2b, 0x5b, 0x8a)
-    };
+    // Not override_text_color: it would also cover the selected tab's `accent-text`.
+    for w in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        w.fg_stroke.color = color(pal.text);
+    }
+    // The selected tab and range (spec `surface.accent`).
+    v.selection.bg_fill = color(pal.accent);
+    v.selection.stroke = Stroke::new(1.0, color(pal.accent_text));
+    let r = CornerRadius::same(pal.style.corner_radius.min(8.0).round() as u8);
     for w in [
         &mut v.widgets.inactive,
         &mut v.widgets.hovered,
         &mut v.widgets.active,
+        &mut v.widgets.open,
+        &mut v.widgets.noninteractive,
     ] {
-        w.corner_radius = CornerRadius::same(6);
+        w.corner_radius = r;
     }
     v.widgets.inactive.weak_bg_fill = if pal.themed() {
         color(palette::mix(pal.bg, pal.text, 0.1))
@@ -206,4 +279,25 @@ pub fn apply(ctx: &egui::Context, a: &Appearance) {
     };
     ctx.set_visuals_of(theme, v);
     ctx.set_theme(theme);
+    let family = if pal.style.monospace {
+        FontFamily::Monospace
+    } else {
+        FontFamily::Proportional
+    };
+    let base = egui::Style::default().text_styles;
+    let scale = text_size(1.0);
+    ctx.all_styles_mut(|s| {
+        for (style, font) in s.text_styles.iter_mut() {
+            if *style != egui::TextStyle::Monospace {
+                font.family = family.clone();
+                font.size = base.get(style).map_or(font.size, |b| b.size * scale);
+            }
+        }
+    });
+}
+
+/// A text size in the current Theme's font. Monospace glyphs run about a fifth wider than
+/// Segoe UI's, so a monospace Theme draws smaller to keep the Panel's lines on one line.
+pub fn text_size(size: f32) -> f32 {
+    if style().monospace { size * 0.85 } else { size }
 }

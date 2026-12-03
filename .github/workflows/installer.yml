@@ -125,11 +125,11 @@ jobs:
           if ($status.sections.Count -ne 5) { throw "status has $($status.sections.Count) sections: $json" }
           $text = & $cli status | Out-String
           @('## blinkengraphs status (CI runner)', '```', $text, '```') | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
-          & $cli set --updates.prereleases=true --appearance.theme=nord
+          & $cli set --updates.prereleases=true --appearance.theme.dark=dracula
           if ($LASTEXITCODE -ne 0) { throw "set exited $LASTEXITCODE" }
-          if ((& $cli get appearance.theme) -ne 'nord') { throw 'get did not read back what set wrote through the tray' }
+          if ((& $cli get appearance.theme.dark) -ne 'dracula') { throw 'get did not read back what set wrote through the tray' }
           & $cli set --reset=appearance.theme --reset=updates
-          if ((& $cli get appearance.theme) -ne 'blinkengraphs') { throw 'reset did not restore the default theme' }
+          if ((& $cli get appearance.theme.dark) -ne 'blinkengraphs') { throw 'reset did not restore the default theme' }
           & $cli set --no.such.setting=1 2>$null
           if ($LASTEXITCODE -ne 1) { throw "an unknown setting exited $LASTEXITCODE, not 1" }
           & $cli restart

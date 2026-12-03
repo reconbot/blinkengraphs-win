@@ -149,30 +149,33 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
             .caption;
         shots.push((file, format!("{tab:?} · {caption} · {range:?}")));
     }
-    let (file, caption) = themes(out);
-    shots.push((file, caption));
+    for mode in [config::Mode::Dark, config::Mode::Light] {
+        shots.push(themes(out, mode));
+    }
     shots
 }
 
-/// The Overview in every Theme, side by side; Solarized twice, dark then light.
-fn themes(out: &std::path::Path) -> (String, String) {
+/// The Overview in every Theme that has the `mode` Appearance, side by side.
+fn themes(out: &std::path::Path, mode: config::Mode) -> (String, String) {
     use config::Mode;
-    use palette::Preset;
-    let (w, h, cols) = (460u32, 640u32, 4u32);
-    let choices: Vec<(Preset, Mode)> = Preset::ALL
-        .into_iter()
-        .flat_map(|p| {
-            let light = (p == Preset::Solarized).then_some((p, Mode::Light));
-            std::iter::once((p, Mode::Dark)).chain(light)
-        })
-        .collect();
+    use palette::{Preset, Shade};
+    let (w, h, cols, label) = (460u32, 640u32, 4u32, 40u32);
+    let shade = if mode == Mode::Light {
+        Shade::Light
+    } else {
+        Shade::Dark
+    };
+    let choices: Vec<Preset> = Preset::ALL.into_iter().filter(|p| p.has(shade)).collect();
     let rows = (choices.len() as u32).div_ceil(cols);
-    let mut sheet =
-        image::RgbaImage::from_pixel(cols * w, rows * h, image::Rgba([0x80, 0x80, 0x80, 0xff]));
-    for (i, (theme, mode)) in choices.iter().enumerate() {
+    let mut sheet = image::RgbaImage::from_pixel(
+        cols * w,
+        rows * (label + h),
+        image::Rgba([0x80, 0x80, 0x80, 0xff]),
+    );
+    for (i, theme) in choices.iter().enumerate() {
         let mut config = config::Config::default();
-        config.appearance.theme = *theme;
-        config.appearance.mode = *mode;
+        config.appearance.theme = config::Themes::both(*theme);
+        config.appearance.mode = mode;
         let img = panel_image(
             "isp-loss",
             panel::Tab::Overview,
@@ -181,20 +184,47 @@ fn themes(out: &std::path::Path) -> (String, String) {
             h as f32,
             1.0,
         );
-        let (x, y) = (i as u32 % cols * w, i as u32 / cols * h);
-        image::imageops::overlay(&mut sheet, &img, x as i64, y as i64);
+        let (x, y) = (i as u32 % cols * w, i as u32 / cols * (label + h));
+        image::imageops::overlay(
+            &mut sheet,
+            &name_image(theme.label(), w, label),
+            x as i64,
+            y as i64,
+        );
+        image::imageops::overlay(&mut sheet, &img, x as i64, (y + label) as i64);
     }
-    let names: Vec<String> = choices
-        .iter()
-        .map(|(p, m)| match (p, m) {
-            (Preset::Solarized, Mode::Light) => "Solarized light".to_string(),
-            (Preset::Solarized, _) => "Solarized dark".to_string(),
-            _ => p.label().to_string(),
-        })
-        .collect();
-    let file = "panel-themes.png".to_string();
+    let names: Vec<&str> = choices.iter().map(|p| p.label()).collect();
+    let which = if mode == Mode::Light { "light" } else { "dark" };
+    let file = format!("panel-themes-{which}.png");
     sheet.save(out.join(&file)).unwrap();
-    (file, format!("Themes, left to right: {}", names.join(", ")))
+    (
+        file,
+        format!("Themes ({which}), left to right: {}", names.join(", ")),
+    )
+}
+
+/// A Theme's name, white on the sheet's grey, to sit above its tile.
+fn name_image(name: &str, w: u32, h: u32) -> image::RgbaImage {
+    let name = name.to_string();
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(w as f32, h as f32))
+        .with_pixels_per_point(1.0)
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_ui(move |ui| {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, egui::Color32::from_gray(0x80));
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    egui::RichText::new(&name)
+                        .size(20.0)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                );
+            });
+        });
+    harness.run_steps(2);
+    harness.render().expect("wgpu render")
 }
 
 fn panel_image(

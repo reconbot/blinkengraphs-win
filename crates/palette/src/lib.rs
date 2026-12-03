@@ -56,71 +56,152 @@ pub enum Shade {
     Light,
 }
 
-/// A Theme (spec `CONTEXT.md`): a named set of colors. Ids are the spec's file names in
-/// `tokens/themes/`; High contrast and Color-blind safe are this app's own.
+/// A Theme (spec `CONTEXT.md`): a named set of colors and a [`Style`]. Ids are the spec's
+/// file names in `tokens/themes/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Preset {
+    // Themes removed in spec 7.0.0 and 8.0.0 draw blinkengraphs (spec `tokens/README.md`).
     #[default]
-    #[serde(rename = "blinkengraphs", alias = "default")]
+    #[serde(
+        rename = "blinkengraphs",
+        alias = "default",
+        alias = "miami",
+        alias = "kanagawa",
+        alias = "nord",
+        alias = "catppuccin-frappe",
+        alias = "tokyo-night",
+        alias = "atom-one-light"
+    )]
     Default,
     HighContrast,
     /// Okabe–Ito hues, distinguishable with the common color-vision deficiencies.
     ColorBlind,
-    Hacker,
-    Miami,
-    Solarized,
-    Kanagawa,
-    Nord,
+    Github,
+    Dracula,
+    #[serde(rename = "synthwave-84")]
+    Synthwave84,
+    Gruvbox,
     Everforest,
-    CatppuccinFrappe,
+    Solarized,
+    Hacker,
+    CatppuccinLatte,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 10] = [
+    pub const ALL: [Preset; 11] = [
         Preset::Default,
         Preset::HighContrast,
         Preset::ColorBlind,
-        Preset::Hacker,
-        Preset::Miami,
-        Preset::Solarized,
-        Preset::Kanagawa,
-        Preset::Nord,
+        Preset::Github,
+        Preset::Dracula,
+        Preset::Synthwave84,
+        Preset::Gruvbox,
         Preset::Everforest,
-        Preset::CatppuccinFrappe,
+        Preset::Solarized,
+        Preset::Hacker,
+        Preset::CatppuccinLatte,
     ];
+
+    /// Whether the Theme has colors for `shade`; Settings offers it only for those.
+    pub fn has(self, shade: Shade) -> bool {
+        Palette::new(self, shade, &Overrides::default()).shade == shade
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Preset::Default => "blinkengraphs",
             Preset::HighContrast => "High contrast",
             Preset::ColorBlind => "Color-blind safe",
-            Preset::Hacker => "Hacker",
-            Preset::Miami => "Miami",
-            Preset::Solarized => "Solarized",
-            Preset::Kanagawa => "Kanagawa",
-            Preset::Nord => "Nord",
+            Preset::Github => "GitHub",
+            Preset::Dracula => "Dracula",
+            Preset::Synthwave84 => "SynthWave '84",
+            Preset::Gruvbox => "Gruvbox",
             Preset::Everforest => "Everforest",
-            Preset::CatppuccinFrappe => "Catppuccin Frappé",
+            Preset::Solarized => "Solarized",
+            Preset::Hacker => "Hacker",
+            Preset::CatppuccinLatte => "Catppuccin Latte",
         }
     }
 
-    /// The spec Theme file, for the Themes the spec ships.
+    /// The spec Theme file; blinkengraphs is the base token files instead.
     fn spec_file(self) -> Option<&'static str> {
+        macro_rules! theme {
+            ($id:literal) => {
+                include_str!(concat!("../../../spec/tokens/themes/", $id, ".tokens.json"))
+            };
+        }
         Some(match self {
-            Preset::Hacker => include_str!("../../../spec/tokens/themes/hacker.tokens.json"),
-            Preset::Miami => include_str!("../../../spec/tokens/themes/miami.tokens.json"),
-            Preset::Solarized => include_str!("../../../spec/tokens/themes/solarized.tokens.json"),
-            Preset::Kanagawa => include_str!("../../../spec/tokens/themes/kanagawa.tokens.json"),
-            Preset::Nord => include_str!("../../../spec/tokens/themes/nord.tokens.json"),
-            Preset::Everforest => {
-                include_str!("../../../spec/tokens/themes/everforest.tokens.json")
-            }
-            Preset::CatppuccinFrappe => {
-                include_str!("../../../spec/tokens/themes/catppuccin-frappe.tokens.json")
-            }
-            Preset::Default | Preset::HighContrast | Preset::ColorBlind => return None,
+            Preset::Default => return None,
+            Preset::HighContrast => theme!("high-contrast"),
+            Preset::ColorBlind => theme!("color-blind"),
+            Preset::Github => theme!("github"),
+            Preset::Dracula => theme!("dracula"),
+            Preset::Synthwave84 => theme!("synthwave-84"),
+            Preset::Gruvbox => theme!("gruvbox"),
+            Preset::Everforest => theme!("everforest"),
+            Preset::Solarized => theme!("solarized"),
+            Preset::Hacker => theme!("hacker"),
+            Preset::CatppuccinLatte => theme!("catppuccin-latte"),
         })
+    }
+}
+
+/// How a Theme draws graphs and cards (spec `tokens/README.md`, Style). Lengths in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Style {
+    pub line_width: f32,
+    pub fill_opacity: f32,
+    pub glow: f32,
+    pub corner_radius: f32,
+    pub border_width: f32,
+    pub monospace: bool,
+    strokes: [Stroke; 5],
+    pub upload_stroke: Stroke,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stroke {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+impl Style {
+    /// A Section's line pattern.
+    pub fn stroke(&self, s: Section) -> Stroke {
+        self.strokes[index(s)]
+    }
+
+    /// `style` from a Theme file, each missing token taking the blinkengraphs value.
+    fn from_json(theme: &serde_json::Value) -> Style {
+        let base = &tokens().0["style"];
+        let pick = |k: &str| {
+            theme["style"][k]
+                .get("$value")
+                .unwrap_or(&base[k]["$value"])
+        };
+        let num = |k: &str| pick(k).as_f64().unwrap_or(0.0) as f32;
+        let stroke = |k: &str| {
+            let v = theme["style"]["stroke"][k]
+                .get("$value")
+                .unwrap_or(&base["stroke"][k]["$value"]);
+            match v.as_str() {
+                Some("dashed") => Stroke::Dashed,
+                Some("dotted") => Stroke::Dotted,
+                _ => Stroke::Solid,
+            }
+        };
+        Style {
+            line_width: num("line-width"),
+            fill_opacity: num("fill-opacity"),
+            glow: num("glow"),
+            corner_radius: num("corner-radius"),
+            border_width: num("border-width"),
+            monospace: pick("font").as_str() == Some("monospace"),
+            strokes: Section::ALL.map(|x| stroke(key(x))),
+            upload_stroke: stroke("upload"),
+        }
     }
 }
 
@@ -151,6 +232,10 @@ pub struct Palette {
     pub field: Rgb,
     pub text: Rgb,
     pub text_weak: Rgb,
+    /// The selected tab and range, and the text on it.
+    pub accent: Rgb,
+    pub accent_text: Rgb,
+    pub style: Style,
     themed: bool,
 }
 
@@ -160,78 +245,25 @@ impl Palette {
             return Palette::from_theme(file, shade, overrides);
         }
         let light = shade == Shade::Light;
-        let h = Rgb::hex;
-        let pick = |dark: u32, lite: u32| h(if light { lite } else { dark });
-        let (sections, upload, loss, ok, warn, crit, series) = match preset {
-            Preset::Default => (
-                Section::ALL.map(|x| token(shade, &format!("section.{}", key(x)))),
-                token(shade, "section.upload"),
-                token(shade, "loss"),
-                token(shade, "severity.ok"),
-                token(shade, "severity.warn"),
-                token(shade, "severity.crit"),
-                [
-                    token(shade, "section.latency"),
-                    token(shade, "section.cpu"),
-                    pick(0xf48fb1, 0xc2185b),
-                    token(shade, "section.memory"),
-                    token(shade, "section.disk"),
-                    pick(0xff8a65, 0xd84315),
-                    pick(0x4dd0e1, 0x00838f),
-                    pick(0xe0e0e0, 0x424242),
-                ],
-            ),
-            Preset::HighContrast => (
-                [
-                    pick(0x00e5ff, 0x005b9f),
-                    pick(0x76ff03, 0x1b5e20),
-                    pick(0x82b1ff, 0x0d47a1),
-                    pick(0xea80fc, 0x6a1b9a),
-                    pick(0xffff00, 0x8d6e00),
-                ],
-                pick(0xff4081, 0xad1457),
-                pick(0xff1744, 0xb71c1c),
-                pick(0x00e676, 0x1b5e20),
-                pick(0xffab00, 0xbf360c),
-                pick(0xff1744, 0xb71c1c),
-                [
-                    pick(0xffff00, 0x8d6e00),
-                    pick(0x00e5ff, 0x005b9f),
-                    pick(0xff4081, 0xad1457),
-                    pick(0x76ff03, 0x1b5e20),
-                    pick(0xea80fc, 0x6a1b9a),
-                    pick(0xff9100, 0xbf360c),
-                    pick(0x18ffff, 0x006064),
-                    pick(0xffffff, 0x000000),
-                ],
-            ),
-            // https://jfly.uni-koeln.de/color/ (Okabe & Ito)
-            Preset::ColorBlind => (
-                [
-                    h(0x56b4e9),
-                    h(0x009e73),
-                    h(0x0072b2),
-                    h(0xcc79a7),
-                    pick(0xf0e442, 0xb8860b),
-                ],
-                h(0xd55e00),
-                h(0xd55e00),
-                h(0x009e73),
-                h(0xe69f00),
-                h(0xd55e00),
-                [
-                    pick(0xf0e442, 0xb8860b),
-                    h(0x56b4e9),
-                    h(0xcc79a7),
-                    h(0x009e73),
-                    h(0x0072b2),
-                    h(0xe69f00),
-                    h(0xd55e00),
-                    pick(0xe0e0e0, 0x424242),
-                ],
-            ),
-            _ => unreachable!("spec Themes returned above"),
-        };
+        let pick = |dark: u32, lite: u32| Rgb::hex(if light { lite } else { dark });
+        let (sections, upload, loss, ok, warn, crit, series) = (
+            Section::ALL.map(|x| token(shade, &format!("section.{}", key(x)))),
+            token(shade, "section.upload"),
+            token(shade, "loss"),
+            token(shade, "severity.ok"),
+            token(shade, "severity.warn"),
+            token(shade, "severity.crit"),
+            [
+                token(shade, "section.latency"),
+                token(shade, "section.cpu"),
+                pick(0xf48fb1, 0xc2185b),
+                token(shade, "section.memory"),
+                token(shade, "section.disk"),
+                pick(0xff8a65, 0xd84315),
+                pick(0x4dd0e1, 0x00838f),
+                pick(0xe0e0e0, 0x424242),
+            ],
+        );
         let mut p = Palette {
             shade,
             sections,
@@ -249,6 +281,9 @@ impl Palette {
             field: pick(0x0e1116, 0xe8ebf0),
             text: token(shade, "surface.text"),
             text_weak: token(shade, "surface.text-weak"),
+            accent: token(shade, "surface.accent"),
+            accent_text: token(shade, "surface.accent-text"),
+            style: Style::from_json(&serde_json::Value::Null),
             themed: false,
         };
         for (s, c) in &overrides.sections {
@@ -317,6 +352,9 @@ impl Palette {
             },
             text,
             text_weak: c("surface.text-weak"),
+            accent: c("surface.accent"),
+            accent_text: c("surface.accent-text"),
+            style: Style::from_json(&theme),
             themed: true,
         };
         for (s, c) in &overrides.sections {
@@ -367,29 +405,36 @@ fn key(s: Section) -> &'static str {
 /// A color from the spec's design tokens (spec `tokens/README.md`): the base file is the dark
 /// Appearance; in the light one, each color the light file has replaces the base one.
 fn token(shade: Shade, path: &str) -> Rgb {
-    use std::sync::OnceLock;
-    type Tokens = serde_json::Value;
-    static BASE: OnceLock<Tokens> = OnceLock::new();
-    static LIGHT: OnceLock<Tokens> = OnceLock::new();
-    let parse = |s: &str| serde_json::from_str::<Tokens>(s).expect("spec tokens");
-    let base = BASE.get_or_init(|| {
-        parse(include_str!(
-            "../../../spec/tokens/blinkengraphs.tokens.json"
-        ))
-    });
-    let light = LIGHT.get_or_init(|| {
-        parse(include_str!(
-            "../../../spec/tokens/blinkengraphs.light.tokens.json"
-        ))
-    });
-    let find =
-        |t: &'static Tokens| path.split('.').fold(&t["color"], |v, k| &v[k])["$value"].as_str();
+    let (base, light) = tokens();
+    let find = |t: &'static serde_json::Value| {
+        path.split('.').fold(&t["color"], |v, k| &v[k])["$value"].as_str()
+    };
     let hex = (shade == Shade::Light)
         .then(|| find(light))
         .flatten()
         .or_else(|| find(base))
         .unwrap_or_else(|| panic!("spec token color.{path} missing"));
     Rgb::try_from(hex.to_string()).unwrap_or_else(|e| panic!("color.{path}: {e}"))
+}
+
+/// The spec's base (dark, and `style`) and light token files.
+fn tokens() -> (&'static serde_json::Value, &'static serde_json::Value) {
+    use std::sync::OnceLock;
+    static BASE: OnceLock<serde_json::Value> = OnceLock::new();
+    static LIGHT: OnceLock<serde_json::Value> = OnceLock::new();
+    let parse = |s: &str| serde_json::from_str(s).expect("spec tokens");
+    (
+        BASE.get_or_init(|| {
+            parse(include_str!(
+                "../../../spec/tokens/blinkengraphs.tokens.json"
+            ))
+        }),
+        LIGHT.get_or_init(|| {
+            parse(include_str!(
+                "../../../spec/tokens/blinkengraphs.light.tokens.json"
+            ))
+        }),
+    )
 }
 
 fn index(s: Section) -> usize {
@@ -427,9 +472,10 @@ mod tests {
                 assert_ne!(pal.text, pal.bg, "{p:?} {shade:?}");
             }
         }
-        let nord = Palette::new(Preset::Nord, Shade::Dark, &Overrides::default());
-        assert_eq!(nord.bg, Rgb::hex(0x2e3440));
-        assert_eq!(nord.section(Section::Cpu), Rgb::hex(0x88c0d0));
+        let g = Palette::new(Preset::Gruvbox, Shade::Dark, &Overrides::default());
+        assert_eq!(g.bg, Rgb::hex(0x1d2021));
+        assert_eq!(g.section(Section::Cpu), Rgb::hex(0xfe8019));
+        assert_eq!(g.accent, Rgb::hex(0xfe8019));
     }
 
     #[test]
@@ -444,9 +490,38 @@ mod tests {
     fn theme_ids_are_the_spec_file_names() {
         let id = |p: Preset| serde_json::to_string(&p).unwrap();
         assert_eq!(id(Preset::Default), "\"blinkengraphs\"");
-        assert_eq!(id(Preset::CatppuccinFrappe), "\"catppuccin-frappe\"");
-        // Configs written before Themes said "default".
-        let old: Preset = serde_json::from_str("\"default\"").unwrap();
-        assert_eq!(old, Preset::Default);
+        assert_eq!(id(Preset::Synthwave84), "\"synthwave-84\"");
+        assert_eq!(id(Preset::CatppuccinLatte), "\"catppuccin-latte\"");
+        // Configs written before Themes said "default"; removed Themes draw blinkengraphs.
+        for old in [
+            "default",
+            "miami",
+            "kanagawa",
+            "nord",
+            "catppuccin-frappe",
+            "tokyo-night",
+            "atom-one-light",
+        ] {
+            let p: Preset = serde_json::from_str(&format!("\"{old}\"")).unwrap();
+            assert_eq!(p, Preset::Default, "{old}");
+        }
+    }
+
+    #[test]
+    fn style_comes_from_the_theme_and_falls_back_to_blinkengraphs() {
+        let d = Palette::new(Preset::Default, Shade::Dark, &Overrides::default()).style;
+        assert_eq!((d.line_width, d.fill_opacity, d.glow), (1.5, 0.18, 0.0));
+        let h = Palette::new(Preset::Hacker, Shade::Dark, &Overrides::default()).style;
+        assert!(h.monospace && h.glow > 0.0);
+        let cb = Palette::new(Preset::ColorBlind, Shade::Dark, &Overrides::default()).style;
+        assert_eq!(cb.stroke(Section::Memory), Stroke::Dashed);
+        assert_eq!(cb.stroke(Section::Disk), Stroke::Dotted);
+        assert_eq!(cb.stroke(Section::Cpu), Stroke::Solid);
+    }
+
+    #[test]
+    fn a_light_only_theme_stays_light_under_dark() {
+        let p = Palette::new(Preset::CatppuccinLatte, Shade::Dark, &Overrides::default());
+        assert_eq!((p.shade, p.bg), (Shade::Light, Rgb::hex(0xe6e9ef)));
     }
 }

@@ -88,9 +88,59 @@ pub struct Appearance {
     pub taskbar: Mode,
     /// Spec `CONTEXT.md` Theme. Configs before 5.1 called it `preset`.
     #[serde(alias = "preset")]
-    pub theme: palette::Preset,
+    pub theme: Themes,
     #[serde(flatten)]
     pub overrides: palette::Overrides,
+}
+
+/// The Light Theme and the Dark Theme; the Appearance picks which draws (spec
+/// `tokens/README.md`). A config from before spec 7.0.0 names one Theme, which sets both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "ThemesFile")]
+pub struct Themes {
+    pub light: palette::Preset,
+    pub dark: palette::Preset,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ThemesFile {
+    One(palette::Preset),
+    Both {
+        #[serde(default)]
+        light: palette::Preset,
+        #[serde(default)]
+        dark: palette::Preset,
+    },
+}
+
+impl From<ThemesFile> for Themes {
+    fn from(f: ThemesFile) -> Self {
+        match f {
+            ThemesFile::One(p) => Themes::both(p),
+            ThemesFile::Both { light, dark } => Themes { light, dark },
+        }
+    }
+}
+
+impl Themes {
+    pub fn both(p: palette::Preset) -> Self {
+        Themes { light: p, dark: p }
+    }
+
+    pub fn get(&self, shade: palette::Shade) -> palette::Preset {
+        match shade {
+            palette::Shade::Light => self.light,
+            palette::Shade::Dark => self.dark,
+        }
+    }
+
+    pub fn get_mut(&mut self, shade: palette::Shade) -> &mut palette::Preset {
+        match shade {
+            palette::Shade::Light => &mut self.light,
+            palette::Shade::Dark => &mut self.dark,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -115,7 +165,8 @@ impl Appearance {
 
     /// The Panel's colors.
     pub fn palette(&self, system: palette::Shade) -> palette::Palette {
-        palette::Palette::new(self.theme, self.shade(system), &self.overrides)
+        let shade = self.shade(system);
+        palette::Palette::new(self.theme.get(shade), shade, &self.overrides)
     }
 
     /// The colors for the Strip and tray icons, drawn on a taskbar of shade `taskbar`.
@@ -125,7 +176,7 @@ impl Appearance {
             Mode::Light => palette::Shade::Light,
             Mode::Dark => palette::Shade::Dark,
         };
-        palette::Palette::new(self.theme, shade, &self.overrides)
+        palette::Palette::new(self.theme.get(shade), shade, &self.overrides)
     }
 }
 
@@ -785,6 +836,53 @@ mod tests {
     }
 
     #[test]
+    fn a_light_theme_and_a_dark_theme_follow_the_appearance() {
+        let a: Appearance = toml::from_str(
+            "mode = \"system\"\ntheme = { light = \"catppuccin-latte\", dark = \"dracula\" }",
+        )
+        .unwrap();
+        assert_eq!(
+            a.palette(palette::Shade::Light),
+            palette::Palette::new(
+                palette::Preset::CatppuccinLatte,
+                palette::Shade::Light,
+                &Default::default()
+            )
+        );
+        assert_eq!(
+            a.palette(palette::Shade::Dark),
+            palette::Palette::new(
+                palette::Preset::Dracula,
+                palette::Shade::Dark,
+                &Default::default()
+            )
+        );
+        assert_eq!(
+            a.taskbar_palette(palette::Shade::Light).shade,
+            palette::Shade::Light
+        );
+    }
+
+    #[test]
+    fn a_config_naming_one_theme_sets_both() {
+        for old in ["theme = \"gruvbox\"", "preset = \"gruvbox\""] {
+            let a: Appearance = toml::from_str(old).unwrap();
+            assert_eq!(a.theme, Themes::both(palette::Preset::Gruvbox), "{old}");
+        }
+        let a: Appearance = toml::from_str("theme = \"nord\"").unwrap();
+        assert_eq!(
+            a.theme,
+            Themes::default(),
+            "a removed Theme draws blinkengraphs"
+        );
+        let saved = toml::to_string(&a).unwrap();
+        assert!(
+            saved.contains("[theme]") || saved.contains("theme = {"),
+            "{saved}"
+        );
+    }
+
+    #[test]
     fn a_chosen_theme_overrides_what_the_os_shows() {
         use palette::Shade::{Dark, Light};
         let mut a = Appearance::default();
@@ -838,7 +936,7 @@ mod tests {
         let mut c = Config::default();
         c.appearance.mode = Mode::Light;
         c.appearance.taskbar = Mode::Dark;
-        c.appearance.theme = palette::Preset::ColorBlind;
+        c.appearance.theme = Themes::both(palette::Preset::ColorBlind);
         c.appearance
             .overrides
             .sections

@@ -17,7 +17,7 @@ Live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. Wh
 - **History.** Up to a year of rollups, browsable from one minute to all time.
 - **Light on the machine.** Native Rust, no Administrator rights, no account, no telemetry.
 - **Scriptable.** `blinkengraphs status --json` reads the same numbers.
-- **Themes.** blinkengraphs, Hacker, Miami, Solarized (dark and light), Kanagawa, Nord, Everforest and Catppuccin Frappé, plus high-contrast and color-blind-safe palettes. A Theme colors the Panel as well as the graphs.
+- **Themes.** blinkengraphs, High contrast, Color-blind safe, GitHub, Dracula, SynthWave '84, Gruvbox, Everforest, Solarized, Hacker and Catppuccin Latte. Each colors the Panel as well as the graphs, and sets how lines, fills and cards are drawn. Pick a Light Theme and a Dark Theme; the Panel switches between them with Windows. Hover a Theme in Settings to preview it.
 
 Inspired by iStat Menus, MenuMeters, gping and mtr. Screenshots are rendered by CI from fixture data on every push to `main`.
 
@@ -59,7 +59,7 @@ The installer also puts `blinkengraphs` on your PATH. The portable zip holds the
 | `blinkengraphs linkcheck` | test routes and pinned sends on each network Link ([research 08](docs/research/08-tailscale.md)) |
 | `blinkengraphs export [PATH]` | stored History as CSV or JSON Lines (`--format`), filtered by `--since`/`--until` (`24h`, `7d` or a UTC date), `--series GLOB` and `--resolution 5m\|1h\|1d`; `-` writes to stdout |
 | `blinkengraphs series` | each stored series with its resolutions, first and last time and row count; the same filters, and `--json` |
-| `blinkengraphs set --KEY=VALUE` | change settings by dotted key, such as `--appearance.theme=nord`; `--reset=KEY` restores a default. A running tray applies and saves them |
+| `blinkengraphs set --KEY=VALUE` | change settings by dotted key, such as `--appearance.theme.dark=dracula`; `--reset=KEY` restores a default. A running tray applies and saves them |
 | `blinkengraphs get [KEY]` | every setting as TOML, or the ones named; `--json` |
 | `blinkengraphs ping [HOST ...]` | a live round-trip graph, as gping draws, above the hops to each host, as mtr lists them; ICMP, or `--tcp PORT` or `--dns`. Keys add and remove hosts, switch panes and columns, pause. Plain lines when piped, or `--json`; `--count N` stops and prints a report |
 | `blinkengraphs version` | its version and the running tray's |

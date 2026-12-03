@@ -396,12 +396,12 @@ mod tests {
     #[test]
     fn protocol_2_gets_and_sets_settings() {
         let set = Request::Set {
-            set: vec![("appearance.theme".into(), "nord".into())],
+            set: vec![("appearance.theme.dark".into(), "dracula".into())],
             reset: vec!["hotkey".into()],
         };
         assert_eq!(
             json(&set),
-            r#"{"request":"set","set":[["appearance.theme","nord"]],"reset":["hotkey"]}"#
+            r#"{"request":"set","set":[["appearance.theme.dark","dracula"]],"reset":["hotkey"]}"#
         );
         let cli = hello(Role::Cli, "4.3.0", [1, 1]);
         let (out, _) = session(&[json(&cli), json(&Request::Get), json(&set)]);

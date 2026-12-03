@@ -59,17 +59,33 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
         .on_hover_text(
             "The Taskbar Strip and Tray Icons. System matches the taskbar's own light or dark.",
         );
-        ui.horizontal(|ui| {
-            ui.label("Theme");
-            let preset = &mut config.appearance.theme;
-            egui::ComboBox::from_id_salt("theme")
-                .selected_text(preset.label())
-                .show_ui(ui, |ui| {
-                    for p in Preset::ALL {
-                        ui.selectable_value(preset, p, p.label());
-                    }
-                });
-        });
+        for (label, shade) in [("Light Theme", Shade::Light), ("Dark Theme", Shade::Dark)] {
+            ui.horizontal(|ui| {
+                ui.label(label);
+                let preset = config.appearance.theme.get_mut(shade);
+                swatches(ui, *preset, shade);
+                egui::ComboBox::from_id_salt(label)
+                    .selected_text(preset.label())
+                    .height(600.0)
+                    .show_ui(ui, |ui| {
+                        for p in Preset::ALL.into_iter().filter(|p| p.has(shade)) {
+                            let row = ui.horizontal(|ui| {
+                                swatches(ui, p, shade);
+                                ui.selectable_value(preset, p, p.label())
+                            });
+                            // Hovering a Theme draws the whole Panel in it until the pointer leaves.
+                            if row.response.hovered() || row.inner.hovered() {
+                                crate::theme::preview(ui.ctx(), p, shade);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "Drawn while the Panel is {}. Hover a Theme in the list to see the Panel in it",
+                        if shade == Shade::Light { "light" } else { "dark" }
+                    ));
+            });
+        }
         ui.horizontal(|ui| {
             ui.label("Graph values");
             egui::ComboBox::from_id_salt("graph_aggregate")
@@ -322,8 +338,12 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
         } else {
             Shade::Light
         };
-        let base =
-            Palette::new(config.appearance.theme, shade, &Default::default()).section(section);
+        let base = Palette::new(
+            config.appearance.theme.get(shade),
+            shade,
+            &Default::default(),
+        )
+        .section(section);
         color_row(
             ui,
             "Color",
@@ -415,7 +435,11 @@ fn probe_views(ui: &mut Ui, config: &mut Config) {
     } else {
         Shade::Light
     };
-    let plain = Palette::new(config.appearance.theme, shade, &Default::default());
+    let plain = Palette::new(
+        config.appearance.theme.get(shade),
+        shade,
+        &Default::default(),
+    );
     crate::table_cells(ui, &VIEW_WIDTHS, false, |i, ui| {
         let h = ["Probe", "Color", "Window", "Value"][i];
         ui.label(RichText::new(h).small().weak());
@@ -649,6 +673,29 @@ fn port(ui: &mut Ui, value: &mut Option<u16>, default: u16) {
 
 fn probe_port(on: bool, port: u16) -> Option<u16> {
     (on && port > 0).then_some(port)
+}
+
+/// A Theme at a glance: its background, accent, then the CPU, MEM, NET and latency colors.
+fn swatches(ui: &mut Ui, p: Preset, shade: Shade) {
+    let pal = Palette::new(p, shade, &Default::default());
+    let colors = [
+        pal.bg,
+        pal.accent,
+        pal.section(Section::Cpu),
+        pal.section(Section::Memory),
+        pal.section(Section::Network),
+        pal.section(Section::Latency),
+    ];
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(6.0 * 9.0, 12.0), egui::Sense::hover());
+    let r = pal.style.corner_radius.min(3.0);
+    ui.painter()
+        .rect_filled(rect, r, theme::color(pal.card_edge));
+    for (i, c) in colors.iter().enumerate() {
+        let x = rect.left() + i as f32 * 9.0;
+        let cell =
+            egui::Rect::from_min_size(egui::pos2(x + 1.0, rect.top() + 1.0), egui::vec2(8.0, 10.0));
+        ui.painter().rect_filled(cell, 0.0, theme::color(*c));
+    }
 }
 
 #[cfg(test)]
