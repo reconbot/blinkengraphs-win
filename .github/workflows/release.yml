@@ -295,8 +295,14 @@ jobs:
       - name: publish the prerelease, keep the newest five
         if: needs.version.outputs.prerelease == 'true'
         run: |
+          # release-please's pending release PR already holds the changelog since the last
+          # release, so a prerelease's notes preview the next release's.
+          last=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.head.ref == "release-please--branches--main") | .body' > pending.md || : > pending.md
+          python3 .github/scripts/prerelease_notes.py "$last" "$GITHUB_SHA" "$GITHUB_REPOSITORY" < pending.md > notes.md
           gh release create "$TAG" dist/*.zip dist/*.msi --prerelease --target "$GITHUB_SHA" --title "$TAG" \
-            --notes "Prerelease of main at ${GITHUB_SHA:0:7}: the newest changes, before they are released. Pick the MSI for your processor (x64 for Intel and AMD, arm64 for Arm). Signed builds show the publisher under the file's Properties → Digital Signatures; \`gh attestation verify <file> -R $GITHUB_REPOSITORY\` checks where it was built."
+            --notes-file notes.md
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '[.[] | select(.prerelease and (.tag_name | test("-prerelease\\.")))] | sort_by(.created_at) | reverse | .[5:] | .[].tag_name' \
             | while read -r old; do gh release delete "$old" --cleanup-tag -y; done
@@ -313,11 +319,14 @@ jobs:
             gh release edit "$TAG" --draft=false
           fi
 
+  # Every published release and prerelease shows the screenshots of the code it ships.
   screenshots:
-    needs: [release-please, publish]
+    needs: [release-please, version, publish]
     permissions:
       contents: write
-    if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.release-please.outputs.created == 'true' || inputs.tag) }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     uses: ./.github/workflows/release-screenshots.yml
     with:
-      tag: ${{ inputs.tag || needs.release-please.outputs.tag }}
+      tag: ${{ inputs.tag || format('v{0}', needs.version.outputs.semver) }}
+      # A prerelease shows them only if this push rendered any.
+      optional: ${{ needs.version.outputs.prerelease == 'true' }}
