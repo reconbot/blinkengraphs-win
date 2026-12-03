@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v5.0.0...v5.1.0) (2026-12-03)
+
+
+### Features
+
+* bare CLI shows version and help; Settings can clear history and reset; Target presets as you type ([#75](https://github.com/reconbot/blinkengraphs-win/issues/75)) ([2e44b95](https://github.com/reconbot/blinkengraphs-win/commit/2e44b950ee89393452489111687f0d506e2357c1))
+* Themes from the spec: Hacker, Miami, Solarized, Kanagawa, Nord, Everforest, Catppuccin Frappé ([#78](https://github.com/reconbot/blinkengraphs-win/issues/78)) ([111ecf3](https://github.com/reconbot/blinkengraphs-win/commit/111ecf317d78b2ca6a5c2432ddab047905b85e92))
+
+
+### Bug Fixes
+
+* a dark Strip or tray icon on a light taskbar draws its own dark background ([#72](https://github.com/reconbot/blinkengraphs-win/issues/72)) ([24bdc31](https://github.com/reconbot/blinkengraphs-win/commit/24bdc312cbb3ab67272fb6238e57cc3d82321c42))
+
 ## [5.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v4.2.1...v5.0.0) (2026-12-02)
 
 
