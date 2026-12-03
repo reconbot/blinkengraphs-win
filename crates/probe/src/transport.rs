@@ -71,6 +71,12 @@ pub trait Transport: Send + Sync + 'static {
         requests: &[(IpAddr, u8)],
         timeout: Duration,
     ) -> Option<Vec<Sent<Echo>>>;
+    /// A whole `http://` or `https://` request on a fresh connection, timed to its response
+    /// headers; any HTTP status is a reply. `Lost` where there is no HTTP client.
+    fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<Duration> {
+        let _ = (url, timeout);
+        Sent::Lost
+    }
     /// A TCP Hop Trace up to `max_ttl`, or `None` where it can't run (ADR 0006).
     fn tcp_trace(
         &self,
@@ -160,6 +166,11 @@ impl Transport for SystemTransport {
             let _ = (via, requests, timeout);
             None
         }
+    }
+
+    #[cfg(windows)]
+    fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<Duration> {
+        crate::win::http(url, timeout)
     }
 
     fn tcp_trace(

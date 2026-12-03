@@ -3,7 +3,7 @@
 
 use super::{
     Options, Round, Targets, View,
-    stats::{Column, Host},
+    stats::{Column, Host, Kind, named},
 };
 use ratatui::{
     Frame,
@@ -50,6 +50,10 @@ pub struct State {
     pub paused: bool,
     /// The host being typed after `a`.
     pub input: Option<String>,
+    /// Why the host typed last wasn't added.
+    pub problem: Option<String>,
+    /// The kind a bare host gets.
+    kind: Kind,
     pub window: f64,
     /// Seconds since the start of the newest round.
     pub now: f64,
@@ -74,6 +78,8 @@ impl State {
             view: o.view,
             paused: false,
             input: None,
+            problem: None,
+            kind: o.kind,
             window: o.window,
             now: 0.0,
         }
@@ -112,7 +118,7 @@ impl State {
 pub enum Effect {
     None,
     Quit,
-    Add(u64, String),
+    Add(u64, String, Kind),
     Remove(u64),
     Pause(bool),
 }
@@ -125,17 +131,28 @@ pub fn key(st: &mut State, code: KeyCode, mods: KeyModifiers) -> Effect {
         match code {
             KeyCode::Enter => {
                 let name = buf.trim().to_string();
-                st.input = None;
-                if !name.is_empty() {
-                    let id = st.next_id;
-                    st.next_id += 1;
-                    let kind = st.hosts.first().map_or(super::Kind::Icmp, |(_, h)| h.kind);
-                    st.hosts.push((id, Host::new(&name, kind)));
-                    st.selected = st.hosts.len() - 1;
-                    return Effect::Add(id, name);
+                if name.is_empty() {
+                    st.input = None;
+                    return Effect::None;
+                }
+                match Kind::of(&name, st.kind) {
+                    Ok(kind) => {
+                        st.input = None;
+                        st.problem = None;
+                        let id = st.next_id;
+                        st.next_id += 1;
+                        st.hosts.push((id, Host::new(&name, kind)));
+                        st.selected = st.hosts.len() - 1;
+                        return Effect::Add(id, name, kind);
+                    }
+                    // The typing stays, to fix.
+                    Err(e) => st.problem = Some(e),
                 }
             }
-            KeyCode::Esc => st.input = None,
+            KeyCode::Esc => {
+                st.input = None;
+                st.problem = None;
+            }
             KeyCode::Backspace => {
                 buf.pop();
             }
@@ -209,10 +226,13 @@ pub fn draw(f: &mut Frame, st: &State) {
         Some(buf) => Line::from(vec![
             Span::styled(" Add host: ", Style::new().add_modifier(Modifier::BOLD)),
             Span::raw(format!("{buf}█")),
-            Span::styled(
-                "   Enter add · Esc cancel",
-                Style::new().fg(Color::DarkGray),
-            ),
+            match &st.problem {
+                Some(p) => Span::styled(format!("   {p}"), Style::new().fg(Color::Red)),
+                None => Span::styled(
+                    "   host, gateway, tcp://host:port, dns://host or https://url · Enter add · Esc cancel",
+                    Style::new().fg(Color::DarkGray),
+                ),
+            },
         ]),
         None => Line::from(vec![
             Span::styled(
@@ -312,10 +332,9 @@ fn draw_hops(f: &mut Frame, area: Rect, st: &State) {
         if i == st.selected {
             selected_row = Some(rows.len());
         }
-        let addr = h.addr.map_or("?".into(), |a| a.to_string());
         let label = match &h.error {
-            Some(e) => format!("● {} ({addr}) {}: {e}", h.name, h.kind),
-            None => format!("● {} ({addr}) {}", h.name, h.kind),
+            Some(e) => format!("● {} {}: {e}", h.label(), h.kind),
+            None => format!("● {} {}", h.label(), h.kind),
         };
         let mut cells = vec![label];
         cells.extend(st.columns.iter().map(|c| c.cell(&h.stats)));
@@ -330,7 +349,7 @@ fn draw_hops(f: &mut Frame, area: Rect, st: &State) {
             let mut cells = vec![format!(
                 "  {:>2}. {}",
                 n + 1,
-                hop.addr.map_or("???".into(), |a| a.to_string())
+                hop.addr.map_or("???".into(), named)
             )];
             cells.extend(st.columns.iter().map(|c| c.cell(&hop.stats)));
             rows.push(Row::new(cells));
@@ -383,7 +402,7 @@ pub fn run(
             }
             match key(&mut st, k.code, k.modifiers) {
                 Effect::Quit => return Ok(()),
-                Effect::Add(id, name) => targets.lock().unwrap().push((id, name, o.kind)),
+                Effect::Add(id, name, kind) => targets.lock().unwrap().push((id, name, kind)),
                 Effect::Remove(id) => targets.lock().unwrap().retain(|(i, _, _)| *i != id),
                 Effect::Pause(p) => paused.store(p, Ordering::SeqCst),
                 Effect::None => {}
@@ -481,7 +500,7 @@ mod tests {
         }
         assert_eq!(
             key(&mut st, KeyCode::Enter, none),
-            Effect::Add(2, "example.com".into())
+            Effect::Add(2, "example.com".into(), Kind::Icmp)
         );
         assert_eq!(st.hosts.len(), 3);
         assert_eq!(st.selected, 2);

@@ -51,22 +51,71 @@ pub struct Options {
     pub count: Option<u64>,
 }
 
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            hosts: Vec::new(),
+            kind: Kind::Icmp,
+            view: View::Both,
+            columns: Column::ALL.to_vec(),
+            interval: Duration::from_secs(1),
+            window: 60.0,
+            output: None,
+            count: None,
+        }
+    }
+}
+
+/// Defaults, then `[cli.ping]` in config.toml, then the command line.
 pub fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        hosts: Vec::new(),
-        kind: Kind::Icmp,
-        view: View::Both,
-        columns: Column::ALL.to_vec(),
-        interval: Duration::from_secs(1),
-        window: 60.0,
-        output: None,
-        count: None,
+    let config = config::Config::read(&config::dir().join("config.toml"));
+    let base = settings(&config.cli.ping).map_err(|e| format!("[cli.ping] in config.toml: {e}"))?;
+    parse_over(base, args)
+}
+
+/// The settings, written as the flags they stand for so both read the same way.
+fn settings(s: &config::PingSettings) -> Result<Options, String> {
+    let mut args: Vec<String> = Vec::new();
+    for (flag, v) in [
+        ("--interval", &s.interval),
+        ("--window", &s.window),
+        ("--view", &s.view),
+    ] {
+        if let Some(v) = v {
+            args.extend([flag.to_string(), v.clone()]);
+        }
+    }
+    let mut o = parse_over(Options::default(), &args)?;
+    o.hosts = s.targets.clone();
+    Ok(o)
+}
+
+/// Seconds from `0.5`, `500ms`, `1s`, `2m` or `24h`.
+fn seconds(v: &str) -> Option<f64> {
+    let (n, unit) = match v.find(|c: char| c.is_ascii_alphabetic()) {
+        Some(i) => v.split_at(i),
+        None => (v, "s"),
     };
+    let scale = match unit {
+        "ms" => 0.001,
+        "s" => 1.0,
+        "m" => 60.0,
+        "h" => 3600.0,
+        _ => return None,
+    };
+    n.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite())
+        .map(|n| n * scale)
+}
+
+fn parse_over(mut o: Options, args: &[String]) -> Result<Options, String> {
+    let mut named = Vec::new();
     let mut it = args.iter();
     let secs = |v: Option<&String>, flag: &str, min: f64| {
-        v.and_then(|v| v.trim_end_matches('s').parse::<f64>().ok())
+        v.and_then(|v| seconds(v))
             .filter(|v| *v >= min)
-            .ok_or(format!("{flag} needs seconds, {min} or more"))
+            .ok_or(format!("{flag} needs a duration, {min}s or more"))
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -101,8 +150,11 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
                 o.count = Some(n.ok_or("--count needs a number of rounds, 1 or more")?);
             }
             flag if flag.starts_with('-') => return Err(format!("unknown argument {flag}")),
-            host => o.hosts.push(host.to_string()),
+            host => named.push(host.to_string()),
         }
+    }
+    if !named.is_empty() {
+        o.hosts = named;
     }
     Ok(o)
 }
@@ -138,7 +190,7 @@ fn hop(e: Sent<probe::Echo>) -> stats::PathHop {
 
 /// One round to one host.
 pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply {
-    let target = Target::from(name.to_string());
+    let target = Target::from(stats::host_of(name));
     let Some(addr) = t.lookup(&target) else {
         return Reply {
             rtt_ms: None,
@@ -203,6 +255,22 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                 error,
             }
         }
+        Kind::Http => {
+            let Some(url) = probe::http::Url::parse(name) else {
+                return Reply {
+                    addr: Some(addr),
+                    error: Some(format!("{name} isn't an http:// or https:// URL")),
+                    ..Default::default()
+                };
+            };
+            let (rtt_ms, error) = outcome(t.http(&url, p.timeout));
+            Reply {
+                addr: Some(addr),
+                rtt_ms,
+                path: if p.trace { echo_path(addr) } else { None },
+                error,
+            }
+        }
         Kind::Dns => {
             let (rtt_ms, error) =
                 outcome(t.dns(None, SocketAddr::new(addr, 53), p.timeout, &p.dns_name));
@@ -237,7 +305,18 @@ pub fn start(
         let t = probe::SystemTransport::default();
         let begin = Instant::now();
         let mut next = begin;
+        let mut links = probe::links();
+        let mut listed = begin;
         loop {
+            // Listed every 10 s, as the tray does: a new network may name addresses differently.
+            if listed.elapsed() >= Duration::from_secs(10) {
+                listed = Instant::now();
+                let now = probe::links();
+                if now != links {
+                    probe::names::forget();
+                    links = now;
+                }
+            }
             if !paused.load(Ordering::SeqCst) {
                 let at = next.duration_since(begin).as_secs_f64();
                 let list = targets.lock().unwrap().clone();
@@ -312,15 +391,16 @@ pub fn run(o: Options) -> Result<(), String> {
         names
             .iter()
             .enumerate()
-            .map(|(i, n)| (i as u64, n.clone(), o.kind))
-            .collect(),
+            .map(|(i, n)| Ok((i as u64, n.clone(), Kind::of(n, o.kind)?)))
+            .collect::<Result<Vec<_>, String>>()?,
     ));
     let paused = Arc::new(AtomicBool::new(false));
     let rounds = start(targets.clone(), probe, o.interval, paused.clone());
-    let hosts: Vec<(u64, Host)> = names
+    let hosts: Vec<(u64, Host)> = targets
+        .lock()
+        .unwrap()
         .iter()
-        .enumerate()
-        .map(|(i, n)| (i as u64, Host::new(n, o.kind)))
+        .map(|(i, n, k)| (*i, Host::new(n, *k)))
         .collect();
     match output {
         Output::Tui => tui::run(&o, hosts, targets, rounds, paused),
@@ -351,6 +431,7 @@ fn lines(
                     "at": at,
                     "host": h.name,
                     "addr": h.addr.map(|a| a.to_string()),
+                    "rdns": h.addr.and_then(probe::names::name),
                     "kind": h.kind.to_string(),
                     "rtt_ms": reply.rtt_ms,
                     "error": reply.error,
@@ -403,21 +484,13 @@ pub fn report(hosts: &[Host], columns: &[Column], hops: bool) -> String {
     let rows: Vec<(String, &stats::Stats)> = hosts
         .iter()
         .flat_map(|h| {
-            let head = (
-                format!(
-                    "{} ({}) {}",
-                    h.name,
-                    h.addr.map_or("?".into(), |a| a.to_string()),
-                    h.kind
-                ),
-                &h.stats,
-            );
+            let head = (format!("{} {}", h.label(), h.kind), &h.stats);
             let hop_rows = h.hops.iter().enumerate().map(|(i, hop)| {
                 (
                     format!(
                         "  {:>2}. {}",
                         i + 1,
-                        hop.addr.map_or("???".into(), |a| a.to_string())
+                        hop.addr.map_or("???".into(), stats::named)
                     ),
                     &hop.stats,
                 )
@@ -467,11 +540,13 @@ fn report_json(hosts: &[Host], columns: &[Column]) -> serde_json::Value {
         "report": hosts.iter().map(|h| serde_json::json!({
             "host": h.name,
             "addr": h.addr.map(|a| a.to_string()),
+            "rdns": h.addr.and_then(probe::names::name),
             "kind": h.kind.to_string(),
             "stats": figures(&h.stats),
             "hops": h.hops.iter().enumerate().map(|(i, hop)| serde_json::json!({
                 "ttl": i + 1,
                 "addr": hop.addr.map(|a| a.to_string()),
+                "rdns": hop.addr.and_then(probe::names::name),
                 "stats": figures(&hop.stats),
             })).collect::<Vec<_>>(),
         })).collect::<Vec<_>>()
@@ -483,7 +558,10 @@ mod tests {
     use super::*;
 
     fn args(s: &str) -> Result<Options, String> {
-        parse(&s.split_whitespace().map(String::from).collect::<Vec<_>>())
+        parse_over(
+            Options::default(),
+            &s.split_whitespace().map(String::from).collect::<Vec<_>>(),
+        )
     }
 
     #[test]
@@ -505,6 +583,38 @@ mod tests {
         assert!(args("--view table").is_err());
         assert!(args("--count 0").is_err());
         assert!(args("--frobnicate").is_err());
+    }
+
+    #[test]
+    fn the_command_line_overrides_the_settings_which_override_the_defaults() {
+        let s = config::PingSettings {
+            targets: vec!["gateway".into(), "https://example.com".into()],
+            interval: Some("500ms".into()),
+            window: Some("2m".into()),
+            view: None,
+        };
+        let o = settings(&s).unwrap();
+        assert_eq!(o.hosts, ["gateway", "https://example.com"]);
+        assert_eq!(o.interval, Duration::from_millis(500));
+        assert_eq!(o.window, 120.0);
+        assert_eq!(o.view, View::Both, "unset keeps the default");
+        let a = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let o = parse_over(o, &a("1.1.1.1 --interval 2s")).unwrap();
+        assert_eq!(
+            o.hosts,
+            ["1.1.1.1"],
+            "named hosts replace the settings' targets"
+        );
+        assert_eq!(o.interval, Duration::from_secs(2));
+        assert_eq!(o.window, 120.0);
+        let bad = config::PingSettings {
+            interval: Some("soon".into()),
+            ..s
+        };
+        assert!(settings(&bad).is_err());
+        assert_eq!(seconds("24h"), Some(86400.0));
+        assert_eq!(seconds("0.5"), Some(0.5));
+        assert_eq!(seconds("3d"), None);
     }
 
     #[test]
