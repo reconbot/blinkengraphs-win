@@ -6,7 +6,7 @@ use egui::{Align, Color32, Layout, RichText, Ui, vec2};
 use egui_plot::{Line, Plot, PlotPoints};
 use history::{GraphPoint as Point, History, Key, State};
 use model::{Link, LinkId, Metric, Ping, Probe, ProcessRow, Readout, Section, Unit};
-use theme::{accent, card, severity_color};
+use theme::{accent, card, card_edged, severity_color};
 use verdict::{Finding, Severity, bytes};
 
 pub struct View<'a> {
@@ -150,7 +150,18 @@ impl Panel {
 
     pub fn show(&mut self, ui: &mut Ui, view: &View, config: &mut Config) -> Vec<Action> {
         let mut actions = Vec::new();
-        theme::apply(ui.ctx(), &config.appearance);
+        match theme::take_preview(ui.ctx()) {
+            Some((p, shade)) => {
+                let mut a = config.appearance.clone();
+                a.theme = config::Themes::both(p);
+                a.mode = match shade {
+                    palette::Shade::Light => config::Mode::Light,
+                    palette::Shade::Dark => config::Mode::Dark,
+                };
+                theme::apply(ui.ctx(), &a);
+            }
+            None => theme::apply(ui.ctx(), &config.appearance),
+        }
         self.graph_aggregate = config.graph_aggregate;
         egui::CentralPanel::default()
             .frame(theme::window_frame())
@@ -251,7 +262,7 @@ impl Panel {
         }
         let ping = &config.section(Section::Latency).panel;
         if !ping.is_empty() {
-            card(ui, Section::Latency, |ui| {
+            card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
                 self.latency_card(ui, view, config, false, ping)
             });
             ui.add_space(8.0);
@@ -292,12 +303,18 @@ impl Panel {
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                let color = match (i, m) {
-                    (_, Metric::NetUp) => theme::upload(),
-                    (0, _) => accent(section),
-                    _ => theme::series(i),
+                let st = theme::style();
+                let (color, stroke) = match (i, m) {
+                    (_, Metric::NetUp) => (theme::upload(), st.upload_stroke),
+                    (0, _) => (accent(section), st.stroke(section)),
+                    _ => (theme::series(i), palette::Stroke::Solid),
                 };
-                (m.label(), color, self.points(view, &self.metric_key(*m)))
+                (
+                    m.label(),
+                    color,
+                    stroke,
+                    self.points(view, &self.metric_key(*m)),
+                )
             })
             .collect();
         let fmt = move |v: f64| match primary.unit() {
@@ -506,7 +523,7 @@ impl Panel {
 
     fn network(&self, ui: &mut Ui, view: &View, config: &Config) {
         let all = [Readout::Ping(Ping::Latency), Readout::Ping(Ping::Loss)];
-        card(ui, Section::Latency, |ui| {
+        card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
             self.latency_card(ui, view, config, true, &all)
         });
         for trace in config
@@ -626,7 +643,7 @@ fn verdict_banner(ui: &mut Ui, findings: &[Finding]) {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.15))
         .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.6)))
-        .corner_radius(10.0)
+        .corner_radius(theme::radius())
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -644,9 +661,21 @@ fn verdict_banner(ui: &mut Ui, findings: &[Finding]) {
         });
 }
 
+/// The Verdict's severity for the latency card's edge: the top Finding's, else OK.
+fn verdict_edge(view: &View) -> Option<Color32> {
+    Some(severity_color(
+        view.findings.first().map_or(Severity::Ok, |f| f.severity),
+    ))
+}
+
 fn dot(ui: &mut Ui, color: Color32, r: f32) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(r * 2.0 + 2.0, r * 2.0 + 2.0), egui::Sense::hover());
+    let glow = theme::style().glow;
+    if glow > 0.0 {
+        ui.painter()
+            .circle_filled(rect.center(), r + glow / 2.0, theme::halo(color, 0.25));
+    }
     ui.painter().circle_filled(rect.center(), r, color);
 }
 
@@ -932,13 +961,26 @@ fn data_top<'a>(series: impl Iterator<Item = &'a [Point]>, max: Option<f64>) -> 
 
 /// One line per run of adjacent buckets with values: a missing, lost or Paused bucket breaks
 /// the line rather than joining across it (spec `rules/history.md`, Drawing).
+/// A Section's line pattern as egui_plot draws it.
+fn line_style(s: palette::Stroke) -> egui_plot::LineStyle {
+    match s {
+        palette::Stroke::Solid => egui_plot::LineStyle::Solid,
+        palette::Stroke::Dashed => egui_plot::LineStyle::Dashed { length: 6.0 },
+        palette::Stroke::Dotted => egui_plot::LineStyle::Dotted { spacing: 4.0 },
+    }
+}
+
+/// One series as plot lines in the Theme's Style: its width, fill and pattern, and under each
+/// line two wider faint copies when the Style glows.
 fn to_lines(
     name: &str,
     color: Color32,
     pts: &[Point],
     fill: bool,
+    stroke: palette::Stroke,
     w: Window,
 ) -> Vec<Line<'static>> {
+    let st = theme::style();
     let mut runs: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut prev: Option<&Point> = None;
     for p in pts {
@@ -952,7 +994,7 @@ fn to_lines(
         prev = Some(p);
     }
     runs.into_iter()
-        .map(|mut xy| {
+        .flat_map(|mut xy| {
             // A lone bucket draws as a level segment across its width; one point draws nothing.
             if let [[x, y]] = xy[..] {
                 let width = pts
@@ -961,14 +1003,27 @@ fn to_lines(
                     .map_or(1.0, |p| p.w as f64);
                 xy.push([x + width, y]);
             }
+            let mut out = Vec::new();
+            if st.glow > 0.0 {
+                for (extra, alpha) in [(st.glow, 0.12), (st.glow / 2.0, 0.25)] {
+                    out.push(
+                        Line::new(name.to_string(), PlotPoints::from(xy.clone()))
+                            .color(theme::halo(color, alpha))
+                            .width(st.line_width + extra)
+                            .allow_hover(false),
+                    );
+                }
+            }
             let line = Line::new(name.to_string(), PlotPoints::from(xy))
                 .color(color)
-                .width(1.5);
-            if fill {
-                line.fill(0.0).fill_alpha(0.18)
+                .width(st.line_width)
+                .style(line_style(stroke));
+            out.push(if fill && st.fill_opacity > 0.0 {
+                line.fill(0.0).fill_alpha(st.fill_opacity)
             } else {
                 line
-            }
+            });
+            out
         })
         .collect()
 }
@@ -1014,7 +1069,7 @@ fn states<'a>(pu: &mut egui_plot::PlotUi, w: Window, series: impl Iterator<Item 
 fn sparkplot(
     ui: &mut Ui,
     id: &str,
-    series: Vec<(&str, Color32, Vec<Point>)>,
+    series: Vec<(&str, Color32, palette::Stroke, Vec<Point>)>,
     max: Option<f64>,
     height: f32,
     fmt: impl Fn(f64) -> String + Clone + 'static,
@@ -1028,11 +1083,11 @@ fn sparkplot(
         plot = plot.include_y(m);
     }
     let shown = plot.show(ui, |pu| {
-        unrecorded(pu, w, series.iter().map(|s| s.2.as_slice()));
-        states(pu, w, series.iter().map(|s| s.2.as_slice()));
-        aggregate_tag(pu, w, data_top(series.iter().map(|s| s.2.as_slice()), max));
-        for (name, color, pts) in &series {
-            for l in to_lines(name, *color, pts, true, w) {
+        unrecorded(pu, w, series.iter().map(|s| s.3.as_slice()));
+        states(pu, w, series.iter().map(|s| s.3.as_slice()));
+        aggregate_tag(pu, w, data_top(series.iter().map(|s| s.3.as_slice()), max));
+        for (name, color, stroke, pts) in &series {
+            for l in to_lines(name, *color, pts, true, *stroke, w) {
                 pu.line(l);
             }
         }
@@ -1040,7 +1095,7 @@ fn sparkplot(
     });
     let lines: Vec<_> = series
         .iter()
-        .map(|(n, c, p)| (n.to_string(), *c, p.as_slice()))
+        .map(|(n, c, _, p)| (n.to_string(), *c, p.as_slice()))
         .collect();
     hover_values(shown.response, shown.inner, &lines, w, &fmt);
 }
@@ -1136,8 +1191,14 @@ fn multiplot(
                         .width(1.0),
                 );
             }
-            for (name, color, pts) in series {
-                for l in to_lines(name, *color, pts, false, w) {
+            for (i, (name, color, pts)) in series.iter().enumerate() {
+                // The first line is the Latency Section's own color, so it takes its pattern.
+                let stroke = if i == 0 {
+                    theme::style().stroke(Section::Latency)
+                } else {
+                    palette::Stroke::Solid
+                };
+                for l in to_lines(name, *color, pts, false, stroke, w) {
                     pu.line(l);
                 }
                 let lost: Vec<[f64; 2]> = pts
@@ -1146,10 +1207,13 @@ fn multiplot(
                     .map(|p| [p.at as f64 - w.now, 0.0])
                     .collect();
                 if !lost.is_empty() {
+                    // A tick in `loss` at the bottom (spec `tokens/README.md`, The latency graph).
                     pu.points(
                         egui_plot::Points::new(format!("{name} loss"), lost)
-                            .color(theme::crit())
-                            .radius(2.5),
+                            .color(theme::loss())
+                            .shape(egui_plot::MarkerShape::Up)
+                            .filled(true)
+                            .radius(3.5),
                     );
                 }
             }

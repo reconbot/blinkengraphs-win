@@ -49,7 +49,7 @@ pub struct Defaults {
     pub history: HistoryDefaults,
     pub system_interval_ms: u64,
     pub appearance: crate::Mode,
-    pub theme: palette::Preset,
+    pub theme: crate::Themes,
     pub graph_aggregate: model::Aggregate,
     pub readout_aggregate: model::Aggregate,
     pub captive_portal_url: String,

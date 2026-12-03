@@ -1,4 +1,4 @@
-//! Settings by dotted key, as `blinkengraphs set --appearance.theme=nord` and `get` use them:
+//! Settings by dotted key, as `blinkengraphs set --appearance.theme.dark=dracula` and `get` use them:
 //! a path through the config's TOML, with numbers indexing arrays (`groups.0.enabled`).
 
 use crate::Config;
@@ -160,7 +160,7 @@ mod tests {
         let n = set(
             &c,
             &[
-                ("appearance.theme", "nord"),
+                ("appearance.theme.dark", "dracula"),
                 ("pause_when_idle", "false"),
                 ("history.archive_days", "30"),
                 ("groups.0.enabled", "off"),
@@ -168,7 +168,8 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(n.appearance.theme, palette::Preset::Nord);
+        assert_eq!(n.appearance.theme.dark, palette::Preset::Dracula);
+        assert_eq!(n.appearance.theme.light, palette::Preset::Default);
         assert!(!n.pause_when_idle);
         assert_eq!(n.history.archive_days, 30);
         assert!(!n.groups[0].enabled);
@@ -187,8 +188,8 @@ mod tests {
     #[test]
     fn refuses_unknown_keys_and_bad_values() {
         let c = Config::default();
-        assert!(set(&c, &[("apperance.theme", "nord")]).is_err());
-        assert!(set(&c, &[("appearance.theme", "plaid")]).is_err());
+        assert!(set(&c, &[("apperance.theme.dark", "dracula")]).is_err());
+        assert!(set(&c, &[("appearance.theme.dark", "plaid")]).is_err());
         assert!(set(&c, &[("pause_when_idle", "maybe")]).is_err());
         assert!(set(&c, &[("history.archive_days", "many")]).is_err());
         assert!(set(&c, &[("groups.9.enabled", "true")]).is_err());

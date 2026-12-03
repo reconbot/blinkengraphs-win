@@ -30,7 +30,7 @@ usage: blinkengraphs [command]
                               --resolution 5m|1h|1d
   set --KEY=VALUE ... [--reset=KEY ...]
                               change settings by dotted key (`get` lists them), such as
-                              --appearance.theme=nord --updates.prereleases=true; the running
+                              --appearance.theme.dark=dracula --updates.prereleases=true; the running
                               tray applies and saves them, else config.toml changes
   get [KEY ...] [--json]      every setting, or the ones named
   ping [HOST ...] [--tcp PORT | --dns] [--view graph|hops|both] [--columns LIST]
@@ -458,17 +458,17 @@ mod tests {
         );
         assert!(args("update --force").is_err());
         assert_eq!(
-            args("set --appearance.theme=nord --hotkey=Ctrl+Alt+K --reset=updates"),
+            args("set --appearance.theme.dark=dracula --hotkey=Ctrl+Alt+K --reset=updates"),
             Ok(Cmd::Set {
                 set: vec![
-                    ("appearance.theme".into(), "nord".into()),
+                    ("appearance.theme.dark".into(), "dracula".into()),
                     ("hotkey".into(), "Ctrl+Alt+K".into())
                 ],
                 reset: vec!["updates".into()]
             })
         );
         assert!(args("set").is_err());
-        assert!(args("set theme=nord").is_err());
+        assert!(args("set theme=dracula").is_err());
         assert!(args("set --theme").is_err());
         assert_eq!(
             args("get updates.check hotkey --json"),
