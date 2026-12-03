@@ -465,11 +465,14 @@ impl<S: Sensors> Monitor<S> {
     }
 
     /// A suspend Windows never announced, such as a critical one, shows as time asleep that
-    /// grew since the last tick; that stretch becomes a Pause after the fact.
+    /// grew since the last tick, or as a wall-clock gap between ticks that come every 250 ms
+    /// at most; that stretch becomes a Pause after the fact. The gap catches Modern Standby,
+    /// where the unbiased clock keeps running and a minute asleep reads as about 2 s
+    /// (research 08 §5). A hang that long also becomes a Pause, which is as true.
     fn catch_missed_sleep(&mut self, wall: f64) {
         let slept = self.sensors.slept_s();
         if let Some((before, last)) = self.slept
-            && slept - before > 1.0
+            && (slept - before > 1.0 || wall - last >= 2.0)
             && self.measuring()
         {
             let mut s = self.shared.lock().unwrap();
