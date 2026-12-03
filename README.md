@@ -43,7 +43,7 @@ Download the MSI for your PC's processor from the [latest release](https://githu
 
 </details>
 
-The installer also puts `blinkengraphs` on your PATH. The portable zip holds the same two programs; keep them together.
+The installer also puts `blinkengraphs` on your PATH, and `blinken`, the same command with a shorter name. The portable zip holds the same programs; keep them together.
 
 ## Command line
 

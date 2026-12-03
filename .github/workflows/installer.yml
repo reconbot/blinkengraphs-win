@@ -45,7 +45,7 @@ jobs:
           )
           foreach ($c in $cases) {
             Msi "/i `"$msi`" /qn /norestart /l*v msi.log $($c.args)"
-            foreach ($exe in 'blinkengraphs.exe', 'blinkengraphs-tray.exe') {
+            foreach ($exe in 'blinkengraphs.exe', 'blinken.exe', 'blinkengraphs-tray.exe') {
               if (-not (Test-Path "$($c.dir)\$exe")) {
                 Select-String -Path msi.log -Pattern 'APPLICATIONFOLDER|WixPerUserFolder|WixPerMachineFolder|ALLUSERS' | Select-Object -Last 15
                 Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter $exe -ErrorAction SilentlyContinue | ForEach-Object { "found: $($_.FullName)" }
@@ -58,6 +58,7 @@ jobs:
             if ($path -notlike "*$($c.dir)*") { throw "$($c.name): $($c.dir) not on the $($c.env) PATH: $path" }
             Msi "/x `"$msi`" /qn /norestart /l*v msi.log $($c.args)"
             if (Test-Path "$($c.dir)\blinkengraphs-tray.exe") { throw "$($c.name): uninstall left the tray" }
+            if (Test-Path "$($c.dir)\blinken.exe") { throw "$($c.name): uninstall left blinken.exe" }
             if ([Environment]::GetEnvironmentVariable('PATH', $c.env) -like "*$($c.dir)*") { throw "$($c.name): uninstall left PATH" }
             "$($c.name): installed to $($c.dir), Run = $run, on the $($c.env) PATH, uninstalled" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           }
@@ -106,6 +107,9 @@ jobs:
           $cli = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe"
           function Tray { Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue }
           & $cli version
+          $short = Join-Path (Split-Path $cli) 'blinken.exe'
+          & $short version
+          if ($LASTEXITCODE -ne 0) { throw "blinken version exited $LASTEXITCODE" }
           # Reads GitHub's release list; an unsigned CI build may report but never install.
           & $cli update --check
           if ($LASTEXITCODE -ne 0) { throw "update --check exited $LASTEXITCODE" }

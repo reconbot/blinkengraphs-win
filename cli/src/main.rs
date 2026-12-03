@@ -13,6 +13,7 @@ use std::time::Duration;
 
 const USAGE: &str = "\
 usage: blinkengraphs [command]
+       blinken [command]       the same, shorter
 
   (none)                      this version and help
   start                       start the tray, unless it is already running
