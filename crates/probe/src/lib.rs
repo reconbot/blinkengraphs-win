@@ -2,6 +2,7 @@
 
 pub mod captive;
 mod dns;
+pub mod http;
 pub mod names;
 mod net;
 pub use net::ms as rtt_ms;

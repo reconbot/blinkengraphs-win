@@ -3,7 +3,10 @@
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
 };
 
@@ -17,6 +20,16 @@ fn cache() -> &'static Mutex<HashMap<IpAddr, Entry>> {
     CACHE.get_or_init(Default::default)
 }
 
+/// Bumped by [`forget`], so a lookup started on the old network can't refill the cache.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Drops every cached name, for when the network changes and a resolver may answer differently.
+pub fn forget() {
+    let mut c = cache().lock().unwrap();
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    c.clear();
+}
+
 /// The PTR name for `addr`, cached for the session. The first call starts a background lookup
 /// and returns `None`, as does an address without a name; a lookup never blocks the caller.
 pub fn name(addr: IpAddr) -> Option<String> {
@@ -27,10 +40,14 @@ pub fn name(addr: IpAddr) -> Option<String> {
         None => {}
     }
     c.insert(addr, Entry::Pending);
+    let generation = GENERATION.load(Ordering::SeqCst);
     drop(c);
     thread::spawn(move || {
         let n = lookup(addr);
-        cache().lock().unwrap().insert(addr, Entry::Done(n));
+        let mut c = cache().lock().unwrap();
+        if GENERATION.load(Ordering::SeqCst) == generation {
+            c.insert(addr, Entry::Done(n));
+        }
     });
     None
 }
@@ -54,5 +71,16 @@ mod tests {
         let a: IpAddr = "192.0.2.1".parse().unwrap();
         assert_eq!(name(a), None);
         assert!(cache().lock().unwrap().contains_key(&a));
+    }
+
+    #[test]
+    fn forgetting_drops_names_and_lookups_already_running() {
+        let a: IpAddr = "192.0.2.2".parse().unwrap();
+        cache()
+            .lock()
+            .unwrap()
+            .insert(a, Entry::Done(Some("old.example".into())));
+        forget();
+        assert!(!cache().lock().unwrap().contains_key(&a));
     }
 }

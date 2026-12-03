@@ -138,6 +138,59 @@ pub enum Kind {
     Tcp(u16),
     /// A query to a DNS server.
     Dns,
+    /// A whole `http://` or `https://` request; the URL is the target as typed.
+    Http,
+}
+
+impl Kind {
+    /// What a target as typed asks for: a URI names its own kind, and a bare host or
+    /// `gateway` is `default`.
+    pub fn of(target: &str, default: Kind) -> Result<Kind, String> {
+        let Some((scheme, rest)) = target.split_once("://") else {
+            return Ok(default);
+        };
+        let bad = || {
+            format!(
+                "{target}: expected {scheme}://host{}",
+                if scheme == "tcp" { ":port" } else { "" }
+            )
+        };
+        match scheme {
+            "icmp" => Ok(Kind::Icmp),
+            "dns" => Ok(Kind::Dns),
+            "tcp" => {
+                let port = rest
+                    .rsplit_once(':')
+                    .and_then(|(_, p)| p.parse::<u16>().ok());
+                port.filter(|p| *p > 0).map(Kind::Tcp).ok_or_else(bad)
+            }
+            "http" | "https" => probe::http::Url::parse(target)
+                .map(|_| Kind::Http)
+                .ok_or_else(bad),
+            _ => Err(format!(
+                "{target}: use icmp://, tcp://, dns://, http:// or https://"
+            )),
+        }
+    }
+}
+
+/// The host part of a target as typed: what is looked up and named.
+pub fn host_of(target: &str) -> String {
+    if let Some(u) = probe::http::Url::parse(target) {
+        return u.host;
+    }
+    let Some((_, rest)) = target.split_once("://") else {
+        return target.to_string();
+    };
+    let rest = rest.split('/').next().unwrap_or(rest);
+    if let Some(v6) = rest.strip_prefix('[') {
+        return v6.split(']').next().unwrap_or(v6).to_string();
+    }
+    match rest.rsplit_once(':') {
+        // One colon is a port; more is a bare IPv6 address.
+        Some((h, _)) if !h.contains(':') => h.to_string(),
+        _ => rest.to_string(),
+    }
 }
 
 impl std::fmt::Display for Kind {
@@ -146,6 +199,7 @@ impl std::fmt::Display for Kind {
             Kind::Icmp => write!(f, "icmp"),
             Kind::Tcp(p) => write!(f, "tcp {p}"),
             Kind::Dns => write!(f, "dns"),
+            Kind::Http => write!(f, "http"),
         }
     }
 }
@@ -172,6 +226,14 @@ pub struct Reply {
     pub error: Option<String>,
 }
 
+/// An address with its reverse DNS name when one has come back: `one.one.one.one (1.1.1.1)`.
+pub fn named(addr: IpAddr) -> String {
+    match probe::names::name(addr) {
+        Some(n) => format!("{n} ({addr})"),
+        None => addr.to_string(),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Host {
     /// As typed: `1.1.1.1`, `example.com`, `gateway`.
@@ -186,6 +248,15 @@ pub struct Host {
 }
 
 impl Host {
+    /// The name as given, then the address it reached; a bare address shows its reverse DNS.
+    pub fn label(&self) -> String {
+        match self.addr {
+            None => format!("{} (?)", self.name),
+            Some(a) if self.name.parse::<IpAddr>() == Ok(a) => named(a),
+            Some(a) => format!("{} ({a})", self.name),
+        }
+    }
+
     pub fn new(name: &str, kind: Kind) -> Host {
         Host {
             name: name.to_string(),
@@ -240,6 +311,36 @@ impl Host {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_host_shows_its_name_then_the_address_it_reached() {
+        let mut h = Host::new("example.com", Kind::Icmp);
+        assert_eq!(h.label(), "example.com (?)");
+        h.addr = Some("192.0.2.7".parse().unwrap());
+        assert_eq!(h.label(), "example.com (192.0.2.7)");
+        let mut ip = Host::new("192.0.2.8", Kind::Icmp);
+        ip.addr = Some("192.0.2.8".parse().unwrap());
+        assert_eq!(ip.label(), "192.0.2.8", "no reverse name has come back");
+    }
+
+    #[test]
+    fn a_target_names_its_kind_and_host() {
+        let k = |t| Kind::of(t, Kind::Icmp);
+        assert_eq!(k("1.1.1.1"), Ok(Kind::Icmp));
+        assert_eq!(k("gateway"), Ok(Kind::Icmp));
+        assert_eq!(Kind::of("example.com", Kind::Dns), Ok(Kind::Dns));
+        assert_eq!(k("tcp://example.com:443"), Ok(Kind::Tcp(443)));
+        assert_eq!(k("dns://9.9.9.9"), Ok(Kind::Dns));
+        assert_eq!(k("https://example.com/health"), Ok(Kind::Http));
+        assert!(k("tcp://example.com").is_err());
+        assert!(k("ftp://example.com").is_err());
+        assert_eq!(host_of("https://example.com:8443/x"), "example.com");
+        assert_eq!(host_of("tcp://[2606:4700::1111]:443"), "2606:4700::1111");
+        assert_eq!(host_of("tcp://example.com:443"), "example.com");
+        assert_eq!(host_of("dns://9.9.9.9"), "9.9.9.9");
+        assert_eq!(host_of("icmp://2606:4700::1111"), "2606:4700::1111");
+        assert_eq!(host_of("gateway"), "gateway");
+    }
+
     use super::*;
 
     #[test]

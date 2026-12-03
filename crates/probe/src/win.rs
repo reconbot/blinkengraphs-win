@@ -866,3 +866,64 @@ pub fn https_get(url: &str, timeout: Duration) -> Option<String> {
     }
     String::from_utf8(body).ok()
 }
+
+/// One `HEAD` through WinHTTP, in a session of its own so no pooled connection is reused: the
+/// time covers the TCP connect, TLS and the server's answer, as a browser's first request does.
+/// Any status is a reply. WinHTTP follows the system proxy, as the user's own requests do.
+/// https://learn.microsoft.com/windows/win32/winhttp/winhttp-sessions-overview
+pub fn http(url: &crate::http::Url, timeout: Duration) -> Sent<Duration> {
+    use windows_sys::Win32::Networking::WinHttp::*;
+    struct Handle(*mut core::ffi::c_void);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            unsafe { WinHttpCloseHandle(self.0) };
+        }
+    }
+    let open = |h: *mut core::ffi::c_void| (!h.is_null()).then(|| Handle(h));
+    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (agent, host, verb, path) = (
+        w(concat!("blinkengraphs/", env!("CARGO_PKG_VERSION"))),
+        w(&url.host),
+        w("HEAD"),
+        w(&url.path),
+    );
+    let Some(session) = open(unsafe {
+        WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            null(),
+            null(),
+            0,
+        )
+    }) else {
+        return Sent::Lost;
+    };
+    let ms = timeout.as_millis().clamp(1, i32::MAX as u128) as i32;
+    unsafe { WinHttpSetTimeouts(session.0, ms, ms, ms, ms) };
+    let start = Instant::now();
+    let Some(connect) = open(unsafe { WinHttpConnect(session.0, host.as_ptr(), url.port, 0) })
+    else {
+        return Sent::Lost;
+    };
+    let flags = if url.tls { WINHTTP_FLAG_SECURE } else { 0 };
+    let Some(request) = open(unsafe {
+        WinHttpOpenRequest(
+            connect.0,
+            verb.as_ptr(),
+            path.as_ptr(),
+            null(),
+            null(),
+            null(),
+            flags,
+        )
+    }) else {
+        return Sent::Lost;
+    };
+    let answered = unsafe { WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) } != 0
+        && unsafe { WinHttpReceiveResponse(request.0, null_mut()) } != 0;
+    if answered {
+        Sent::Reply(start.elapsed())
+    } else {
+        Sent::Lost
+    }
+}

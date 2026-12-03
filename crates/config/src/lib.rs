@@ -31,6 +31,47 @@ pub struct Config {
     pub updates: Updates,
     /// The Panel's height in points once the user has dragged it; `None` is [`PANEL_HEIGHT`].
     pub panel_height: Option<f32>,
+    /// The command line's own settings; the tray keeps them but never reads them.
+    #[serde(skip_serializing_if = "Cli::is_unset")]
+    pub cli: Cli,
+}
+
+/// `[cli]`: defaults for command-line programs. Each is unset unless the file names it; a flag
+/// overrides it, and it overrides the program's built-in default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Cli {
+    #[serde(skip_serializing_if = "PingSettings::is_unset")]
+    pub ping: PingSettings,
+}
+
+impl Cli {
+    fn is_unset(&self) -> bool {
+        self.ping.is_unset()
+    }
+}
+
+/// `[cli.ping]`. Durations are written as on the command line: `500ms`, `1s`, `24h`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct PingSettings {
+    /// Targets when none are named: hosts, `gateway`, or URIs such as `tcp://host:443`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval: Option<String>,
+    /// How much of the graph shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    /// `graph`, `hops` or `both`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+}
+
+impl PingSettings {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The Panel's width in points; only its height can be dragged.
@@ -556,6 +597,7 @@ impl Default for Config {
             pause_when_idle: true,
             updates: Updates::default(),
             panel_height: None,
+            cli: Cli::default(),
         }
     }
 }
@@ -860,6 +902,21 @@ mod tests {
         assert_eq!(
             a.taskbar_palette(palette::Shade::Light).shade,
             palette::Shade::Light
+        );
+    }
+
+    #[test]
+    fn the_command_line_s_settings_survive_the_tray_saving_and_stay_out_when_unset() {
+        let text =
+            "[cli.ping]\ntargets = [\"gateway\", \"https://example.com\"]\ninterval = \"500ms\"\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.cli.ping.interval.as_deref(), Some("500ms"));
+        assert_eq!(c.cli.ping.targets, ["gateway", "https://example.com"]);
+        let again = Config::parse(&c.to_toml()).unwrap();
+        assert_eq!(again.cli, c.cli);
+        assert!(
+            !Config::default().to_toml().contains("[cli"),
+            "nothing written when unset"
         );
     }
 
