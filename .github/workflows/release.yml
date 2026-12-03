@@ -194,9 +194,12 @@ jobs:
           installer/build.sh ${{ matrix.arch }} bin dist ${{ needs.version.outputs.msi }}
           mv dist/blinkengraphs-${{ matrix.arch }}.msi "dist/blinkengraphs-$SEMVER-${{ matrix.arch }}.msi"
           rm -rf dist/brand
-      # Portable: both programs, which must sit side by side (ADR 0024).
+      # Portable: both programs, which must sit side by side (ADR 0024), and `blinken`, the
+      # command line's short name.
       - shell: pwsh
-        run: Compress-Archive -Path bin/blinkengraphs.exe, bin/blinkengraphs-tray.exe -DestinationPath "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.zip"
+        run: |
+          Copy-Item bin/blinkengraphs.exe "$env:RUNNER_TEMP/blinken.exe"
+          Compress-Archive -Path bin/blinkengraphs.exe, "$env:RUNNER_TEMP/blinken.exe", bin/blinkengraphs-tray.exe -DestinationPath "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: unsigned-msi-${{ matrix.arch }}

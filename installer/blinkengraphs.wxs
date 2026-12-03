@@ -69,7 +69,11 @@
                          Name="blinkengraphs" Type="string" Value="&quot;[#tray]&quot;" />
         </Component>
         <Component Id="Cli">
-          <File Id="cli" Source="$(Bin)\blinkengraphs.exe" KeyPath="yes" />
+          <File Id="cli" Source="$(Bin)\blinkengraphs.exe" KeyPath="yes">
+            <!-- `blinken`, the short name: the same program, copied at install (DuplicateFile),
+                 so the package carries it once and uninstall removes it. -->
+            <CopyFile Id="cliShort" DestinationName="blinken.exe" />
+          </File>
         </Component>
         <!-- `blinkengraphs` on PATH: the user's for Just me, the machine's for Everyone. -->
         <Component Id="PathUser" Condition="NOT ALLUSERS = 1">
