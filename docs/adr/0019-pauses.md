@@ -10,6 +10,6 @@ Spec 5.0.0 makes time not measured a Pause, never loss, and drops any Round a Pa
 - **A sleep with no notice,** such as a critical suspend. Every engine tick reads `QueryInterruptTime − QueryUnbiasedInterruptTime`, the time asleep since boot. A jump of more than 1 s becomes a Pause from the previous tick. A resume that the app was told about resets the reading, so the same sleep is not counted twice.
 - **Cut Rounds.** The Prober sends each Round whole, with its start and end, and the engine drops a Round that `history::pause::cut` says a Pause touched.
 
-**The settle time is 2 s**, set in `defaults.override.json` `history.settle_s`. It matches the spec vectors' example and is not yet measured on Windows. Measure the time from resume to first reply on Ethernet, Wi-Fi and a VPN, then update this ADR and the override. The Pause ends at a fixed time after resume, not when the network signals it is back, because the spec defines it that way.
+**The settle time is 2 s**, set in `defaults.override.json` `history.settle_s`. It matches the spec vectors' example. On Wi-Fi through a Tailscale exit node, the first reply came 0.5–1.3 s after wake (research 08 §5), so 2 s holds. Ethernet is not yet measured. The Pause ends at a fixed time after resume, not when the network signals it is back, because the spec defines it that way.
 
 **Meters draw one column a second,** so a Pause shows as empty columns. The Latency Meter ends a timeout plus a second before now, because the newest Rounds may still be waiting for replies.
