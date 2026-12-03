@@ -1,8 +1,8 @@
-# The command line starts the tray and talks to it over a pipe
+# The command line talks to the tray over a pipe, and starts it only when asked
 
 The owner wants `blinkengraphs status` in a terminal. A GUI-subsystem exe can't serve that: the shell doesn't wait for it, so its output lands after the prompt. So the app is two programs in one folder, as Tailscale ships `tailscale.exe` beside its GUI:
 
-- **`blinkengraphs.exe`**, a console program: `status`, `watch`, `--json`, `linkcheck`, `version`, `quit`. With no command it starts the tray.
+- **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `version`, `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
 - **`blinkengraphs-tray.exe`**, today's app. It measures, owns History and draws the Strip and Panel. The Run key and the Start menu shortcut start it.
 - Later, the companion service for the Elevated Extras (ADR 0008, ADR 0025).
 
@@ -21,12 +21,14 @@ The tray serves `\\.\pipe\blinkengraphs-<user SID>-<session>` (`crates/ipc`). Th
 
 Each side's first line is a Hello: role, the protocols it speaks (oldest and newest), its release, its commit, its PID. The protocol is a number bumped only for a change the older side can't ignore. New optional fields don't bump it, and unknown fields are ignored. The Hello and the `quit` request are frozen, so any two versions can identify each other and the newer one can ask the older to quit.
 
-On meeting the tray (`ipc::meet`):
-- **Same release:** go on.
-- **The command line is newer and the tray is its sibling** (same folder): it asks the tray to quit, waits for it to exit, and starts the new one. This covers an update that didn't restart the tray.
-- **Otherwise, with a protocol in common:** go on, after a one-line warning, as Tailscale's CLI does.
-- **No protocol in common:** say which side to update. A tray outside this folder, or a newer one, is never restarted.
+On meeting the tray (`ipc::meet`), the command line goes on only if both are the same release. Otherwise it stops with "the tray is X, this command line is Y; run `blinkengraphs restart`". Two releases sharing one `history.db` and `config.toml` could each write a format the other misreads, so a command that reads or changes what the tray does never runs across versions. `version`, `quit` and `restart` work with any tray, since the Hello and `quit` never change.
+
+- **`start`:** starts the tray beside the command line. With the same release already running it says so and exits 0; with another release running it fails, naming `restart`.
+- **`restart`:** quits whatever tray runs and starts this release's. It is the only way the command line replaces a tray, and it does so because you asked. Until 5.2 a newer command line restarted an older sibling tray on its own; that is gone.
+- **Every other command** fails, naming `start`, when no tray runs.
+
+Only one tray runs per session, whatever its release: a second finds the `Local\blinkengraphs-single-instance` mutex taken, asks the running one to show its Panel, and exits (`app/src/win.rs`).
 
 ## Upgrading from 4.2
 
-4.2's `blinkengraphs.exe` was the tray, registered with `RegisterApplicationRestart` to relaunch itself after an installer closes it. After the upgrade that path is the command line, which starts the tray when run without a command. A 4.2 tray has its session window but no pipe; the command line closes one from its own folder the way Restart Manager does (`WM_ENDSESSION`) and starts the new tray. The installer workflow upgrades from the real 4.2.1 MSI to check this.
+4.2's `blinkengraphs.exe` was the tray, registered with `RegisterApplicationRestart` to relaunch itself after an installer closes it. After the upgrade that path is the command line, so Restart Manager's relaunch only prints the help; the new tray runs at the next sign-in, or now with `blinkengraphs start`. Few installs predate the command line, and the owner chose not to start the tray for them. A 4.2 tray still running has its session window but no pipe; the command line refuses to start a second tray beside it and says to quit it from its menu. The installer workflow upgrades from the real 4.2.1 MSI to check that the old tray closes and `start` runs the new one.

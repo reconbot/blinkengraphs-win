@@ -35,7 +35,7 @@ Weaknesses, most serious first:
 
 In the repository (code, this PR's follow-up):
 - **Split build from signing.** A `build` job with no environment and only `contents: read` compiles and uploads unsigned files; a `sign` job in the `release` environment with `id-token: write`, no checkout of code that runs, downloads them, signs, verifies, builds the MSI from signed exes, signs it, and uploads. No third-party code but the two Azure actions runs where the token exists. Set `permissions` per job; drop the workflow-wide `id-token: write`.
-- **Publish releases as drafts, attach assets, then publish**, as GitHub recommends for immutability. Done: release-please drafts with `force-tag-creation`, and `gh release create` with files drafts, uploads, then publishes ([gh manual](https://cli.github.com/manual/gh_release_create)). Unverified: whether release-please-action sets `release_created` for a draft; if not, a manual run of `release` with the tag attaches and publishes.
+- **Publish releases as drafts, attach assets, then publish**, as GitHub recommends for immutability. Done: release-please drafts with `force-tag-creation`, and `gh release create` with files drafts, uploads, then publishes ([gh manual](https://cli.github.com/manual/gh_release_create)). 5.1.0 confirmed it: release-please-action set `release_created` for the draft, and `publish` attached the four files and then published (verified, 3 Dec).
 
 In GitHub settings (owner only; this session can't read or change them):
 - **Enable the "Protect Main" ruleset** (it's written, only disabled). Requiring pull requests means release-please and this session's merges still work (they go through PRs); direct pushes stop. Add yourself as a bypass actor if you want an escape hatch.

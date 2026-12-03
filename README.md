@@ -49,14 +49,16 @@ The installer also puts `blinkengraphs` on your PATH. The portable zip holds the
 
 | Command | Does |
 |---|---|
-| `blinkengraphs` | its version and help; starts the tray if it isn't running |
+| `blinkengraphs` | its version and help |
+| `blinkengraphs start` | start the tray, unless it is already running |
+| `blinkengraphs restart` | quit the running tray, whatever its version, and start this one |
 | `blinkengraphs status` | the verdict, each readout and every Link's Probes; `--json` for scripts |
 | `blinkengraphs watch` | `status` every second until Ctrl+C; `--every S`, `--json` (one object per line) |
 | `blinkengraphs linkcheck` | test routes and pinned sends on each network Link ([research 08](docs/research/08-tailscale.md)) |
 | `blinkengraphs version` | its version and the running tray's |
 | `blinkengraphs quit` | save and close the tray |
 
-A newer command line restarts an older tray from the same folder, so an update that didn't restart the tray fixes itself.
+The command line starts the tray only when asked. If the tray is another version, commands stop and say to run `blinkengraphs restart`, so two versions never share the same history and settings.
 
 ## What it shows
 

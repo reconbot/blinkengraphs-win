@@ -3,7 +3,7 @@
 //!
 //! One JSON object per line over a named pipe. Each side first sends a [`Hello`]; the
 //! [`Hello`] and [`Request::Quit`] never change, so any two versions can always identify each
-//! other and ask the older one to step aside.
+//! other and ask the other to step aside.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{self, BufRead, Write};
@@ -160,39 +160,18 @@ pub fn agree(a: &Hello, b: &Hello) -> Option<u32> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Meeting {
     Proceed,
-    /// Go on, after printing this.
-    Warn(String),
-    /// The tray is older and lives next to this command line: quit it and start the new one.
-    RestartTray,
-    /// Nothing to do but print this.
-    Incompatible(String),
+    /// The tray is another version: two versions sharing one `history.db` and `config.toml`
+    /// could corrupt either, so nothing but `version`, `quit` and `restart` runs.
+    Mismatch(String),
 }
 
-/// Newer wins, but only over a tray in this install: `sibling` says the tray's executable sits
-/// next to this command line. A tray elsewhere, or a newer one, is never restarted.
-pub fn meet(cli: &Hello, tray: &Hello, sibling: bool) -> Meeting {
-    let older = newer(&cli.version, &tray.version);
-    if older && sibling {
-        return Meeting::RestartTray;
-    }
-    if agree(cli, tray).is_none() {
-        return Meeting::Incompatible(format!(
-            "the running tray ({}) and this command line ({}) share no protocol; {}",
-            tray.version,
-            cli.version,
-            if older {
-                "quit the tray and start the one next to this command line"
-            } else {
-                "update this command line"
-            }
-        ));
-    }
+pub fn meet(cli: &Hello, tray: &Hello) -> Meeting {
     if cli.version == tray.version {
         Meeting::Proceed
     } else {
-        Meeting::Warn(format!(
-            "Warning: command line version {:?} != tray version {:?}",
-            cli.version, tray.version
+        Meeting::Mismatch(format!(
+            "the tray is {}, this command line is {}; run `blinkengraphs restart` to run {} for both",
+            tray.version, cli.version, cli.version
         ))
     }
 }
@@ -337,24 +316,22 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_command_line_restarts_only_its_own_tray() {
-        let cli = hello(Role::Cli, "4.3.0", [1, 1]);
-        let old = hello(Role::Tray, "4.2.1", [1, 1]);
-        assert_eq!(meet(&cli, &old, true), Meeting::RestartTray);
-        assert!(matches!(meet(&cli, &old, false), Meeting::Warn(_)));
-        let same = hello(Role::Tray, "4.3.0", [1, 1]);
-        assert_eq!(meet(&cli, &same, true), Meeting::Proceed);
-    }
-
-    #[test]
-    fn an_older_command_line_never_restarts_the_tray() {
-        let cli = hello(Role::Cli, "4.3.0", [1, 1]);
-        let tray = hello(Role::Tray, "4.4.0", [1, 2]);
-        assert!(matches!(meet(&cli, &tray, true), Meeting::Warn(_)));
-        let far = hello(Role::Tray, "9.0.0", [5, 6]);
-        match meet(&cli, &far, true) {
-            Meeting::Incompatible(m) => assert!(m.contains("update this command line"), "{m}"),
-            m => panic!("{m:?}"),
+    fn only_the_same_version_proceeds() {
+        let cli = hello(Role::Cli, "5.2.0", [1, 2]);
+        assert_eq!(
+            meet(&cli, &hello(Role::Tray, "5.2.0", [1, 2])),
+            Meeting::Proceed
+        );
+        for other in ["5.1.0", "5.3.0", "5.2.0-prerelease.80"] {
+            match meet(&cli, &hello(Role::Tray, other, [1, 2])) {
+                Meeting::Mismatch(m) => {
+                    assert!(
+                        m.contains(other) && m.contains("blinkengraphs restart"),
+                        "{m}"
+                    )
+                }
+                m => panic!("{other}: {m:?}"),
+            }
         }
     }
 
