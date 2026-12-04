@@ -192,7 +192,6 @@ fn ms(d: Duration) -> f32 {
     (d.as_secs_f64() * 1000.0) as f32
 }
 
-/// A round trip, and whether the OS refused to send it.
 /// The answer, if one came, and whether the OS refused to send.
 fn outcome<T>(sent: Sent<T>) -> (Option<T>, bool) {
     match sent {

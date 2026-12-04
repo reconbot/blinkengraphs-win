@@ -261,11 +261,6 @@ impl Record {
             Format::Jsonl => self.jsonl(),
         }
     }
-
-    /// Milliseconds since the Unix epoch, from `at`.
-    pub fn at_ms(&self) -> Option<u64> {
-        parse_utc_ms(&self.at)
-    }
 }
 
 fn csv_field(s: &str) -> String {
@@ -353,7 +348,9 @@ pub fn read(r: impl BufRead, format: Format) -> Vec<Record> {
         }
     };
     all.into_iter()
-        .filter(|r| matches!(r.ty.as_str(), "reply" | "unresolved") && r.at_ms().is_some())
+        .filter(|r| {
+            matches!(r.ty.as_str(), "reply" | "unresolved") && parse_utc_ms(&r.at).is_some()
+        })
         .collect()
 }
 
@@ -585,7 +582,7 @@ pub fn replay(records: &[Record], target: &str, since_ms: u64) -> Vec<(u64, Repl
     records
         .iter()
         .filter(|r| r.target == target && r.kind.as_deref() != Some("trace"))
-        .filter_map(|r| Some((r.at_ms().filter(|t| *t >= since_ms)?, r)))
+        .filter_map(|r| Some((parse_utc_ms(&r.at).filter(|t| *t >= since_ms)?, r)))
         .map(|(at, r)| {
             if r.ty == "unresolved" {
                 return (
@@ -628,7 +625,7 @@ pub fn replay(records: &[Record], target: &str, since_ms: u64) -> Vec<(u64, Repl
 
 /// `2026-12-03T14:00:01.250Z`, from Howard Hinnant's days-to-civil algorithm
 /// (https://howardhinnant.github.io/date_algorithms.html).
-pub fn utc_ms(ms: u64) -> String {
+fn utc_ms(ms: u64) -> String {
     let secs = ms / 1000;
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
@@ -651,7 +648,7 @@ pub fn utc_ms(ms: u64) -> String {
 }
 
 /// The inverse of [`utc_ms`]; fractional seconds are optional.
-pub fn parse_utc_ms(s: &str) -> Option<u64> {
+fn parse_utc_ms(s: &str) -> Option<u64> {
     let s = s.strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
