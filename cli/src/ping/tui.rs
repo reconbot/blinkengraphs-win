@@ -96,7 +96,7 @@ impl State {
     }
 
     /// The span the graph and the figures cover, in seconds since the Unix epoch.
-    pub fn span(&self) -> (f64, f64) {
+    fn span(&self) -> (f64, f64) {
         let to = self.until.unwrap_or(self.now);
         ((to - self.window).max(0.0), to.max(1.0))
     }
