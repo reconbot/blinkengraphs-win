@@ -12,4 +12,4 @@ So that any span can be counted again, each point keeps its hops' round trips be
 
 `l` swaps the graph and hops for a table of records: this run's, plus those replayed from `--log` for this run's targets. It needs no `--log` and never reads the file again. It follows the newest record until ↑, ↓, PgUp, PgDn or Home scroll it. Then new records don't move it, and End resumes following. Records other than `answered` show in red.
 
-It keeps the latest 20 000 records, or fewer when `--memory` is shorter. A day of every record, hops included, would take hundreds of megabytes; the graph's points are much smaller, so the graph keeps the whole day.
+It keeps what the graph keeps: every record from the last `--memory`. A day of records with hops can take hundreds of megabytes; a shorter `--memory` keeps less.

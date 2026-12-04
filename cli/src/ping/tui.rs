@@ -31,9 +31,6 @@ use std::{
 const TALL: u16 = 24;
 const WIDE: u16 = 140;
 
-/// The most records the log view keeps; older ones go first.
-const LOG_LINES: usize = 20_000;
-
 const COLORS: [Color; 8] = [
     Color::Cyan,
     Color::Yellow,
@@ -113,16 +110,15 @@ impl State {
         }
     }
 
-    /// Adds records to the log view, dropping the oldest past [`LOG_LINES`] or `memory`.
+    /// Adds records to the log view, dropping those older than `memory`, as the graph does.
     pub fn remember(&mut self, records: impl IntoIterator<Item = Record>) {
         self.log.extend(records);
         let since = ((self.now - self.memory) * 1000.0).max(0.0) as u64;
         let mut dropped = 0;
-        while self.log.len() > LOG_LINES
-            || self
-                .log
-                .front()
-                .is_some_and(|r| r.at_ms().is_some_and(|t| t < since))
+        while self
+            .log
+            .front()
+            .is_some_and(|r| r.at_ms().is_some_and(|t| t < since))
         {
             self.log.pop_front();
             dropped += 1;
@@ -795,6 +791,17 @@ mod tests {
         );
         key(&mut st, KeyCode::Char('l'), none);
         assert!(screen(&st, 110, 40).contains("Round trip"));
+    }
+
+    #[test]
+    fn the_log_keeps_what_memory_keeps() {
+        let mut st = state();
+        st.memory = 5.0;
+        st.remember((0..30_000).map(|i| record(4_000 + i / 30, "answered")));
+        assert_eq!(st.log.len(), 30_000, "no limit but memory");
+        st.now = 1_000.0;
+        st.remember([record(1_000_000, "answered")]);
+        assert_eq!(st.log.len(), 1, "older than memory goes");
     }
 
     #[test]
