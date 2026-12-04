@@ -451,41 +451,25 @@ fn hosts(o: &Options) -> Vec<String> {
     out
 }
 
-/// Replays an existing log into `hosts`, then opens it to append. Returns the records it
-/// replayed, with their trace hops, for the log view.
-fn open_log(
-    o: &Options,
-    hosts: &mut [(u64, Host)],
-) -> Result<(Option<Sink>, Vec<log::Record>), String> {
+/// Replays an existing log into `hosts`, then opens it to append.
+fn open_log(o: &Options, hosts: &mut [(u64, Host)]) -> Result<Option<Sink>, String> {
     let Some(path) = &o.log else {
-        return Ok((None, Vec::new()));
+        return Ok(None);
     };
     let format = log::Format::of(path, o.log_format)?;
-    let mut replayed = Vec::new();
     if let Ok(f) = std::fs::File::open(path) {
         let records = log::read(std::io::BufReader::new(f), format);
         let since = epoch_ms().saturating_sub((o.memory * 1000.0) as u64);
-        let targets: Vec<String> = hosts
-            .iter()
-            .map(|(_, h)| log::target_url(&h.name, h.kind))
-            .collect();
-        for ((_, h), target) in hosts.iter_mut().zip(&targets) {
-            for (at, reply) in log::replay(&records, target, since) {
+        for (_, h) in hosts.iter_mut() {
+            for (at, reply) in log::replay(&records, &log::target_url(&h.name, h.kind), since) {
                 h.record(at as f64 / 1000.0, o.memory, &reply);
             }
         }
-        replayed = records
-            .into_iter()
-            .filter(|r| targets.contains(&r.target) && r.at_ms().is_some_and(|t| t >= since))
-            .collect();
     }
-    Ok((
-        Some(Sink {
-            file: log::open(path, format)?,
-            format,
-        }),
-        replayed,
-    ))
+    Ok(Some(Sink {
+        file: log::open(path, format)?,
+        format,
+    }))
 }
 
 pub fn run(o: Options) -> Result<(), String> {
@@ -521,11 +505,11 @@ pub fn run(o: Options) -> Result<(), String> {
         .iter()
         .map(|(i, n, k)| (*i, Host::new(n, *k)))
         .collect();
-    let (sink, replayed) = open_log(&o, &mut hosts)?;
+    let sink = open_log(&o, &mut hosts)?;
     let paused = Arc::new(AtomicBool::new(false));
     let rounds = start(targets.clone(), probe, o.interval, paused.clone(), sink);
     match output {
-        Output::Tui => tui::run(&o, hosts, replayed, targets, rounds, paused),
+        Output::Tui => tui::run(&o, hosts, targets, rounds, paused),
         Output::Plain => plain(&o, hosts, rounds),
         Output::Records(format) => records(&o, rounds, format),
     }
