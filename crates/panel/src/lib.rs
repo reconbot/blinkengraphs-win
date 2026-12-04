@@ -373,7 +373,7 @@ impl Panel {
             shown.contains(&Readout::Ping(Ping::Loss)),
         );
         let probes = latency_probes(view.history, all);
-        let lines = self.latency_lines(view.history, all);
+        let lines = self.drawn_latency_lines(view, all);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Latency")
@@ -402,11 +402,11 @@ impl Panel {
         let series: Vec<(String, Color32, Vec<Point>)> = lines
             .iter()
             .enumerate()
-            .map(|(i, (l, p))| {
+            .map(|(i, (l, p, points))| {
                 (
                     line_name(p, l.as_ref(), view.links),
                     theme::probe(p, i),
-                    self.points(view, &Key::Probe(l.clone(), p.clone())),
+                    points.clone(),
                 )
             })
             .collect();
@@ -420,7 +420,7 @@ impl Panel {
             self.window(view),
         );
         ui.horizontal_wrapped(|ui| {
-            for (i, (l, p)) in lines.iter().enumerate() {
+            for (i, (l, p, _)) in lines.iter().enumerate() {
                 let v = config.probe_view(p);
                 let sum =
                     view.history
@@ -566,6 +566,28 @@ impl Panel {
             secs: self.range.secs(view.history, view.now) as f64,
             aggregate: self.graph_aggregate,
         }
+    }
+
+    /// The latency lines with a result in range, each with its points. A line with none, such
+    /// as a Link's identity from before a Gateway change, would only fill the legend with dashes.
+    fn drawn_latency_lines(
+        &self,
+        view: &View,
+        all: bool,
+    ) -> Vec<(Option<LinkId>, Probe, Vec<Point>)> {
+        self.latency_lines(view.history, all)
+            .into_iter()
+            .map(|(l, p)| {
+                let points = self.points(view, &Key::Probe(l.clone(), p.clone()));
+                (l, p, points)
+            })
+            .filter(|(l, p, points)| {
+                points
+                    .iter()
+                    .any(|g| matches!(g.state, State::Value | State::Lost))
+                    || view.history.denied_on(l.as_ref(), p, view.now)
+            })
+            .collect()
     }
 
     fn points(&self, view: &View, key: &Key) -> Vec<Point> {
@@ -1431,6 +1453,53 @@ mod tests {
         assert_eq!(at(-10.0), [Some(Shown::Paused), None]);
         assert_eq!(ago(25.4), "25 s ago");
         assert_eq!(ago(3600.0), "60 min ago");
+    }
+
+    #[test]
+    fn a_line_with_no_result_in_range_is_left_out() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let probe = Probe {
+            target: model::Target::Addr("1.1.1.1".parse().unwrap()),
+            protocol: model::Protocol::Icmp,
+        };
+        let link = |luid| LinkId {
+            luid,
+            gateway: None,
+            gateway_mac: None,
+        };
+        let now = 1_800_000_000;
+        let mut rec = |l, at| {
+            h.set_followed(Some(link(l)), at);
+            h.record_probe(&model::ProbeResult {
+                probe: probe.clone(),
+                at,
+                rtt_ms: Some(10.0),
+            })
+        };
+        rec(1, now - 600);
+        rec(2, now - 5);
+        let view = View {
+            history: &h,
+            findings: &[],
+            processes: &[],
+            adapters: &[],
+            links: &[],
+            public: None,
+            now,
+            elevated: false,
+            config_error: None,
+            notice: None,
+            update: None,
+            update_status: None,
+            update_busy: false,
+            updates_managed: false,
+        };
+        let drawn: Vec<_> = Panel::default()
+            .drawn_latency_lines(&view, true)
+            .into_iter()
+            .map(|(l, _, _)| l)
+            .collect();
+        assert_eq!(drawn, [Some(link(2))]);
     }
 
     #[test]
