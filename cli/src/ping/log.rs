@@ -330,28 +330,38 @@ fn from_csv(header: &[String], row: &[String]) -> Option<Record> {
     serde_json::from_value(Value::Object(obj)).ok()
 }
 
-/// Every record in a log, skipping lines that aren't one.
-pub fn read(r: impl BufRead, format: Format) -> Vec<Record> {
-    let mut lines = r.lines().map_while(Result::ok);
-    let all: Vec<Record> = match format {
-        Format::Jsonl => lines
-            .filter_map(|l| serde_json::from_str(&l).ok())
-            .collect(),
-        Format::Csv => {
-            let Some(header) = lines.next() else {
-                return Vec::new();
-            };
-            let header = csv_split(&header);
-            lines
-                .filter_map(|l| from_csv(&header, &csv_split(&l)))
-                .collect()
+/// The records in a log that `keep` admits, one line at a time so only those are held.
+/// Lines that aren't a record, or aren't UTF-8, are skipped.
+pub fn read(mut r: impl BufRead, format: Format, keep: impl Fn(&Record) -> bool) -> Vec<Record> {
+    let mut header: Option<Vec<String>> = None;
+    let mut out = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
         }
-    };
-    all.into_iter()
-        .filter(|r| {
+        let line = String::from_utf8_lossy(&buf);
+        let line = line.trim_end_matches(['\n', '\r']);
+        let record = match format {
+            Format::Jsonl => serde_json::from_str::<Record>(line).ok(),
+            Format::Csv => match &header {
+                None => {
+                    header = Some(csv_split(line));
+                    continue;
+                }
+                Some(h) => from_csv(h, &csv_split(line)),
+            },
+        };
+        if let Some(rec) = record.filter(|r| {
             matches!(r.ty.as_str(), "reply" | "unresolved") && parse_utc_ms(&r.at).is_some()
-        })
-        .collect()
+        }) && keep(&rec)
+        {
+            out.push(rec);
+        }
+    }
+    out
 }
 
 /// Opens a log to append to, writing the CSV header if the file is new or empty.
@@ -594,12 +604,16 @@ pub fn replay(records: &[Record], target: &str, since_ms: u64) -> Vec<(u64, Repl
                 );
             }
             let addr: Option<IpAddr> = r.target_ip.as_deref().and_then(|a| a.parse().ok());
+            // A router's unreachable answered, but the host didn't: the live graph counts it lost.
+            let reached = r.kind.as_deref() != Some("icmp")
+                || r.responder_ip.is_none()
+                || r.responder_ip == r.target_ip;
             let path = r.trace_id.as_deref().and_then(|id| hops.get(id)).map(|hs| {
                 let len = hs.iter().filter_map(|h| h.ttl).max().unwrap_or(0) as usize;
                 let mut path: Vec<PathHop> = vec![None; len];
                 for h in hs {
                     let from = h.responder_ip.as_deref().and_then(|a| a.parse().ok());
-                    if let (Some(ttl), Some(from)) = (h.ttl, from) {
+                    if let (Some(ttl @ 1..), Some(from)) = (h.ttl, from) {
                         path[ttl as usize - 1] = Some(HopAnswer::new(
                             from,
                             h.rtt_ms.map(|v| v as f32),
@@ -613,7 +627,7 @@ pub fn replay(records: &[Record], target: &str, since_ms: u64) -> Vec<(u64, Repl
                 at,
                 Reply {
                     addr,
-                    rtt_ms: r.rtt_ms.map(|v| v as f32),
+                    rtt_ms: r.rtt_ms.filter(|_| reached).map(|v| v as f32),
                     denied: r.result.as_deref() == Some("denied"),
                     path,
                     ..Default::default()
@@ -648,7 +662,7 @@ fn utc_ms(ms: u64) -> String {
 }
 
 /// The inverse of [`utc_ms`]; fractional seconds are optional.
-fn parse_utc_ms(s: &str) -> Option<u64> {
+pub fn parse_utc_ms(s: &str) -> Option<u64> {
     let s = s.strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
@@ -875,7 +889,7 @@ mod tests {
         );
         let text = format!("{}\n{}\n", COLUMNS.join(","), csv[0].csv());
         assert_eq!(
-            read(text.as_bytes(), Format::Csv),
+            read(text.as_bytes(), Format::Csv, |_| true),
             csv,
             "nested timing round-trips through CSV"
         );
@@ -915,7 +929,7 @@ mod tests {
                 text += &(r.line(format) + "\n");
             }
             text += "not a record\n";
-            let back = read(text.as_bytes(), format);
+            let back = read(text.as_bytes(), format, |_| true);
             assert_eq!(back, rs, "{format:?}");
             let replies = replay(&back, "icmp://example.com", AT);
             assert_eq!(replies.len(), 2);
@@ -933,6 +947,73 @@ mod tests {
             );
             assert!(replay(&back, "icmp://other", 0).is_empty());
         }
+    }
+
+    #[test]
+    fn a_routers_unreachable_replays_as_lost() {
+        let r = Reply {
+            addr: Some("1.1.1.1".parse().unwrap()),
+            rtt_ms: None,
+            detail: Detail::Icmp {
+                from: "10.0.0.1".parse().unwrap(),
+                rtt_ms: 4.0,
+                status: 11003,
+                reply_ttl: Some(254),
+            },
+            ..Default::default()
+        };
+        let rs = records(AT, "1.1.1.1", Kind::Icmp, &r, &cx(), || "id".into());
+        assert_eq!(rs[0].rtt_ms, Some(4.0), "the log keeps the router's answer");
+        let replies = replay(&rs, "icmp://1.1.1.1", AT);
+        assert_eq!(replies[0].1.rtt_ms, None, "but the graph counts it lost");
+        let echo = Reply {
+            detail: Detail::Icmp {
+                from: "1.1.1.1".parse().unwrap(),
+                rtt_ms: 9.0,
+                status: 0,
+                reply_ttl: Some(58),
+            },
+            rtt_ms: Some(9.0),
+            ..r
+        };
+        let rs = records(AT, "1.1.1.1", Kind::Icmp, &echo, &cx(), || "id".into());
+        assert_eq!(replay(&rs, "icmp://1.1.1.1", AT)[0].1.rtt_ms, Some(9.0));
+    }
+
+    #[test]
+    fn a_hop_at_ttl_zero_is_skipped_not_a_panic() {
+        let text = concat!(
+            r#"{"type":"reply","at":"2025-12-03T14:00:01.250Z","target":"icmp://1.1.1.1","kind":"icmp","target_ip":"1.1.1.1","result":"answered","rtt_ms":9.0,"trace_id":"x"}"#,
+            "\n",
+            r#"{"type":"reply","at":"2025-12-03T14:00:01.250Z","target":"icmp://1.1.1.1","kind":"trace","trace_id":"x","ttl":0,"responder_ip":"10.0.0.1"}"#,
+            "\n",
+        );
+        let rs = read(text.as_bytes(), Format::Jsonl, |_| true);
+        assert_eq!(rs.len(), 2);
+        let replies = replay(&rs, "icmp://1.1.1.1", 0);
+        assert_eq!(replies[0].1.path.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn reading_skips_bad_lines_and_holds_only_what_is_kept() {
+        let ok = |at: &str| {
+            format!(r#"{{"type":"unresolved","at":"{at}","target":"icmp://gateway","reason":"x"}}"#)
+        };
+        let mut text = ok("2025-12-03T14:00:00.000Z").into_bytes();
+        text.extend_from_slice(b"\n{\"type\":\"\xff\xfe\"}\n");
+        text.extend_from_slice(ok("2025-12-03T14:00:01.000Z").as_bytes());
+        text.push(b'\n');
+        text.extend_from_slice(ok("2025-12-03T14:00:02.000Z").as_bytes());
+        let all = read(&text[..], Format::Jsonl, |_| true);
+        assert_eq!(
+            all.len(),
+            3,
+            "the line that isn't UTF-8 doesn't end the read"
+        );
+        let late = read(&text[..], Format::Jsonl, |r| {
+            r.at.as_str() > "2025-12-03T14:00:00.5"
+        });
+        assert_eq!(late.len(), 2);
     }
 
     #[test]
