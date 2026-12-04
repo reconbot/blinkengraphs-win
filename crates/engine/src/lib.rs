@@ -29,7 +29,7 @@ pub struct Shared {
     pub findings: Vec<Finding>,
     pub processes: Vec<ProcessRow>,
     pub adapters: Vec<String>,
-    /// The Links up now; Probes go out on the followed one (ADR 0032).
+    /// The Links up now; Probes go out on the followed one (ADR 0034).
     pub links: Vec<model::Link>,
     /// The Public Address, IPv4 then IPv6 (spec `rules/public-address.md`).
     pub public: Option<[probe::public::Reading; 2]>,
@@ -156,7 +156,7 @@ pub fn groups(c: &Config) -> Vec<ProbeGroup> {
     gs
 }
 
-/// Each group of `groups` on the followed Link alone (ADR 0032), or with the OS choosing
+/// Each group of `groups` on the followed Link alone (ADR 0034), or with the OS choosing
 /// when no Links are known.
 pub fn groups_on(c: &Config, links: &[model::Link]) -> Vec<ProbeGroup> {
     let mut gs = groups(c);
