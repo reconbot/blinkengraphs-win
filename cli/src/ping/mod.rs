@@ -347,13 +347,15 @@ fn epoch_ms() -> u64 {
 }
 
 /// Probes every target each `interval`, in parallel, until the receiver goes away, appending
-/// each round's records to `sink`.
+/// each round's records to `sink`. Records are built only for `sink`, or when `records` asks
+/// for them in each [`Round`].
 pub fn start(
     targets: Targets,
     probe: Probe,
     interval: Duration,
     paused: Arc<AtomicBool>,
     mut sink: Option<Sink>,
+    records: bool,
 ) -> mpsc::Receiver<Round> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -390,16 +392,20 @@ pub fn start(
                         .collect();
                     handles.into_iter().filter_map(|h| h.join().ok()).collect()
                 });
-                let records: Vec<log::Record> = replies
-                    .iter()
-                    .filter_map(|(id, r)| {
-                        let (_, name, kind) = list.iter().find(|(i, _, _)| i == id)?;
-                        Some(log::records(at_ms, name, *kind, r, &cx, || {
-                            uuid::Uuid::now_v7().to_string()
-                        }))
-                    })
-                    .flatten()
-                    .collect();
+                let records: Vec<log::Record> = if records || sink.is_some() {
+                    replies
+                        .iter()
+                        .filter_map(|(id, r)| {
+                            let (_, name, kind) = list.iter().find(|(i, _, _)| i == id)?;
+                            Some(log::records(at_ms, name, *kind, r, &cx, || {
+                                uuid::Uuid::now_v7().to_string()
+                            }))
+                        })
+                        .flatten()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 if let Some(s) = &mut sink {
                     let text: String = records.iter().map(|r| r.line(s.format) + "\n").collect();
                     // One write per round, so a crash leaves whole lines.
@@ -457,10 +463,17 @@ fn open_log(o: &Options, hosts: &mut [(u64, Host)]) -> Result<Option<Sink>, Stri
     };
     let format = log::Format::of(path, o.log_format)?;
     if let Ok(f) = std::fs::File::open(path) {
-        let records = log::read(std::io::BufReader::new(f), format);
         let since = epoch_ms().saturating_sub((o.memory * 1000.0) as u64);
-        for (_, h) in hosts.iter_mut() {
-            for (at, reply) in log::replay(&records, &log::target_url(&h.name, h.kind), since) {
+        let targets: Vec<String> = hosts
+            .iter()
+            .map(|(_, h)| log::target_url(&h.name, h.kind))
+            .collect();
+        // Only this run's targets within --memory are held; a long log is never read whole.
+        let records = log::read(std::io::BufReader::new(f), format, |r| {
+            targets.contains(&r.target) && log::parse_utc_ms(&r.at).is_some_and(|t| t >= since)
+        });
+        for ((_, h), target) in hosts.iter_mut().zip(&targets) {
+            for (at, reply) in log::replay(&records, target, since) {
                 h.record(at as f64 / 1000.0, o.memory, &reply);
             }
         }
@@ -506,7 +519,15 @@ pub fn run(o: Options) -> Result<(), String> {
         .collect();
     let sink = open_log(&o, &mut hosts)?;
     let paused = Arc::new(AtomicBool::new(false));
-    let rounds = start(targets.clone(), probe, o.interval, paused.clone(), sink);
+    let piped = matches!(output, Output::Records(_));
+    let rounds = start(
+        targets.clone(),
+        probe,
+        o.interval,
+        paused.clone(),
+        sink,
+        piped,
+    );
     match output {
         Output::Tui => tui::run(&o, hosts, targets, rounds, paused),
         Output::Plain => plain(&o, hosts, rounds),

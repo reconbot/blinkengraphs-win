@@ -444,6 +444,8 @@ impl<S: Sensors> Monitor<S> {
     fn update_links(&mut self, links: Vec<model::Link>, wall: f64) {
         let mut s = self.shared.lock().unwrap();
         if links != s.links {
+            // Another network may give the same address another name, as `ping` assumes too.
+            probe::names::forget();
             // A Link that appeared, or whose Gateway or IP versions changed, waits the
             // settle time (spec `rules/history.md`, Link settle); the others go on.
             for l in links.iter().filter(|l| !s.links.contains(l)) {
