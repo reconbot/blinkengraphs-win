@@ -322,7 +322,7 @@ impl Panel {
                     m.label(),
                     color,
                     stroke,
-                    self.points(view, &self.metric_key(*m)),
+                    self.points(view, &[self.metric_key(*m)]),
                 )
             })
             .collect();
@@ -402,11 +402,11 @@ impl Panel {
         let series: Vec<(String, Color32, Vec<Point>)> = lines
             .iter()
             .enumerate()
-            .map(|(i, (l, p, points))| {
+            .map(|(i, l)| {
                 (
-                    line_name(p, l.as_ref(), view.links),
-                    theme::probe(p, i),
-                    points.clone(),
+                    line_name(&l.probe, l.named.as_ref(), view.links),
+                    theme::probe(&l.probe, i),
+                    l.points.clone(),
                 )
             })
             .collect();
@@ -420,7 +420,9 @@ impl Panel {
             self.window(view),
         );
         ui.horizontal_wrapped(|ui| {
-            for (i, (l, p, _)) in lines.iter().enumerate() {
+            for (i, line) in lines.iter().enumerate() {
+                let (l, p) = (&line.link, &line.probe);
+                let name = line_name(p, line.named.as_ref(), view.links);
                 let v = config.probe_view(p);
                 let sum =
                     view.history
@@ -428,7 +430,7 @@ impl Panel {
                 let st = view.history.now_on(l.as_ref(), p, view.now);
                 // Refused by the OS, as a VPN's firewall refuses other adapters: not a loss.
                 if view.history.denied_on(l.as_ref(), p, view.now) {
-                    let text = format!("{}  not sent", line_name(p, l.as_ref(), view.links));
+                    let text = format!("{name}  not sent");
                     dot(ui, theme::probe(p, i), 3.5);
                     ui.label(RichText::new(text).small().color(theme::text_weak()))
                         .on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
@@ -440,8 +442,7 @@ impl Panel {
                     a => format!("{} ", a.label()),
                 };
                 let text = format!(
-                    "{}  {named}{}  {:.0}%{}",
-                    line_name(p, l.as_ref(), view.links),
+                    "{name}  {named}{}  {:.0}%{}",
                     sum.value
                         .map(|r| model::rtt_text(r as f64))
                         .unwrap_or("—".into()),
@@ -465,58 +466,47 @@ impl Panel {
         }
     }
 
-    /// Every (Link, Probe) the latency graph draws: one line per Link by default, or the
-    /// picked Link's.
-    fn latency_lines(&self, h: &History, all: bool) -> Vec<(Option<LinkId>, Probe)> {
-        let mut v: Vec<(Option<LinkId>, Probe)> = h
-            .series_keys()
+    /// The (Link, Probe)s with results in the shown range, of the picked Link when one is.
+    fn latency_keys(&self, view: &View, all: bool) -> Vec<(Option<LinkId>, Probe)> {
+        let mut v: Vec<(Option<LinkId>, Probe)> = view
+            .history
+            .probe_keys(self.range.history(), view.now)
             .into_iter()
             .filter(|(l, _)| self.link.is_none() || *l == self.link)
-            .filter(|(_, p)| {
-                if all {
-                    true
-                } else {
-                    p.protocol == model::Protocol::Icmp
-                }
-            })
+            .filter(|(_, p)| all || p.protocol == model::Protocol::Icmp)
             .collect();
-        v.sort_by_key(|(l, p)| {
-            (
-                p.target.to_string(),
-                p.protocol.to_string(),
-                l.as_ref() != h.followed(),
-                l.clone(),
-            )
-        });
+        v.sort_by_key(|(l, p)| (p.target.to_string(), p.protocol.to_string(), l.clone()));
         v
     }
 
-    /// Where the followed Link changed, on ranges drawn from Raw (spec `rules/history.md`).
-    fn link_markers(&self, view: &View) -> Vec<f64> {
+    /// When the followed Link changed, and to which, on ranges drawn from Raw (spec
+    /// `rules/history.md`). The first entry is the Link History started on, not a change.
+    fn link_markers(&self, view: &View) -> Vec<(f64, String)> {
         if self.range.history().source() != history::range::Source::Raw {
             return vec![];
         }
-        let changes = view.history.link_changes();
-        // The first entry is the Link History started on, not a change.
-        changes
-            .iter()
-            .skip(1)
-            .map(|(at, _)| *at as f64 - view.now as f64)
+        view.history
+            .link_changes()
+            .into_iter()
+            .map(|(at, l)| {
+                let name = l.map_or("no network".into(), |l| link_alias(&l, view.links));
+                (at as f64 - view.now as f64, name)
+            })
             .collect()
     }
 
-    /// Lets the user graph one Link, once more than one has results.
+    /// Lets the user graph one Link, once more than one has results in the shown range.
     fn link_picker(&mut self, ui: &mut Ui, view: &View) {
         let mut links: Vec<Option<LinkId>> = view
             .history
-            .series_keys()
+            .probe_keys(self.range.history(), view.now)
             .into_iter()
             .map(|(l, _)| l)
+            .chain(self.link.clone().map(Some))
             .collect();
         links.sort();
         links.dedup();
-        if links.len() < 2 {
-            self.link = None;
+        if links.len() < 2 && self.link.is_none() {
             return;
         }
         let name = |l: &Option<LinkId>| match l {
@@ -568,31 +558,57 @@ impl Panel {
         }
     }
 
-    /// The latency lines with a result in range, each with its points. A line with none, such
-    /// as a Link's identity from before a Gateway change, would only fill the legend with dashes.
-    fn drawn_latency_lines(
-        &self,
-        view: &View,
-        all: bool,
-    ) -> Vec<(Option<LinkId>, Probe, Vec<Point>)> {
-        self.latency_lines(view.history, all)
+    /// The latency lines with a result in range. With no Link picked, a Probe is one line
+    /// across every Link it ran on, since it runs on the followed Link alone (ADR 0034), with
+    /// its legend read on the followed Link. A line with no result in range would only fill the
+    /// legend with dashes.
+    fn drawn_latency_lines(&self, view: &View, all: bool) -> Vec<LatencyLine> {
+        let keys = self.latency_keys(view, all);
+        let lines: Vec<LatencyLine> = match &self.link {
+            Some(_) => keys
+                .into_iter()
+                .map(|(l, p)| LatencyLine {
+                    points: self.points(view, &[Key::Probe(l.clone(), p.clone())]),
+                    named: l.clone(),
+                    link: l,
+                    probe: p,
+                })
+                .collect(),
+            None => {
+                let mut probes: Vec<Probe> = keys.iter().map(|(_, p)| p.clone()).collect();
+                probes.dedup();
+                probes
+                    .into_iter()
+                    .map(|p| {
+                        let of: Vec<Key> = keys
+                            .iter()
+                            .filter(|(_, q)| *q == p)
+                            .map(|(l, q)| Key::Probe(l.clone(), q.clone()))
+                            .collect();
+                        LatencyLine {
+                            points: self.points(view, &of),
+                            named: None,
+                            link: view.history.followed().cloned(),
+                            probe: p,
+                        }
+                    })
+                    .collect()
+            }
+        };
+        lines
             .into_iter()
-            .map(|(l, p)| {
-                let points = self.points(view, &Key::Probe(l.clone(), p.clone()));
-                (l, p, points)
-            })
-            .filter(|(l, p, points)| {
-                points
+            .filter(|l| {
+                l.points
                     .iter()
                     .any(|g| matches!(g.state, State::Value | State::Lost))
-                    || view.history.denied_on(l.as_ref(), p, view.now)
+                    || view.history.denied_on(l.link.as_ref(), &l.probe, view.now)
             })
             .collect()
     }
 
-    fn points(&self, view: &View, key: &Key) -> Vec<Point> {
+    fn points(&self, view: &View, keys: &[Key]) -> Vec<Point> {
         view.history
-            .series(key, self.range.history(), view.now, self.graph_aggregate)
+            .series_of(keys, self.range.history(), view.now, self.graph_aggregate)
     }
 }
 
@@ -643,6 +659,14 @@ pub fn public_line(v6: bool, r: &probe::public::Reading) -> (String, bool) {
 }
 
 /// "icmp 1.1.1.1 · Wi-Fi": the Probe, and its Link's adapter when known.
+/// One latency line: its points, the Link its legend reads, and the Link in its name, if any.
+struct LatencyLine {
+    probe: Probe,
+    link: Option<LinkId>,
+    named: Option<LinkId>,
+    points: Vec<Point>,
+}
+
 fn line_name(p: &Probe, link: Option<&LinkId>, links: &[Link]) -> String {
     match link {
         Some(l) => format!("{p} · {}", link_alias(l, links)),
@@ -1143,7 +1167,7 @@ fn sparkplot(
         .iter()
         .map(|(n, c, _, p)| (n.to_string(), *c, p.as_slice()))
         .collect();
-    hover_values(shown.response, shown.inner, &lines, w, &fmt);
+    hover_values(shown.response, shown.inner, &lines, &[], w, &fmt);
 }
 
 /// The value of every line where the pointer is, in a tooltip: what was drawn there, not the
@@ -1152,6 +1176,7 @@ fn hover_values(
     response: egui::Response,
     x: Option<f64>,
     lines: &[(String, Color32, &[Point])],
+    networks: &[(f64, String)],
     w: Window,
     fmt: &dyn Fn(f64) -> String,
 ) {
@@ -1160,7 +1185,13 @@ fn hover_values(
     };
     let rows = values_at(lines, x, w.now);
     response.on_hover_ui_at_pointer(|ui| {
-        ui.label(RichText::new(ago(-x)).small().weak());
+        // Which network the lines were measured on there, since one line spans them all.
+        let on = networks.iter().rev().find(|(at, _)| *at <= x);
+        let when = match on {
+            Some((_, name)) => format!("{}  ·  {name}", ago(-x)),
+            None => ago(-x),
+        };
+        ui.label(RichText::new(when).small().weak());
         for (name, color, v) in rows {
             let text = match v {
                 Some(Shown::Value(v)) => fmt(v),
@@ -1219,7 +1250,7 @@ fn multiplot(
     ui: &mut Ui,
     id: &str,
     series: &[(String, Color32, Vec<Point>)],
-    markers: &[f64],
+    networks: &[(f64, String)],
     height: f32,
     w: Window,
 ) {
@@ -1230,7 +1261,7 @@ fn multiplot(
             unrecorded(pu, w, series.iter().map(|s| s.2.as_slice()));
             states(pu, w, series.iter().map(|s| s.2.as_slice()));
             aggregate_tag(pu, w, data_top(series.iter().map(|s| s.2.as_slice()), None));
-            for x in markers {
+            for (x, _) in networks.iter().skip(1) {
                 pu.vline(
                     egui_plot::VLine::new("Link changed", *x)
                         .color(theme::text_weak())
@@ -1269,7 +1300,7 @@ fn multiplot(
         .iter()
         .map(|(n, c, p)| (n.clone(), *c, p.as_slice()))
         .collect();
-    hover_values(shown.response, shown.inner, &lines, w, &|v| {
+    hover_values(shown.response, shown.inner, &lines, networks, w, &|v| {
         model::rtt_text(v)
     });
 }
@@ -1456,7 +1487,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_with_no_result_in_range_is_left_out() {
+    fn a_probe_is_one_line_across_links_with_results_in_range() {
         let mut h = History::open(None, config::Config::default().history_limits());
         let probe = Probe {
             target: model::Target::Addr("1.1.1.1".parse().unwrap()),
@@ -1494,12 +1525,25 @@ mod tests {
             update_busy: false,
             updates_managed: false,
         };
-        let drawn: Vec<_> = Panel::default()
-            .drawn_latency_lines(&view, true)
-            .into_iter()
-            .map(|(l, _, _)| l)
-            .collect();
-        assert_eq!(drawn, [Some(link(2))]);
+        let mut panel = Panel::default();
+        let drawn = panel.drawn_latency_lines(&view, true);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].named, None);
+        assert_eq!(drawn[0].link, Some(link(2)));
+        // Over the hour, the Probe is still one line, across both Links.
+        panel.range = Range::Hour;
+        let drawn = panel.drawn_latency_lines(&view, true);
+        assert_eq!(drawn.len(), 1);
+        let ats: Vec<u64> = drawn[0].points.iter().map(|g| g.at).collect();
+        assert!(
+            ats.contains(&(now - 600)) && ats.contains(&(now - 15)),
+            "{ats:?}"
+        );
+        // A picked Link draws its own results alone.
+        panel.link = Some(link(1));
+        let drawn = panel.drawn_latency_lines(&view, true);
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].named, Some(link(1)));
     }
 
     #[test]
