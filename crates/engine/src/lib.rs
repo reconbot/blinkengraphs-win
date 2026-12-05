@@ -327,6 +327,18 @@ struct Monitor<S> {
     next_adapters: Instant,
 }
 
+/// A just-joined Ethernet or Wi-Fi Gateway whose MAC isn't read yet would record under an
+/// identity that lasts only until it is, so it waits up to this long for the MAC; the identity
+/// with the MAC then settles as usual. Other kinds, such as a VPN, have no neighbor entry.
+const MAC_WAIT_S: f64 = 30.0;
+
+fn settle_s(l: &model::Link, settle_s: f64) -> f64 {
+    let waits = l.id.gateway.is_some()
+        && l.id.gateway_mac.is_none()
+        && matches!(l.kind, model::LinkKind::Ethernet | model::LinkKind::WiFi);
+    if waits { MAC_WAIT_S } else { settle_s }
+}
+
 impl<S: Sensors> Monitor<S> {
     fn new(config: Config, shared: Arc<Mutex<Shared>>, mut sensors: S, idle: IdleCheck) -> Self {
         // Links first, so the first Rounds already go out on them.
@@ -426,13 +438,18 @@ impl<S: Sensors> Monitor<S> {
         {
             return;
         }
-        // A Round sent with no Link went where the OS routed it: the default-route Link.
-        let link = r.link.or_else(|| {
+        // A Round sent with no Link went where the OS routed it: the default-route Link. With
+        // none, such as while a network is being joined, it is not recorded: a line of results
+        // under no network is only noise in the Panel.
+        let Some(link) = r.link.or_else(|| {
             s.links
                 .iter()
                 .find(|l| l.default_route)
                 .map(|l| l.id.clone())
-        });
+        }) else {
+            return;
+        };
+        let link = Some(link);
         s.history.record_round(link.as_ref(), &r.probes, &r.hops);
         for p in &r.denied {
             s.history.record_denied(link.as_ref(), p, r.at);
@@ -449,7 +466,7 @@ impl<S: Sensors> Monitor<S> {
             // A Link that appeared, or whose Gateway or IP versions changed, waits the
             // settle time (spec `rules/history.md`, Link settle); the others go on.
             for l in links.iter().filter(|l| !s.links.contains(l)) {
-                let settle = history::pause::link_settle(&[wall], self.settle_s);
+                let settle = history::pause::link_settle(&[wall], settle_s(l, self.settle_s));
                 self.settles.entry(l.id.clone()).or_default().extend(settle);
             }
             self.settles

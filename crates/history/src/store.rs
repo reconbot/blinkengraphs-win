@@ -396,6 +396,28 @@ impl Store {
         }
     }
 
+    /// The keys with a Row in one Archive from `from` on.
+    pub fn names_since(&self, archive: usize, from: u64) -> Vec<String> {
+        match &self.db {
+            Some(c) => c
+                .prepare_cached(
+                    "SELECT DISTINCT k.name FROM row r JOIN key k ON k.id = r.key
+                     WHERE r.archive = ?1 AND r.m >= ?2",
+                )
+                .and_then(|mut s| {
+                    s.query_map(params![archive as i64, from as i64], |r| r.get(0))
+                        .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default(),
+            None => self
+                .mem
+                .iter()
+                .filter(|((a, _), rows)| *a == archive && rows.range(from..).next().is_some())
+                .map(|((_, k), _)| k.clone())
+                .collect(),
+        }
+    }
+
     /// One Archive's Paused seconds per step from `from` on, ascending.
     pub fn paused(&self, archive: usize, from: u64) -> Vec<(u64, f64)> {
         match &self.db {

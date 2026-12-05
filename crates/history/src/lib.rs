@@ -14,7 +14,7 @@ use range::Sources;
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     net::IpAddr,
     path::Path,
 };
@@ -569,6 +569,52 @@ impl History {
     /// The points of `range` for `key` at `now`, from the range's one source (spec
     /// `rules/history.md`, Graph ranges).
     pub fn series(&self, key: &Key, range: Range, now: u64, agg: Aggregate) -> Vec<GraphPoint> {
+        self.series_of(std::slice::from_ref(key), range, now, agg)
+    }
+
+    /// Every (Link, Probe) with results in `range`, from Raw and, for longer ranges, the source
+    /// Archive; and every one the OS refused to send lately.
+    pub fn probe_keys(&self, range: Range, now: u64) -> Vec<(Option<LinkId>, Probe)> {
+        let from = range.span_s().map_or(0, |s| now.saturating_sub(s));
+        let mut keys: Vec<(Option<LinkId>, Probe)> = self
+            .raw
+            .iter()
+            .filter(|(_, v)| v.iter().any(|(at, _)| *at >= from))
+            .filter_map(|(k, _)| match k {
+                Key::Probe(l, p) => Some((l.clone(), p.clone())),
+                Key::Metric(_) | Key::LinkMetric(..) => None,
+            })
+            .collect();
+        for (l, p) in self.denied.keys() {
+            if self.denied_on(l.as_ref(), p, now) && !keys.contains(&(l.clone(), p.clone())) {
+                keys.push((l.clone(), p.clone()));
+            }
+        }
+        let level = match range.source() {
+            range::Source::Raw => return keys,
+            range::Source::A1 => 0,
+            range::Source::A2 => 1,
+            range::Source::A3 => 2,
+        };
+        for name in self.store.names_since(level, from) {
+            if let Some(Key::Probe(l, p)) = Key::from_id(&name)
+                && !keys.contains(&(l.clone(), p.clone()))
+            {
+                keys.push((l, p));
+            }
+        }
+        keys
+    }
+
+    /// One graph of several keys' results together, as if they were one key: a Probe's on every
+    /// Link it ran on. Raw results are pooled and Archive Rows merged, step by step.
+    pub fn series_of(
+        &self,
+        keys: &[Key],
+        range: Range,
+        now: u64,
+        agg: Aggregate,
+    ) -> Vec<GraphPoint> {
         // Graph no step the writer hasn't reached, so a step never reads as written but empty.
         let now = if self.clock > 0 {
             now.min(self.clock)
@@ -581,12 +627,10 @@ impl History {
             range::Source::A2 => 2,
             range::Source::A3 => 3,
         };
-        let empty = VecDeque::new();
-        let raw: Vec<(u64, Option<f32>)> = self
-            .raw
-            .get(key)
-            .unwrap_or(&empty)
+        let raw: Vec<(u64, Option<f32>)> = keys
             .iter()
+            .filter_map(|k| self.raw.get(k))
+            .flatten()
             .copied()
             .collect();
         let mut archives: [Archive; 3] = Default::default();
@@ -598,13 +642,13 @@ impl History {
                 Some(span) => now.saturating_sub(span),
                 None => 0,
             };
-            archives[level - 1] = self.archive(level - 1, key, from);
+            archives[level - 1] = self.archive_of(level - 1, keys, from);
             // Steps the source hasn't written are built from the Archives below.
             for l in (0..level - 1).rev() {
                 let from = self.cursors[l + 1]
                     .unwrap_or(0)
                     .min(now.saturating_sub(self.limits.archives[l + 1].0));
-                archives[l] = self.archive(l, key, from);
+                archives[l] = self.archive_of(l, keys, from);
             }
         }
         let src = Sources {
@@ -614,6 +658,27 @@ impl History {
             g: self.limits.grace_s,
         };
         range::graph(range, now, &src, agg)
+    }
+
+    /// Rows of `keys` in Archive `level` from `from` on, merged where they share a step.
+    fn archive_of(&self, level: usize, keys: &[Key], from: u64) -> Archive {
+        let mut out = Archive {
+            step: self.limits.archives[level].0,
+            ..Default::default()
+        };
+        let mut rows: BTreeMap<u64, archive::Row> = BTreeMap::new();
+        for k in keys {
+            let a = self.archive(level, k, from);
+            out.paused = a.paused;
+            for (m, r) in a.rows {
+                rows.entry(m).or_default().merge(&r);
+            }
+        }
+        out.rows = rows.into_iter().collect();
+        if keys.is_empty() {
+            out.paused = self.store.paused(level, from);
+        }
+        out
     }
 
     /// Rows of `key` in Archive `level` from `from` on, from the cache or the store.
@@ -1664,6 +1729,32 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].sent, rows[0].loss), (20, 0.0));
         assert_eq!((rows[1].sent, rows[1].loss), (20, 1.0));
+    }
+
+    #[test]
+    fn a_probe_draws_as_one_line_across_the_links_it_ran_on() {
+        let mut h = History::open(None, limits());
+        h.set_followed(Some(link(1)), 0);
+        feed(&mut h, 0, 600, |_| Some(5.0));
+        h.set_followed(Some(link(2)), 600);
+        feed(&mut h, 600, 1200, |_| Some(9.0));
+        assert_eq!(h.probe_keys(Range::Min1, 1200).len(), 1);
+        let keys: Vec<Key> = h
+            .probe_keys(Range::Day, 1200)
+            .into_iter()
+            .map(|(l, p)| Key::Probe(l, p))
+            .collect();
+        assert_eq!(keys.len(), 2);
+        for range in [Range::Hour, Range::Day] {
+            let line: Vec<(u64, Option<f64>)> = h
+                .series_of(&keys, range, 1200, Aggregate::Max)
+                .iter()
+                .filter(|p| p.at % 300 == 0)
+                .map(|p| (p.at, p.value))
+                .collect();
+            assert!(line.contains(&(0, Some(5.0))), "{range:?} {line:?}");
+            assert!(line.contains(&(900, Some(9.0))), "{range:?} {line:?}");
+        }
     }
 
     #[test]

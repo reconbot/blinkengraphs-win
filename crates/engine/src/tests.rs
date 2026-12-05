@@ -218,14 +218,46 @@ fn suspend_and_resume_bound_a_pause() {
 
 #[test]
 fn a_round_a_pause_cut_records_nothing() {
-    let mut m = monitor(Fake::default(), false);
+    let wired = link(1, "Ethernet", true);
+    let fake = Fake::default();
+    *fake.links.lock().unwrap() = vec![wired.clone()];
+    let mut m = monitor(fake, false);
     m.command(Command::Suspend(WALL + 0.8));
     m.round(round(WALL + 0.1, WALL + 1.1));
     m.command(Command::Resume(WALL + 10.0));
     m.round(round(WALL + 20.1, WALL + 20.2));
     let h = &m.shared.lock().unwrap().history;
-    let got = h.recent(&history::Key::Probe(None, Config::default().primary), 10);
-    assert_eq!(got, [Some(12.0)]);
+    let key = history::Key::Probe(Some(wired.id), Config::default().primary);
+    assert_eq!(h.recent(&key, 10), [Some(12.0)]);
+}
+
+#[test]
+fn a_round_with_no_link_records_nothing() {
+    let mut m = monitor(Fake::default(), false);
+    m.round(round(WALL + 0.1, WALL + 0.2));
+    assert!(m.shared.lock().unwrap().history.series_keys().is_empty());
+}
+
+#[test]
+fn a_gateway_waits_for_its_mac_before_it_records() {
+    let fake = Fake::default();
+    let links = fake.links.clone();
+    let mut m = monitor(fake, false);
+    let t0 = Instant::now();
+    m.tick(t0, WALL);
+    let mut wifi = link(2, "Wi-Fi", true);
+    wifi.id.gateway_mac = None;
+    links.lock().unwrap().push(wifi.clone());
+    for i in 1..=10 {
+        m.tick(t0 + Duration::from_secs(i), WALL + i as f64);
+    }
+    let after_settle = WALL + 10.0 + settle() + 1.0;
+    m.round(round_on(&wifi, after_settle, after_settle + 0.1));
+    let h = &m.shared.lock().unwrap().history;
+    assert!(
+        h.series_keys().is_empty(),
+        "recorded before its MAC was read"
+    );
 }
 
 #[test]
@@ -312,7 +344,7 @@ fn link(luid: u64, alias: &str, default_route: bool) -> model::Link {
         id: model::LinkId {
             luid,
             gateway: Some("192.168.1.1".parse().unwrap()),
-            gateway_mac: None,
+            gateway_mac: Some([2, 0, 0, 0, 0, luid as u8]),
         },
         alias: alias.into(),
         kind: model::LinkKind::Ethernet,
