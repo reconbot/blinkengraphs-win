@@ -192,11 +192,14 @@ fn ms(d: Duration) -> f32 {
     (d.as_secs_f64() * 1000.0) as f32
 }
 
+/// Not a loss (spec `rules/probe-group.md`, The HTTPS Probe).
+const TLS_FAILED: &str = "TLS handshake or certificate check failed";
+
 /// The answer, if one came, and whether the OS refused to send.
 fn outcome<T>(sent: Sent<T>) -> (Option<T>, bool) {
     match sent {
         Sent::Reply(t) => (Some(t), false),
-        Sent::Lost => (None, false),
+        Sent::Lost | Sent::Failed => (None, false),
         Sent::Denied => (None, true),
     }
 }
@@ -298,7 +301,15 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                     ..Default::default()
                 };
             };
-            let (answer, denied) = outcome(t.http(&url, p.timeout));
+            let sent = t.http(&url, p.timeout);
+            if sent == Sent::Failed {
+                return Reply {
+                    addr: Some(addr),
+                    error: Some(TLS_FAILED.into()),
+                    ..Default::default()
+                };
+            }
+            let (answer, denied) = outcome(sent);
             Reply {
                 addr: Some(addr),
                 rtt_ms: answer.as_ref().map(|a| ms(a.rtt)),

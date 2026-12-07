@@ -94,13 +94,15 @@ pub enum Sent<T> {
     Lost,
     /// The OS refused to send it, as a firewall does: not a loss (spec `rules/probe-stats.md`).
     Denied,
+    /// An HTTPS Probe's TLS handshake or certificate check failed: not a loss either.
+    Failed,
 }
 
 impl<T> Sent<T> {
     pub fn reply(self) -> Option<T> {
         match self {
             Sent::Reply(t) => Some(t),
-            Sent::Lost | Sent::Denied => None,
+            Sent::Lost | Sent::Denied | Sent::Failed => None,
         }
     }
 
@@ -109,6 +111,7 @@ impl<T> Sent<T> {
             Sent::Reply(t) => Sent::Reply(f(t)),
             Sent::Lost => Sent::Lost,
             Sent::Denied => Sent::Denied,
+            Sent::Failed => Sent::Failed,
         }
     }
 }

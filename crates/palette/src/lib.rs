@@ -86,10 +86,12 @@ pub enum Preset {
     Solarized,
     Hacker,
     CatppuccinLatte,
+    #[serde(rename = "windows-95")]
+    Windows95,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 11] = [
+    pub const ALL: [Preset; 12] = [
         Preset::Default,
         Preset::HighContrast,
         Preset::ColorBlind,
@@ -101,6 +103,7 @@ impl Preset {
         Preset::Solarized,
         Preset::Hacker,
         Preset::CatppuccinLatte,
+        Preset::Windows95,
     ];
 
     /// Whether the Theme has colors for `shade`; Settings offers it only for those.
@@ -121,6 +124,7 @@ impl Preset {
             Preset::Solarized => "Solarized",
             Preset::Hacker => "Hacker",
             Preset::CatppuccinLatte => "Catppuccin Latte",
+            Preset::Windows95 => "Windows 95",
         }
     }
 
@@ -143,6 +147,7 @@ impl Preset {
             Preset::Solarized => theme!("solarized"),
             Preset::Hacker => theme!("hacker"),
             Preset::CatppuccinLatte => theme!("catppuccin-latte"),
+            Preset::Windows95 => theme!("windows-95"),
         })
     }
 }

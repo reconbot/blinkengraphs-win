@@ -372,8 +372,14 @@ pub struct TargetRow {
     pub udp: Option<u16>,
     #[serde(default)]
     pub dns: bool,
+    /// A `HEAD` of `https://<target>/` (spec `rules/probe-group.md`, The HTTPS Probe).
+    #[serde(default)]
+    pub https: bool,
     #[serde(default)]
     pub trace: bool,
+    /// Names the Target in the Panel, such as "Cloudflare IPv4".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 fn second() -> u64 {
@@ -388,7 +394,9 @@ impl TargetRow {
             tcp: None,
             udp: None,
             dns: false,
+            https: false,
             trace: false,
+            label: None,
         }
     }
 
@@ -398,8 +406,52 @@ impl TargetRow {
             Protocol::Tcp(port) => self.tcp = Some(port),
             Protocol::Udp(port) => self.udp = Some(port),
             Protocol::Dns => self.dns = true,
+            Protocol::Https => self.https = true,
         }
     }
+
+    /// The row's name in the Panel: its label, else its Target.
+    pub fn name(&self) -> String {
+        self.label
+            .clone()
+            .unwrap_or_else(|| self.target.to_string())
+    }
+}
+
+/// Spec `rules/probe-group.md`, Normalizing: canonical Target text, one row per Target, and no
+/// Probe that can't work. Run on load and before save, so a hand-edited or older config can't
+/// measure a Target twice.
+pub fn normalize_targets(rows: &[TargetRow]) -> Vec<TargetRow> {
+    let mut out: Vec<TargetRow> = Vec::new();
+    for r in rows {
+        let target = Target::from(r.target.to_string().trim().to_lowercase());
+        let Some(first) = out.iter_mut().find(|o| o.target == target) else {
+            out.push(TargetRow {
+                target,
+                ..r.clone()
+            });
+            continue;
+        };
+        first.icmp |= r.icmp;
+        first.dns |= r.dns;
+        first.https |= r.https;
+        first.trace |= r.trace;
+        first.tcp = first.tcp.or(r.tcp);
+        first.udp = first.udp.or(r.udp);
+        first.label = first.label.clone().or_else(|| r.label.clone());
+    }
+    for r in &mut out {
+        match r.target {
+            // No address: DNS only.
+            Target::SystemResolver => {
+                (r.icmp, r.https, r.trace, r.tcp, r.udp) = (false, false, false, None, None);
+            }
+            // A home router's certificate can't be checked: every request would fail.
+            Target::Gateway => r.https = false,
+            Target::Addr(_) | Target::Name(_) => {}
+        }
+    }
+    out
 }
 
 impl ProbeGroup {
@@ -424,7 +476,7 @@ impl ProbeGroup {
         }
     }
 
-    /// ICMP, TCP and UDP Probes: the collection that runs every `latency_ms`.
+    /// ICMP, TCP, UDP and HTTPS Probes: the collection that runs every `latency_ms`.
     pub fn latency_probes(&self) -> Vec<Probe> {
         self.targets
             .iter()
@@ -432,7 +484,8 @@ impl ProbeGroup {
                 let icmp = t.icmp.then(|| Self::probe(t, Protocol::Icmp));
                 let tcp = t.tcp.map(|port| Self::probe(t, Protocol::Tcp(port)));
                 let udp = t.udp.map(|port| Self::probe(t, Protocol::Udp(port)));
-                [icmp, tcp, udp].into_iter().flatten()
+                let https = t.https.then(|| Self::probe(t, Protocol::Https));
+                [icmp, tcp, udp, https].into_iter().flatten()
             })
             .collect()
     }
@@ -619,6 +672,21 @@ impl Config {
             .expect("every Section configured")
     }
 
+    /// A Probe's name in the Panel: its protocol and its row's label, else its Target, such as
+    /// `https Cloudflare IPv4` (spec `rules/probe-group.md`).
+    pub fn probe_name(&self, p: &Probe) -> String {
+        let label = self
+            .groups
+            .iter()
+            .flat_map(|g| &g.targets)
+            .find(|r| r.target == p.target)
+            .and_then(|r| r.label.as_deref());
+        match label {
+            Some(l) => format!("{} {l}", p.protocol),
+            None => p.to_string(),
+        }
+    }
+
     pub fn probe_view(&self, p: &Probe) -> ProbeView {
         self.probe_views
             .get(&p.to_string())
@@ -647,6 +715,9 @@ impl Config {
                 merged.absorb_legacy(g);
             }
             self.groups = vec![merged];
+        }
+        for g in &mut self.groups {
+            g.targets = normalize_targets(&g.targets);
         }
         self.history.archive_days = self.history.archive_days.clamp(1, HistoryConfig::MAX_DAYS);
         let ram = defaults::get().history.raw_minutes as u64 * 60;
@@ -708,7 +779,11 @@ impl Config {
             fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, self.to_toml())?;
+        let mut c = self.clone();
+        for g in &mut c.groups {
+            g.targets = normalize_targets(&g.targets);
+        }
+        fs::write(&tmp, c.to_toml())?;
         fs::rename(tmp, path)
     }
 }
@@ -739,11 +814,32 @@ mod tests {
     }
 
     #[test]
+    fn loading_merges_rows_of_one_target_and_drops_gateway_https() {
+        let text = r#"
+            [[groups]]
+            name = "Default"
+            enabled = true
+            targets = [
+                { target = "gateway", icmp = true, https = true },
+                { target = " 1.1.1.1 ", icmp = true },
+                { target = "1.1.1.1", https = true, label = "Cloudflare IPv4" },
+            ]
+        "#;
+        let c = Config::parse(text).unwrap();
+        let rows = &c.groups[0].targets;
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].icmp && !rows[0].https, "gateway sends no HTTPS");
+        assert!(rows[1].icmp && rows[1].https);
+        assert_eq!(rows[1].name(), "Cloudflare IPv4");
+    }
+
+    #[test]
     fn targets_are_readable() {
         let toml = Config::default().to_toml();
         assert!(toml.contains(r#"target = "1.1.1.1""#), "{toml}");
         assert!(toml.contains(r#"target = "gateway""#));
-        assert!(toml.contains("tcp = 443"));
+        assert!(toml.contains("https = true"));
+        assert!(toml.contains(r#"label = "Cloudflare IPv4""#));
         assert!(
             !toml.contains("probes ="),
             "legacy fields are never written"

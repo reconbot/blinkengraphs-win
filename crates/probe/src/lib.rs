@@ -96,6 +96,8 @@ pub struct Round {
     pub hops: Vec<HopResult>,
     /// Probes the OS refused to send: `denied`, recorded as neither reply nor loss.
     pub denied: Vec<Probe>,
+    /// HTTPS Probes whose TLS handshake or certificate check failed: `failed`, not a loss.
+    pub failed: Vec<Probe>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -158,8 +160,10 @@ impl Prober {
         (prober, rx)
     }
 
-    /// No Probe or Hop event from the old groups arrives after this returns.
+    /// No Probe or Hop event from the old groups arrives after this returns. Names are looked
+    /// up again, as the engine calls this when the followed Link changes.
     pub fn reconfigure(&self, groups: Vec<ProbeGroup>) {
+        self.shared.resolver.expire();
         let generation = {
             let mut c = self.shared.control.lock().unwrap();
             c.generation += 1;
@@ -288,7 +292,14 @@ impl Ticker {
         }
         let start = model::now_f64();
         let at = start as u64;
-        let results: Mutex<(Vec<ProbeResult>, Vec<HopResult>, Vec<Probe>)> = Mutex::default();
+        #[derive(Default)]
+        struct Results {
+            probes: Vec<ProbeResult>,
+            hops: Vec<HopResult>,
+            denied: Vec<Probe>,
+            failed: Vec<Probe>,
+        }
+        let results: Mutex<Results> = Mutex::default();
         let via = self.group.link.as_ref();
         let mut addrs: HashMap<&Target, Option<IpAddr>> = HashMap::new();
         for p in self.group.probes.iter().chain(&self.group.traces) {
@@ -312,11 +323,12 @@ impl Ticker {
         let emit_probe = |probe: &Probe, sent: Sent<Duration>| {
             let mut r = results.lock().unwrap();
             let rtt = match sent {
-                Sent::Denied => return r.2.push(probe.clone()),
+                Sent::Denied => return r.denied.push(probe.clone()),
+                Sent::Failed => return r.failed.push(probe.clone()),
                 Sent::Reply(d) => Some(d),
                 Sent::Lost => None,
             };
-            r.0.push(ProbeResult {
+            r.probes.push(ProbeResult {
                 probe: probe.clone(),
                 at,
                 rtt_ms: rtt.map(net::ms),
@@ -332,7 +344,7 @@ impl Ticker {
                     rtt_ms: h.rtt_ms,
                     reached: h.reached,
                 };
-                results.lock().unwrap().1.push(hop);
+                results.lock().unwrap().hops.push(hop);
             }
         };
 
@@ -353,6 +365,7 @@ impl Ticker {
                 let port = match probe.protocol {
                     Protocol::Tcp(port) | Protocol::Udp(port) => port,
                     Protocol::Dns => 53,
+                    Protocol::Https => 443,
                     Protocol::Icmp => continue,
                 };
                 let emit_probe = &emit_probe;
@@ -364,6 +377,10 @@ impl Ticker {
                                 .dns(via, sa, timeout, &shared.limits.dns_query_name)
                                 .map(|a| a.rtt),
                             Protocol::Udp(_) => net.udp(via, sa, timeout),
+                            Protocol::Https => match https_url(&probe.target) {
+                                Some(url) => net.http(&url, timeout).map(|a| a.rtt),
+                                None => Sent::Lost,
+                            },
                             _ => net.tcp(via, sa, timeout).map(|a| a.rtt),
                         }
                     });
@@ -404,8 +421,13 @@ impl Ticker {
                 &emit_hops,
             );
         });
-        let (probes, hops, denied) = results.into_inner().unwrap();
-        if !probes.is_empty() || !hops.is_empty() || !denied.is_empty() {
+        let Results {
+            probes,
+            hops,
+            denied,
+            failed,
+        } = results.into_inner().unwrap();
+        if !probes.is_empty() || !hops.is_empty() || !denied.is_empty() || !failed.is_empty() {
             let round = Round {
                 at,
                 start,
@@ -414,10 +436,23 @@ impl Ticker {
                 probes,
                 hops,
                 denied,
+                failed,
             };
             shared.emit(generation, Event::Round(round));
         }
     }
+}
+
+/// `https://<target>/`, an IPv6 literal in brackets (spec `rules/probe-group.md`, The HTTPS
+/// Probe). A name stays a name, so the certificate is checked against it.
+pub fn https_url(target: &Target) -> Option<http::Url> {
+    let host = match target {
+        Target::Addr(IpAddr::V6(a)) => format!("[{a}]"),
+        Target::Addr(a) => a.to_string(),
+        Target::Name(n) => n.clone(),
+        Target::Gateway | Target::SystemResolver => return None,
+    };
+    http::Url::parse(&format!("https://{host}/"))
 }
 
 /// ICMP Probes and ICMP Hop Traces go out as one batch, so a trace's TTLs and the Probes

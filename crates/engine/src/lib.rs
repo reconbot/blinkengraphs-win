@@ -454,6 +454,9 @@ impl<S: Sensors> Monitor<S> {
         for p in &r.denied {
             s.history.record_denied(link.as_ref(), p, r.at);
         }
+        for p in &r.failed {
+            s.history.record_failed(link.as_ref(), p, r.at);
+        }
     }
 
     /// Takes up the Links up now: History follows the Followed Adapter's, and the Probe Groups
