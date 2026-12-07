@@ -445,7 +445,7 @@ impl Panel {
             .enumerate()
             .map(|(i, l)| {
                 (
-                    line_name(&l.probe, l.named.as_ref(), view.links),
+                    line_name(config, &l.probe, l.named.as_ref(), view.links),
                     theme::probe(&l.probe, i),
                     l.points.clone(),
                 )
@@ -463,7 +463,7 @@ impl Panel {
         ui.horizontal_wrapped(|ui| {
             for (i, line) in lines.iter().enumerate() {
                 let (l, p) = (&line.link, &line.probe);
-                let name = line_name(p, line.named.as_ref(), view.links);
+                let name = line_name(config, p, line.named.as_ref(), view.links);
                 let v = config.probe_view(p);
                 let sum =
                     view.history
@@ -482,18 +482,30 @@ impl Panel {
                     model::Aggregate::P50 => String::new(),
                     a => format!("{} ", a.label()),
                 };
+                let failed = st.as_ref().map_or(0.0, |s| s.failed);
                 let text = format!(
-                    "{name}  {named}{}  {:.0}%{}",
+                    "{name}  {named}{}  {:.0}%{}{}",
                     sum.value
                         .map(|r| model::rtt_text(r as f64))
                         .unwrap_or("—".into()),
                     sum.loss * 100.0,
-                    st.and_then(|s| s.jitter_ms)
+                    st.as_ref()
+                        .and_then(|s| s.jitter_ms)
                         .map(|j| format!("  ±{j:.0}"))
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
+                    if failed > 0.0 {
+                        format!("  TLS failed {:.0}%", failed * 100.0)
+                    } else {
+                        String::new()
+                    }
                 );
                 dot(ui, theme::probe(p, i), 3.5);
-                ui.label(RichText::new(text).small().color(theme::probe(p, i)));
+                let label = ui.label(RichText::new(text).small().color(theme::probe(p, i)));
+                if failed > 0.0 {
+                    label.on_hover_text(
+                        "The TLS handshake or certificate check failed, as when a sign-in page answers in the server's place. Not counted as loss.",
+                    );
+                }
             }
         });
         let dns: Vec<Probe> = probes
@@ -509,8 +521,8 @@ impl Panel {
                         .history
                         .aggregate(p, view.now, v.window_secs, v.aggregate);
                     let text = format!(
-                        "DNS {}  {} {}  {:.0}%",
-                        p.target,
+                        "{}  {} {}  {:.0}%",
+                        config.probe_name(p),
                         v.aggregate.label(),
                         sum.value
                             .map(|r| model::rtt_text(r as f64))
@@ -618,7 +630,7 @@ impl Panel {
         {
             ui.add_space(8.0);
             card(ui, Section::Latency, |ui| {
-                hop_table(ui, view.history, &trace)
+                hop_table(ui, view.history, &trace, &config.probe_name(&trace))
             });
         }
         if let Some(public) = view.public {
@@ -679,6 +691,10 @@ impl Panel {
                     .iter()
                     .any(|g| matches!(g.state, State::Value | State::Lost))
                     || view.history.denied_on(l.link.as_ref(), &l.probe, view.now)
+                    || view
+                        .history
+                        .now_on(l.link.as_ref(), &l.probe, view.now)
+                        .is_some_and(|s| s.failed > 0.0)
             })
             .collect()
     }
@@ -763,10 +779,11 @@ struct LatencyLine {
     points: Vec<Point>,
 }
 
-fn line_name(p: &Probe, link: Option<&LinkId>, links: &[Link]) -> String {
+fn line_name(config: &Config, p: &Probe, link: Option<&LinkId>, links: &[Link]) -> String {
+    let name = config.probe_name(p);
     match link {
-        Some(l) => format!("{p} · {}", link_alias(l, links)),
-        None => p.to_string(),
+        Some(l) => format!("{name} · {}", link_alias(l, links)),
+        None => name,
     }
 }
 
@@ -1010,9 +1027,9 @@ fn table_row(ui: &mut Ui, cells: &[(f32, RichText)], stripe: bool) {
     });
 }
 
-fn hop_table(ui: &mut Ui, h: &History, trace: &Probe) {
+fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
     ui.label(
-        RichText::new(format!("Hop trace · {trace}"))
+        RichText::new(format!("Hop trace · {name}"))
             .color(accent(Section::Latency))
             .strong(),
     );
@@ -1720,7 +1737,7 @@ mod tests {
         let harness = egui_kittest::Harness::builder()
             .with_size(vec2(460.0, 400.0))
             .allow_missing_glyphs()
-            .build_ui(|ui| hop_table(ui, &h, &trace));
+            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
         harness.get_by_label("hops 2–3 · no reply");
         assert!(
             harness.query_by_label("2").is_none(),

@@ -672,6 +672,21 @@ impl Config {
             .expect("every Section configured")
     }
 
+    /// A Probe's name in the Panel: its protocol and its row's label, else its Target, such as
+    /// `https Cloudflare IPv4` (spec `rules/probe-group.md`).
+    pub fn probe_name(&self, p: &Probe) -> String {
+        let label = self
+            .groups
+            .iter()
+            .flat_map(|g| &g.targets)
+            .find(|r| r.target == p.target)
+            .and_then(|r| r.label.as_deref());
+        match label {
+            Some(l) => format!("{} {l}", p.protocol),
+            None => p.to_string(),
+        }
+    }
+
     pub fn probe_view(&self, p: &Probe) -> ProbeView {
         self.probe_views
             .get(&p.to_string())

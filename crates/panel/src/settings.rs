@@ -648,8 +648,10 @@ fn seconds(ui: &mut Ui, ms: &mut u64) {
     }
 }
 
-// TCP and UDP fit a checkbox and a five-digit port.
-const WIDTHS: [f32; 7] = [0.0, 32.0, 68.0, 68.0, 30.0, 34.0, 16.0];
+// Each row takes two lines, as one didn't fit the Panel: the Target, its label and the remove
+// button; then its Probes. TCP and UDP fit a checkbox and a five-digit port.
+const NAME_WIDTHS: [f32; 3] = [0.0, 150.0, 16.0];
+const WIDTHS: [f32; 7] = [0.0, 32.0, 68.0, 68.0, 30.0, 40.0, 34.0];
 
 fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>, gi: usize) {
     ui.horizontal(|ui| {
@@ -666,7 +668,7 @@ fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>
     });
     ui.add_space(4.0);
     crate::table_cells(ui, &WIDTHS, false, |i, ui| {
-        let h = ["Target", "ICMP", "TCP", "UDP", "DNS", "Trace", ""][i];
+        let h = ["", "ICMP", "TCP", "UDP", "DNS", "HTTPS", "Trace"][i];
         let text = RichText::new(h).small().weak();
         // Over the checkbox, which starts the TCP and UDP cells.
         let label = if matches!(i, 2 | 3) {
@@ -681,6 +683,11 @@ fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>
             2 => {
                 label.on_hover_text("Tick to time a TCP handshake to the port.");
             }
+            5 => {
+                label.on_hover_text(
+                    "Tick to time a request to https://<target>/: connection, TLS and the server's answer. A certificate the system doesn't trust counts as TLS failed, not as loss.",
+                );
+            }
             3 => {
                 label.on_hover_text(
                     "Tick to send a UDP datagram to the port. A closed port works: the host answers port-unreachable.",
@@ -692,43 +699,82 @@ fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>
     let mut remove = None;
     for (ri, row) in g.targets.iter_mut().enumerate() {
         ui.push_id(ri, |ui| {
+            // These can't run a Hop Trace or HTTPS: the Gateway's certificate can't be checked,
+            // and system-dns has no address.
             let traceable = !matches!(row.target, Target::Gateway | Target::SystemResolver);
-            crate::table_cells(ui, &WIDTHS, ri % 2 == 1, |i, ui| match i {
-                0 => {
-                    let mut text = row.target.to_string();
-                    let edit =
-                        ui.add(egui::TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
-                    if edit.changed() {
-                        row.target = Target::from(text.clone());
-                    }
-                    if let Some(t) = preset_popup(&edit, &text) {
-                        row.target = t;
-                        // These Targets can't run a Hop Trace.
-                        row.trace = false;
-                    }
-                }
-                1 => {
-                    ui.add(egui::Checkbox::without_text(&mut row.icmp));
-                }
-                2 => port(ui, &mut row.tcp, TCP_PORT),
-                3 => port(ui, &mut row.udp, UDP_PORT),
-                4 => {
-                    ui.add(egui::Checkbox::without_text(&mut row.dns));
-                }
-                5 => {
-                    ui.add_enabled(traceable, egui::Checkbox::without_text(&mut row.trace))
-                        .on_disabled_hover_text("Hop traces need an internet target");
-                }
-                _ => {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Remove target")
-                        .clicked()
-                    {
-                        remove = Some(ri);
-                    }
-                }
-            });
+            let fill = if ri % 2 == 1 {
+                theme::faint()
+            } else {
+                egui::Color32::TRANSPARENT
+            };
+            egui::Frame::new()
+                .fill(fill)
+                .corner_radius(4.0)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    crate::table_cells(ui, &NAME_WIDTHS, false, |i, ui| match i {
+                        0 => {
+                            let mut text = row.target.to_string();
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut text)
+                                    .hint_text("Target")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if edit.changed() {
+                                row.target = Target::from(text.clone());
+                            }
+                            if let Some(t) = preset_popup(&edit, &text) {
+                                row.target = t;
+                                row.trace = false;
+                                row.https = false;
+                            }
+                        }
+                        1 => {
+                            let mut text = row.label.clone().unwrap_or_default();
+                            let edit = egui::TextEdit::singleline(&mut text)
+                                .hint_text("Label")
+                                .desired_width(f32::INFINITY);
+                            if ui
+                                .add(edit)
+                                .on_hover_text(
+                                    "Names the target in the Panel, such as Cloudflare IPv4.",
+                                )
+                                .changed()
+                            {
+                                let t = text.trim();
+                                row.label = (!t.is_empty()).then(|| t.to_string());
+                            }
+                        }
+                        _ => {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Remove target")
+                                .clicked()
+                            {
+                                remove = Some(ri);
+                            }
+                        }
+                    });
+                    crate::table_cells(ui, &WIDTHS, false, |i, ui| match i {
+                        1 => {
+                            ui.add(egui::Checkbox::without_text(&mut row.icmp));
+                        }
+                        2 => port(ui, &mut row.tcp, TCP_PORT),
+                        3 => port(ui, &mut row.udp, UDP_PORT),
+                        4 => {
+                            ui.add(egui::Checkbox::without_text(&mut row.dns));
+                        }
+                        5 => {
+                            ui.add_enabled(traceable, egui::Checkbox::without_text(&mut row.https))
+                                .on_disabled_hover_text("HTTPS needs an internet target");
+                        }
+                        6 => {
+                            ui.add_enabled(traceable, egui::Checkbox::without_text(&mut row.trace))
+                                .on_disabled_hover_text("Hop traces need an internet target");
+                        }
+                        _ => {}
+                    });
+                });
         });
     }
     if let Some(i) = remove {

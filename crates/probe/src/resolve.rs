@@ -9,10 +9,12 @@ use std::{
 /// Spec `CONTEXT.md`, Target: a name is resolved again every 60 s and on a followed Link change.
 const REFRESH: Duration = Duration::from_secs(60);
 
+/// A name's answer, and when it was looked up: `None` once it is due again.
+type Answer = (Option<IpAddr>, Option<Instant>);
+
 #[derive(Default)]
 pub struct Resolver {
-    /// Each name's answer, and when it was looked up: `None` once it is due again.
-    cache: Mutex<HashMap<Target, (Option<IpAddr>, Option<Instant>)>>,
+    cache: Mutex<HashMap<Target, Answer>>,
 }
 
 impl Resolver {
