@@ -405,7 +405,26 @@ fn draw_hops(f: &mut Frame, area: Rect, st: &State) {
                     .add_modifier(Modifier::BOLD),
             ),
         );
-        for (n, (hop, stats)) in h.hops.iter().zip(&hop_stats).enumerate() {
+        // The hops are by TTL from 1 (spec `rules/hop-trace.md`, Silent hops).
+        let silent: Vec<(u8, bool)> = (1..)
+            .zip(&h.hops)
+            .map(|(ttl, hop)| (ttl, hop.addr.is_none()))
+            .collect();
+        for line in model::fold_silent_hops(&silent) {
+            let n = match line {
+                model::HopLine::Hop(n) => n,
+                model::HopLine::Silent { from, to } => {
+                    rows.push(
+                        Row::new(vec![format!("  {from:>2}–{to}. no reply")])
+                            .style(Style::new().add_modifier(Modifier::DIM)),
+                    );
+                    continue;
+                }
+            };
+            let Some(stats) = hop_stats.get(n) else {
+                continue;
+            };
+            let hop = &h.hops[n];
             let mut cells = vec![format!(
                 "  {:>2}. {}",
                 n + 1,
@@ -568,6 +587,35 @@ mod tests {
         assert!(s.contains("Loss%"), "{s}");
         assert!(s.contains("1. 192.168.1.1"), "{s}");
         assert!(s.contains("a add"), "{s}");
+    }
+
+    #[test]
+    fn silent_hops_in_a_row_draw_as_one_line() {
+        let o = super::super::parse(&[]).unwrap();
+        let mut st = State::new(&o, vec![(0, Host::new("1.1.1.1", Kind::Icmp))]);
+        let hop = |a: &str, reached| Some(HopAnswer::new(a.parse().unwrap(), Some(1.0), reached));
+        st.apply(Round {
+            at: 0.0,
+            replies: vec![(
+                0,
+                Reply {
+                    addr: Some("1.1.1.1".parse().unwrap()),
+                    rtt_ms: Some(10.0),
+                    path: Some(vec![
+                        hop("192.168.1.1", false),
+                        None,
+                        None,
+                        hop("1.1.1.1", true),
+                    ]),
+                    ..Default::default()
+                },
+            )],
+            records: Vec::new(),
+        });
+        let s = screen(&st, 110, 40);
+        assert!(s.contains("2–3. no reply"), "{s}");
+        assert!(s.contains("4. 1.1.1.1"), "{s}");
+        assert!(!s.contains("???"), "{s}");
     }
 
     #[test]

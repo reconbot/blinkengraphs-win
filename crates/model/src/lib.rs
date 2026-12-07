@@ -570,3 +570,77 @@ mod tests {
         assert_eq!(target_presets("gate")[0].target, Target::Gateway);
     }
 }
+
+/// One row of a hop table as shown: the hop at an index, or a run of silent hops folded into
+/// one (spec `rules/hop-trace.md`, Silent hops).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HopLine {
+    Hop(usize),
+    Silent { from: u8, to: u8 },
+}
+
+/// Folds each run of two or more consecutive silent hops, given each hop's TTL and whether it
+/// is silent (no router has answered at it), in TTL order.
+pub fn fold_silent_hops(hops: &[(u8, bool)]) -> Vec<HopLine> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < hops.len() {
+        let mut j = i;
+        while hops[i].1 && j + 1 < hops.len() && hops[j + 1].1 && hops[j + 1].0 == hops[j].0 + 1 {
+            j += 1;
+        }
+        if j > i {
+            out.push(HopLine::Silent {
+                from: hops[i].0,
+                to: hops[j].0,
+            });
+        } else {
+            out.push(HopLine::Hop(i));
+        }
+        i = j + 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod hop_line_tests {
+    use super::*;
+
+    /// The cases of spec `vectors/hop-display`, until the pinned spec carries them.
+    #[test]
+    fn runs_of_silent_hops_fold_and_a_lone_one_stays() {
+        let s = |from, to| HopLine::Silent { from, to };
+        let hops = |v: &[(u8, bool)]| fold_silent_hops(v);
+        assert_eq!(
+            hops(&[(1, false), (2, true), (3, true), (4, false), (5, false)]),
+            [HopLine::Hop(0), s(2, 3), HopLine::Hop(3), HopLine::Hop(4)]
+        );
+        assert_eq!(
+            hops(&[(1, false), (2, true), (3, false)]),
+            [HopLine::Hop(0), HopLine::Hop(1), HopLine::Hop(2)]
+        );
+        let tail: Vec<(u8, bool)> = std::iter::once((1, false))
+            .chain((2..=30).map(|t| (t, true)))
+            .collect();
+        assert_eq!(hops(&tail), [HopLine::Hop(0), s(2, 30)]);
+        assert_eq!(
+            hops(&[
+                (1, true),
+                (2, true),
+                (3, false),
+                (4, true),
+                (5, false),
+                (6, true),
+                (7, true),
+                (8, true)
+            ]),
+            [
+                s(1, 2),
+                HopLine::Hop(2),
+                HopLine::Hop(3),
+                HopLine::Hop(4),
+                s(6, 8)
+            ]
+        );
+    }
+}
