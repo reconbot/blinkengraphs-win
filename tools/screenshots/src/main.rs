@@ -128,6 +128,7 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
     let targets = [
         ("isp-loss", Tab::Overview, Range::Min1),
         ("upload-saturation", Tab::Overview, Range::Min1),
+        ("upload-saturation", Tab::System, Range::Min1),
         ("isp-loss", Tab::Network, Range::Min1),
         ("isp-loss", Tab::Network, Range::Hour),
         ("idle", Tab::Settings, Range::Min1),
