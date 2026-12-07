@@ -50,6 +50,7 @@ pub enum Action {
 pub enum Tab {
     #[default]
     Overview,
+    System,
     Network,
     Settings,
 }
@@ -181,6 +182,7 @@ impl Panel {
                 }
                 scroll.show(ui, |ui| match self.tab {
                     Tab::Overview => self.overview(ui, view, config),
+                    Tab::System => self.system(ui, view, config),
                     Tab::Network => self.network(ui, view, config),
                     Tab::Settings => {
                         let mut asked = settings::Asked::default();
@@ -213,6 +215,7 @@ impl Panel {
                 for (tab, label) in [
                     (Tab::Settings, "Settings"),
                     (Tab::Network, "Network"),
+                    (Tab::System, "System"),
                     (Tab::Overview, "Overview"),
                 ] {
                     if ui.selectable_label(self.tab == tab, label).clicked() {
@@ -233,50 +236,74 @@ impl Panel {
                 for r in Range::ALL {
                     ui.selectable_value(&mut self.range, r, r.label());
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.link_picker(ui, view)
-                });
+                // Links carry the network's graphs, not the machine's.
+                if self.tab != Tab::System {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.link_picker(ui, view)
+                    });
+                }
             });
         }
     }
 
+    /// Every Section's graphs at a glance; the details are on System and Network.
     fn overview(&mut self, ui: &mut Ui, view: &View, config: &Config) {
-        let s = view.history.last_sample();
-        let shown: Vec<(Section, Vec<Metric>)> = [
-            Section::Cpu,
-            Section::Memory,
-            Section::Network,
-            Section::Disk,
-        ]
-        .into_iter()
-        .map(|section| {
-            (
-                section,
-                SectionConfig::metrics(&config.section(section).panel),
-            )
-        })
-        .filter(|(_, m)| !m.is_empty())
-        .collect();
-        // Two independent columns, so a short card doesn't leave a gap beside a tall one.
-        if !shown.is_empty() {
-            ui.columns(2, |cols| {
-                for (i, (section, plotted)) in shown.iter().enumerate() {
-                    let col = &mut cols[i % 2];
-                    card(col, *section, |ui| {
-                        self.section_card(ui, view, *section, plotted, s)
-                    });
-                    col.add_space(8.0);
-                }
-            });
-        }
+        self.section_cards(
+            ui,
+            view,
+            config,
+            &[
+                Section::Cpu,
+                Section::Memory,
+                Section::Network,
+                Section::Disk,
+            ],
+        );
         let ping = &config.section(Section::Latency).panel;
         if !ping.is_empty() {
             card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
                 self.latency_card(ui, view, config, false, ping)
             });
-            ui.add_space(8.0);
         }
+    }
+
+    /// The machine: CPU, memory and disk, and the processes behind them.
+    fn system(&mut self, ui: &mut Ui, view: &View, config: &Config) {
+        self.section_cards(
+            ui,
+            view,
+            config,
+            &[Section::Cpu, Section::Memory, Section::Disk],
+        );
         processes(ui, view.processes, &mut self.sort);
+    }
+
+    /// Section cards in two independent columns, so a short card doesn't leave a gap beside a
+    /// tall one. A Section with no Metric picked for the Panel is left out.
+    fn section_cards(&self, ui: &mut Ui, view: &View, config: &Config, sections: &[Section]) {
+        let s = view.history.last_sample();
+        let shown: Vec<(Section, Vec<Metric>)> = sections
+            .iter()
+            .map(|&section| {
+                (
+                    section,
+                    SectionConfig::metrics(&config.section(section).panel),
+                )
+            })
+            .filter(|(_, m)| !m.is_empty())
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        ui.columns(2, |cols| {
+            for (i, (section, plotted)) in shown.iter().enumerate() {
+                let col = &mut cols[i % 2];
+                card(col, *section, |ui| {
+                    self.section_card(ui, view, *section, plotted, s)
+                });
+                col.add_space(8.0);
+            }
+        });
     }
 
     fn section_card(
@@ -455,6 +482,31 @@ impl Panel {
                 ui.label(RichText::new(text).small().color(theme::probe(p, i)));
             }
         });
+        let dns: Vec<Probe> = probes
+            .iter()
+            .filter(|p| all && p.protocol == model::Protocol::Dns)
+            .cloned()
+            .collect();
+        if !dns.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for p in &dns {
+                    let v = config.probe_view(p);
+                    let sum = view
+                        .history
+                        .aggregate(p, view.now, v.window_secs, v.aggregate);
+                    let text = format!(
+                        "DNS {}  {} {}  {:.0}%",
+                        p.target,
+                        v.aggregate.label(),
+                        sum.value
+                            .map(|r| model::rtt_text(r as f64))
+                            .unwrap_or("—".into()),
+                        sum.loss * 100.0
+                    );
+                    ui.label(RichText::new(text).small().color(theme::text_weak()));
+                }
+            });
+        }
     }
 
     /// Throughput is the picked Link's adapter when one is picked, else the Followed Adapter's;
@@ -474,6 +526,8 @@ impl Panel {
             .into_iter()
             .filter(|(l, _)| self.link.is_none() || *l == self.link)
             .filter(|(_, p)| all || p.protocol == model::Protocol::Icmp)
+            // DNS feeds the Verdict; its lookups read as a figure, not a line.
+            .filter(|(_, p)| p.protocol != model::Protocol::Dns)
             .collect();
         v.sort_by_key(|(l, p)| (p.target.to_string(), p.protocol.to_string(), l.clone()));
         v
@@ -528,11 +582,20 @@ impl Panel {
             });
     }
 
+    /// The network: every Probe's latency, throughput, Hop Traces and the Public Address.
     fn network(&self, ui: &mut Ui, view: &View, config: &Config) {
         let all = [Readout::Ping(Ping::Latency), Readout::Ping(Ping::Loss)];
         card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
             self.latency_card(ui, view, config, true, &all)
         });
+        ui.add_space(8.0);
+        let throughput = SectionConfig::metrics(&config.section(Section::Network).panel);
+        if !throughput.is_empty() {
+            let s = view.history.last_sample();
+            card(ui, Section::Network, |ui| {
+                self.section_card(ui, view, Section::Network, &throughput, s)
+            });
+        }
         for trace in config
             .groups
             .iter()
