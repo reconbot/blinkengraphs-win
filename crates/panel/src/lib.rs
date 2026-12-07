@@ -1045,7 +1045,18 @@ fn hop_table(ui: &mut Ui, h: &History, trace: &Probe) {
         &cols.map(|(w, h)| (w, RichText::new(h).small().weak())),
         false,
     );
-    for (i, hop) in hops.iter().enumerate() {
+    let silent: Vec<(u8, bool)> = hops.iter().map(|h| (h.ttl, h.addr.is_none())).collect();
+    for (i, line) in model::fold_silent_hops(&silent).into_iter().enumerate() {
+        let hop = match line {
+            model::HopLine::Hop(n) => &hops[n],
+            model::HopLine::Silent { from, to } => {
+                let weak = |t: String| RichText::new(t).color(theme::text_weak());
+                let mut cells = cols.map(|(w, _)| (w, weak(String::new())));
+                cells[1].1 = weak(format!("hops {from}–{to} · no reply"));
+                table_row(ui, &cells, i % 2 == 1);
+                continue;
+            }
+        };
         let loss_color = if hop.loss >= 0.2 {
             theme::crit()
         } else if hop.loss > 0.0 {
@@ -1682,6 +1693,39 @@ mod tests {
         let drawn = panel.drawn_latency_lines(&view, true);
         assert_eq!(drawn.len(), 1);
         assert_eq!(drawn[0].named, Some(link(1)));
+    }
+
+    #[test]
+    fn silent_hops_in_a_row_show_as_one_row() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let trace = Probe {
+            target: model::Target::Addr("1.1.1.1".parse().unwrap()),
+            protocol: model::Protocol::Icmp,
+        };
+        for (ttl, addr) in [
+            (1, Some("192.168.1.1")),
+            (2, None),
+            (3, None),
+            (4, Some("1.1.1.1")),
+        ] {
+            h.record_hop(&model::HopResult {
+                trace: trace.clone(),
+                at: 100,
+                ttl,
+                addr: addr.map(|a| a.parse().unwrap()),
+                rtt_ms: addr.map(|_| 1.0),
+                reached: ttl == 4,
+            });
+        }
+        let harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 400.0))
+            .allow_missing_glyphs()
+            .build_ui(|ui| hop_table(ui, &h, &trace));
+        harness.get_by_label("hops 2–3 · no reply");
+        assert!(
+            harness.query_by_label("2").is_none(),
+            "silent hop 2 drew its own row"
+        );
     }
 
     #[test]
