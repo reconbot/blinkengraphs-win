@@ -1,5 +1,33 @@
 # Changelog
 
+## [6.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v5.2.0...v6.0.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ping:** `ping --json` writes log records, not its own reply objects and report.
+* **ping:** `ping --json` writes log records (ADR 0032), not its own per-reply objects and final report.
+
+### Features
+
+* **cli:** blinken, a short name for the command line ([#93](https://github.com/reconbot/blinkengraphs-win/issues/93)) ([73ad4f5](https://github.com/reconbot/blinkengraphs-win/commit/73ad4f5c6ba4e07cb5de2f81c1335ee09b8ffee8))
+* **engine:** Probes run on the followed Link alone ([#97](https://github.com/reconbot/blinkengraphs-win/issues/97)) ([71f8029](https://github.com/reconbot/blinkengraphs-win/commit/71f802941df195e3c879115eda1a8cbe51ccc7b4))
+* **panel:** draw one latency line per Probe across networks ([#105](https://github.com/reconbot/blinkengraphs-win/issues/105)) ([ade3cf1](https://github.com/reconbot/blinkengraphs-win/commit/ade3cf1343e87ce16a13c5c741d3146c3b6c010c))
+* **panel:** Settings regrouped and aligned, Quit moves into Settings, Theme hover previews the taskbar ([#89](https://github.com/reconbot/blinkengraphs-win/issues/89)) ([06df652](https://github.com/reconbot/blinkengraphs-win/commit/06df6529c30521d925218cfa2bbcae8f614f77d7))
+* **ping:** [cli.ping] settings, URI targets and reverse DNS names ([#94](https://github.com/reconbot/blinkengraphs-win/issues/94)) ([ca5e334](https://github.com/reconbot/blinkengraphs-win/commit/ca5e3344d1a839236e853b7cbb8a1fb81caadfca))
+* **ping:** log every reply and hop, replay it, and pipe records ([#95](https://github.com/reconbot/blinkengraphs-win/issues/95)) ([5d90c8e](https://github.com/reconbot/blinkengraphs-win/commit/5d90c8e8cfc144011e4cc13af8b084b169f1ab81))
+* **ping:** log what each answer said ([#96](https://github.com/reconbot/blinkengraphs-win/issues/96)) ([00d043a](https://github.com/reconbot/blinkengraphs-win/commit/00d043ac02e762b8e79d96cf684956029dff39fb))
+* **ping:** scroll the graph back in time in the TUI ([6759717](https://github.com/reconbot/blinkengraphs-win/commit/67597172fd5998d5828dace618b16b1fac9570f9))
+* **probe:** a send the OS refuses is denied, not loss ([#92](https://github.com/reconbot/blinkengraphs-win/issues/92)) ([2b28406](https://github.com/reconbot/blinkengraphs-win/commit/2b284064ffce7713a5401926adf1ef3e73458d2e))
+
+
+### Bug Fixes
+
+* **engine:** a wall-clock gap between ticks is a missed sleep ([#91](https://github.com/reconbot/blinkengraphs-win/issues/91)) ([b83af53](https://github.com/reconbot/blinkengraphs-win/commit/b83af535c384dcba91d63c9748fcbbf0710edacc))
+* **panel:** hovering Hacker in the Theme list no longer makes it jump ([#87](https://github.com/reconbot/blinkengraphs-win/issues/87)) ([00086de](https://github.com/reconbot/blinkengraphs-win/commit/00086de1157e63abb451ded23764e838c5293f2f))
+* **panel:** leave latency lines with no result in range out of the legend ([#104](https://github.com/reconbot/blinkengraphs-win/issues/104)) ([8f114fc](https://github.com/reconbot/blinkengraphs-win/commit/8f114fc7023d4cac70f7bb65cf70e698bbe6ea2a))
+* **ping:** replay what the graph saw, read long logs safely, and forget names on a new network ([#103](https://github.com/reconbot/blinkengraphs-win/issues/103)) ([a47279d](https://github.com/reconbot/blinkengraphs-win/commit/a47279d56f72065e21bc641d45e4572b034ee31b))
+
 ## [5.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v5.1.0...v5.2.0) (2026-12-03)
 
 
