@@ -132,6 +132,10 @@ pub struct History {
     /// When each Probe the OS last refused to send was refused, until it is sent again. Kept
     /// in memory only: `denied` records nothing (spec `rules/probe-stats.md`).
     denied: HashMap<(Option<LinkId>, Probe), u64>,
+    /// When each HTTPS Probe's TLS handshake or certificate check failed, oldest first, aged
+    /// out with Raw. Kept beside Raw, in memory only: a failure is not a loss, so no graph or
+    /// Archive Row counts it as one (spec `rules/probe-stats.md`).
+    failed: HashMap<(Option<LinkId>, Probe), VecDeque<u64>>,
     /// The Followed Adapter's Link, which the Verdict and Meters speak for.
     followed: Option<LinkId>,
     /// When the followed Link changed, for markers on Raw ranges.
@@ -195,6 +199,7 @@ impl History {
             pauses: store.load_pauses(since as f64),
             hops: HashMap::new(),
             denied: HashMap::new(),
+            failed: HashMap::new(),
             followed: None,
             link_changes: VecDeque::new(),
             last_sample: None,
@@ -324,6 +329,17 @@ impl History {
         }
     }
 
+    /// `probe`'s TLS handshake or certificate check failed on `link` at `at`: not a loss.
+    pub fn record_failed(&mut self, link: Option<&LinkId>, probe: &Probe, at: u64) {
+        self.maintain(at);
+        let q = self
+            .failed
+            .entry((link.cloned(), probe.clone()))
+            .or_default();
+        let i = q.iter().rposition(|t| *t <= at).map_or(0, |i| i + 1);
+        q.insert(i, at);
+    }
+
     /// The OS refused to send `probe` on `link` at `at`: neither a reply nor a loss.
     pub fn record_denied(&mut self, link: Option<&LinkId>, probe: &Probe, at: u64) {
         self.denied.insert((link.cloned(), probe.clone()), at);
@@ -423,7 +439,7 @@ impl History {
                 Key::Metric(_) | Key::LinkMetric(..) => None,
             })
             .collect();
-        for k in self.denied.keys() {
+        for k in self.denied.keys().chain(self.failed.keys()) {
             if !keys.contains(k) {
                 keys.push(k.clone());
             }
@@ -476,10 +492,20 @@ impl History {
         if self.denied_on(link, probe, now) {
             return None;
         }
-        let q = self.raw.get(&Key::Probe(link.cloned(), probe.clone()))?;
-        let results: Vec<_> = q.iter().copied().collect();
+        let key = (link.cloned(), probe.clone());
+        let results: Vec<_> = self
+            .raw
+            .get(&Key::Probe(key.0.clone(), key.1.clone()))
+            .map(|q| q.iter().copied().collect())
+            .unwrap_or_default();
+        let failures: Vec<u64> = self
+            .failed
+            .get(&key)
+            .map(|q| q.iter().copied().collect())
+            .unwrap_or_default();
         probe_stats(
             &results,
+            &failures,
             now,
             self.limits.recent_window_s,
             self.limits.raw_s,
@@ -588,6 +614,11 @@ impl History {
         for (l, p) in self.denied.keys() {
             if self.denied_on(l.as_ref(), p, now) && !keys.contains(&(l.clone(), p.clone())) {
                 keys.push((l.clone(), p.clone()));
+            }
+        }
+        for (k, q) in &self.failed {
+            if q.iter().any(|at| *at >= from) && !keys.contains(k) {
+                keys.push(k.clone());
             }
         }
         let level = match range.source() {
@@ -715,6 +746,7 @@ impl History {
         self.pauses.clear();
         self.hops.clear();
         self.denied.clear();
+        self.failed.clear();
         self.link_changes.clear();
         self.last_sample = None;
         self.unwritten.clear();
@@ -793,6 +825,12 @@ impl History {
                 q.pop_front();
             }
         }
+        for q in self.failed.values_mut() {
+            while q.front().is_some_and(|t| *t < keep) {
+                q.pop_front();
+            }
+        }
+        self.failed.retain(|_, q| !q.is_empty());
         self.pauses.retain(|p| p.end > keep as f64);
         // Keep the change that set the oldest Raw's Link, and every later one.
         while self.link_changes.len() > 1 && self.link_changes[1].0 < keep {
@@ -934,11 +972,13 @@ impl History {
     }
 }
 
-/// A Probe's stats from its `(at, rtt_ms)` results in arrival order (spec `rules/probe-stats.md`).
-/// The window is `at > now − window_s` and the baseline spans Raw, `at > now − raw_s`, both
-/// back from `now` so results from before a Pause age out. An empty window has no stats.
+/// A Probe's stats from its `(at, rtt_ms)` results in arrival order, and the `at` of each
+/// `failed` one (spec `rules/probe-stats.md`). The window is `at > now − window_s` and the
+/// baseline spans Raw, `at > now − raw_s`, both back from `now` so results from before a Pause
+/// age out. An empty window has no stats.
 pub fn probe_stats(
     results: &[(u64, Option<f32>)],
+    failures: &[u64],
     now: u64,
     window_s: u64,
     raw_s: u64,
@@ -948,7 +988,9 @@ pub fn probe_stats(
         .filter(|(t, _)| t + window_s > now)
         .map(|(_, v)| *v)
         .collect();
-    if window.is_empty() {
+    let failed = failures.iter().filter(|t| *t + window_s > now).count();
+    let total = window.len() + failed;
+    if total == 0 {
         return None;
     }
     let replies: Vec<f32> = window.iter().flatten().copied().collect();
@@ -961,7 +1003,8 @@ pub fn probe_stats(
         replies.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / (replies.len() - 1) as f32
     });
     Some(ProbeStat {
-        loss: 1.0 - replies.len() as f32 / window.len() as f32,
+        loss: 1.0 - (replies.len() + failed) as f32 / total as f32,
+        failed: failed as f32 / total as f32,
         rtt_ms: percentile(replies, 50),
         // Lowest decile: what the path does when nothing is queued, so a long congestion
         // episode can't become "normal".
@@ -1653,6 +1696,36 @@ mod tests {
         let mut all = h.series_keys();
         all.sort_by_key(|(l, _)| l.clone());
         assert_eq!(all, [(Some(wifi), probe()), (Some(eth), probe())]);
+    }
+
+    #[test]
+    fn a_failed_https_probe_is_its_own_share_and_never_drawn_as_loss() {
+        let mut h = History::open(None, limits());
+        let wifi = link(1);
+        h.set_followed(Some(wifi.clone()), 0);
+        let https = Probe {
+            target: probe().target,
+            protocol: Protocol::Https,
+        };
+        for t in 0..4 {
+            h.record_failed(Some(&wifi), &https, t);
+        }
+        let st = h.now(&https, 3).unwrap();
+        assert_eq!((st.failed, st.loss, st.rtt_ms), (1.0, 0.0, None));
+        assert!(
+            h.probe_keys(Range::Min1, 3)
+                .contains(&(Some(wifi.clone()), https.clone()))
+        );
+        let key = Key::Probe(Some(wifi.clone()), https.clone());
+        assert!(h.series(&key, Range::Min1, 3, Aggregate::P95).is_empty());
+        let r = ProbeResult {
+            probe: https.clone(),
+            at: 4,
+            rtt_ms: Some(30.0),
+        };
+        h.record_round(Some(&wifi), &[r], &[]);
+        let st = h.now(&https, 4).unwrap();
+        assert_eq!((st.failed, st.loss, st.rtt_ms), (0.8, 0.0, Some(30.0)));
     }
 
     #[test]

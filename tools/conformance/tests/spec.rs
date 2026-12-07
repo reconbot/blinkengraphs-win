@@ -58,6 +58,7 @@ fn stat(v: &Value) -> ProbeStat {
         rtt_ms: opt(&v["rtt_ms"]),
         baseline_ms: opt(&v["baseline_ms"]),
         jitter_ms: opt(&v["jitter_ms"]),
+        failed: v["failed"].as_f64().unwrap_or(0.0) as f32,
     }
 }
 
@@ -71,6 +72,7 @@ fn stat_json(st: &ProbeStat) -> Value {
         "rtt_ms": r2o(st.rtt_ms),
         "baseline_ms": r2o(st.baseline_ms),
         "jitter_ms": r2o(st.jitter_ms),
+        "failed": r2(st.failed as f64),
     })
 }
 
@@ -124,11 +126,17 @@ fn verdict() {
 #[test]
 fn probe_stats() {
     for (name, v) in vectors("probe-stats") {
-        let results: Vec<(u64, Option<f32>)> = v["results"]
-            .as_array()
-            .unwrap()
+        let all = v["results"].as_array().unwrap();
+        let failed = |r: &&Value| r["failed"].as_bool().unwrap_or(false);
+        let results: Vec<(u64, Option<f32>)> = all
             .iter()
+            .filter(|r| !failed(r))
             .map(|r| (r["at"].as_u64().unwrap(), opt(&r["rtt_ms"])))
+            .collect();
+        let failures: Vec<u64> = all
+            .iter()
+            .filter(failed)
+            .map(|r| r["at"].as_u64().unwrap())
             .collect();
         let window_s = v["window_s"].as_u64().unwrap();
         assert_eq!(
@@ -138,6 +146,7 @@ fn probe_stats() {
         );
         let got = history::probe_stats(
             &results,
+            &failures,
             v["now"].as_u64().unwrap(),
             window_s,
             v["raw_s"].as_u64().unwrap(),
@@ -147,8 +156,13 @@ fn probe_stats() {
             None => assert!(want.is_null(), "probe-stats/{name}: no stats, want {want}"),
             Some(st) => {
                 let got = stat_json(&st);
-                for k in ["loss", "rtt_ms", "baseline_ms", "jitter_ms"] {
-                    let close = match (got[k].as_f64(), want[k].as_f64()) {
+                for k in ["loss", "rtt_ms", "baseline_ms", "jitter_ms", "failed"] {
+                    // `failed` is optional, default 0.
+                    let want_k = match k {
+                        "failed" => Some(want[k].as_f64().unwrap_or(0.0)),
+                        _ => want[k].as_f64(),
+                    };
+                    let close = match (got[k].as_f64(), want_k) {
                         (Some(a), Some(b)) => (a - b).abs() <= 0.01,
                         (a, b) => a.is_none() && b.is_none(),
                     };
@@ -930,5 +944,44 @@ fn rtt_whole_ms() {
             c["rtt_ms"].as_f64().unwrap(),
             "{c}"
         );
+    }
+}
+
+#[test]
+fn probe_group_normalize() {
+    let v = load("vectors/probe-group/normalize.json");
+    for c in v["cases"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        let rows: Vec<config::TargetRow> = serde_json::from_value(c["targets"].clone()).unwrap();
+        let got: Vec<Value> = config::normalize_targets(&rows)
+            .iter()
+            .map(|r| {
+                json!({
+                    "target": r.target.to_string(), "icmp": r.icmp, "tcp": r.tcp, "udp": r.udp,
+                    "dns": r.dns, "https": r.https, "trace": r.trace, "label": r.label,
+                })
+            })
+            .collect();
+        assert_eq!(json!(got), c["expected"], "probe-group/normalize: {name}");
+    }
+}
+
+#[test]
+fn hop_display() {
+    for (name, v) in vectors("hop-display") {
+        let hops: Vec<(u8, bool)> = v["hops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| (h["ttl"].as_u64().unwrap() as u8, h["addr"].is_null()))
+            .collect();
+        let got: Vec<Value> = model::fold_silent_hops(&hops)
+            .into_iter()
+            .map(|l| match l {
+                model::HopLine::Hop(i) => json!({ "ttl": hops[i].0 }),
+                model::HopLine::Silent { from, to } => json!({ "from": from, "to": to }),
+            })
+            .collect();
+        assert_eq!(json!(got), v["expected"], "hop-display/{name}");
     }
 }

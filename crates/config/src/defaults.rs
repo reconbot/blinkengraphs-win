@@ -149,7 +149,9 @@ mod tests {
             d.probe_group
                 .targets
                 .iter()
-                .any(|t| t.target.to_string() == "9.9.9.9")
+                .any(|t| t.target.to_string() == "2606:4700:4700::1111"
+                    && t.https
+                    && t.label.as_deref() == Some("Cloudflare IPv6"))
         );
         let steps: Vec<u64> = d.history.archives.iter().map(|a| a.step_s).collect();
         assert_eq!(steps, [300, 3600, 86_400]);

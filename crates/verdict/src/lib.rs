@@ -145,8 +145,16 @@ fn network(input: &Input) -> Vec<Finding> {
             format!("Local network unstable: gateway losing {}", pct(gw_loss)),
         ));
     }
+    // A portal can intercept HTTPS but can't answer it without a certificate error, so HTTPS
+    // that fails everywhere is a portal too (spec `rules/verdict.md`, Input).
+    let https: Vec<_> = input
+        .probes
+        .iter()
+        .filter(|p| p.0.protocol == Protocol::Https && p.0.target != Target::Gateway)
+        .collect();
+    let https_portal = !https.is_empty() && https.iter().all(|p| p.1.failed >= LOSS_DOWN);
     // A portal explains Internet loss and hijacked DNS, so nothing after this would add anything.
-    if input.captive_portal {
+    if input.captive_portal || https_portal {
         out.push(warn(
             FaultDomain::CaptivePortal,
             "Sign-in page is blocking the internet".into(),
@@ -205,9 +213,9 @@ fn network(input: &Input) -> Vec<Finding> {
             .iter()
             .filter(|p| p.0.protocol == Protocol::Icmp)
             .all(|p| p.1.loss >= LOSS_DOWN);
-        let tcp_ok = internet
-            .iter()
-            .any(|p| matches!(p.0.protocol, Protocol::Tcp(_)) && p.1.loss < LOSS_WARN);
+        let tcp_ok = internet.iter().any(|p| {
+            matches!(p.0.protocol, Protocol::Tcp(_) | Protocol::Https) && p.1.loss < LOSS_WARN
+        });
         let any_icmp = internet.iter().any(|p| p.0.protocol == Protocol::Icmp);
         // Without a measured Gateway (none found, or the OS denied local network access) the LAN can't be cleared.
         let gw = if gateway.is_empty() {
@@ -426,6 +434,7 @@ mod tests {
             rtt_ms: (loss < 1.0).then_some(rtt),
             baseline_ms: Some(baseline),
             jitter_ms: None,
+            failed: 0.0,
         }
     }
 
@@ -671,6 +680,7 @@ mod tests {
             rtt_ms: None,
             baseline_ms: Some(10.0),
             jitter_ms: None,
+            failed: 0.0,
         }
     }
 }

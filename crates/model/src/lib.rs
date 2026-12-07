@@ -341,6 +341,8 @@ pub enum Protocol {
     Udp(u16),
     /// UDP DNS query on port 53.
     Dns,
+    /// A `HEAD` of `https://<target>/` on a new connection (spec `rules/probe-group.md`).
+    Https,
 }
 
 impl std::fmt::Display for Protocol {
@@ -350,6 +352,7 @@ impl std::fmt::Display for Protocol {
             Protocol::Tcp(p) => write!(f, "tcp:{p}"),
             Protocol::Udp(p) => write!(f, "udp:{p}"),
             Protocol::Dns => f.write_str("dns"),
+            Protocol::Https => f.write_str("https"),
         }
     }
 }
@@ -382,12 +385,13 @@ impl TryFrom<String> for Protocol {
         match s.as_str() {
             "icmp" => Ok(Protocol::Icmp),
             "dns" => Ok(Protocol::Dns),
+            "https" => Ok(Protocol::Https),
             _ => s
                 .strip_prefix("tcp:")
                 .and_then(|p| p.parse().ok())
                 .map(Protocol::Tcp)
                 .ok_or(format!(
-                    "unknown protocol {s:?}; expected icmp, dns or tcp:<port>"
+                    "unknown protocol {s:?}; expected icmp, dns, https or tcp:<port>"
                 )),
         }
     }
@@ -510,6 +514,9 @@ pub struct ProbeStat {
     /// 10th-percentile RTT over everything in RAM; what "normal" looks like.
     pub baseline_ms: Option<f32>,
     pub jitter_ms: Option<f32>,
+    /// The share of HTTPS results whose TLS handshake or certificate check failed: not a loss.
+    #[serde(default)]
+    pub failed: f32,
 }
 
 /// This build's version: `BLINKENGRAPHS_VERSION` when the release workflow sets it, such as

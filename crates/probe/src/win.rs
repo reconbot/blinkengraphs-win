@@ -937,7 +937,11 @@ pub fn http(url: &crate::http::Url, timeout: Duration) -> Sent<crate::transport:
     let answered = unsafe { WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) } != 0
         && unsafe { WinHttpReceiveResponse(request.0, null_mut()) } != 0;
     if !answered {
-        return Sent::Lost;
+        return if tls_failed(unsafe { GetLastError() }) {
+            Sent::Failed
+        } else {
+            Sent::Lost
+        };
     }
     let rtt = start.elapsed();
     let mut status: u32 = 0;
@@ -958,6 +962,27 @@ pub fn http(url: &crate::http::Url, timeout: Duration) -> Sent<crate::transport:
         version: http_version(request.0),
         timing: http_timing(request.0),
     })
+}
+
+/// A TLS handshake or certificate failure: `failed`, not a loss (spec `rules/probe-group.md`).
+/// WinHttpSendRequest and WinHttpReceiveResponse document SECURE_FAILURE for certificate
+/// errors; the specific codes are kept in case a build returns one. CONNECTION_ERROR is left
+/// out: a reset connection returns it too.
+/// https://learn.microsoft.com/windows/win32/winhttp/error-messages
+fn tls_failed(code: u32) -> bool {
+    use windows_sys::Win32::Networking::WinHttp::*;
+    [
+        ERROR_WINHTTP_SECURE_FAILURE,
+        ERROR_WINHTTP_SECURE_CHANNEL_ERROR,
+        ERROR_WINHTTP_SECURE_INVALID_CA,
+        ERROR_WINHTTP_SECURE_CERT_CN_INVALID,
+        ERROR_WINHTTP_SECURE_CERT_DATE_INVALID,
+        ERROR_WINHTTP_SECURE_INVALID_CERT,
+        ERROR_WINHTTP_SECURE_CERT_REVOKED,
+        ERROR_WINHTTP_SECURE_CERT_REV_FAILED,
+        ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE,
+    ]
+    .contains(&code)
 }
 
 /// HTTP/2 or 3 when WinHTTP negotiated one, else the status line's `HTTP/1.x`.

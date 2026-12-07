@@ -178,6 +178,7 @@ fn round(start: f64, end: f64) -> probe::Round {
         }],
         hops: vec![],
         denied: vec![],
+        failed: vec![],
     }
 }
 
