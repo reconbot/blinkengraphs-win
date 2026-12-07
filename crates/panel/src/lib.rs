@@ -246,9 +246,10 @@ impl Panel {
         }
     }
 
-    /// Every Section's graphs at a glance; the details are on System and Network.
+    /// Every Section's graphs at a glance; clicking one opens its details on System or
+    /// Network.
     fn overview(&mut self, ui: &mut Ui, view: &View, config: &Config) {
-        self.section_cards(
+        let mut cards = self.section_cards(
             ui,
             view,
             config,
@@ -261,9 +262,13 @@ impl Panel {
         );
         let ping = &config.section(Section::Latency).panel;
         if !ping.is_empty() {
-            card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
+            let r = card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
                 self.latency_card(ui, view, config, false, ping)
             });
+            cards.push((Section::Latency, r));
+        }
+        if let Some(tab) = clicked_card(ui, &cards).map(details_tab) {
+            self.select(tab);
         }
     }
 
@@ -280,7 +285,13 @@ impl Panel {
 
     /// Section cards in two independent columns, so a short card doesn't leave a gap beside a
     /// tall one. A Section with no Metric picked for the Panel is left out.
-    fn section_cards(&self, ui: &mut Ui, view: &View, config: &Config, sections: &[Section]) {
+    fn section_cards(
+        &self,
+        ui: &mut Ui,
+        view: &View,
+        config: &Config,
+        sections: &[Section],
+    ) -> Vec<(Section, egui::Rect)> {
         let s = view.history.last_sample();
         let shown: Vec<(Section, Vec<Metric>)> = sections
             .iter()
@@ -292,18 +303,21 @@ impl Panel {
             })
             .filter(|(_, m)| !m.is_empty())
             .collect();
+        let mut cards = Vec::new();
         if shown.is_empty() {
-            return;
+            return cards;
         }
         ui.columns(2, |cols| {
             for (i, (section, plotted)) in shown.iter().enumerate() {
                 let col = &mut cols[i % 2];
-                card(col, *section, |ui| {
+                let r = card(col, *section, |ui| {
                     self.section_card(ui, view, *section, plotted, s)
                 });
+                cards.push((*section, r));
                 col.add_space(8.0);
             }
         });
+        cards
     }
 
     fn section_card(
@@ -722,6 +736,25 @@ pub fn public_line(v6: bool, r: &probe::public::Reading) -> (String, bool) {
 }
 
 /// "icmp 1.1.1.1 · Wi-Fi": the Probe, and its Link's adapter when known.
+/// The tab that holds a Section's details.
+fn details_tab(s: Section) -> Tab {
+    match s {
+        Section::Network | Section::Latency => Tab::Network,
+        _ => Tab::System,
+    }
+}
+
+/// The card under a click, read from the pointer rather than as a widget, so the graphs
+/// beneath keep their hover readouts. A hovered card shows the hand cursor.
+fn clicked_card(ui: &Ui, cards: &[(Section, egui::Rect)]) -> Option<Section> {
+    let (pos, clicked) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked()));
+    let (s, _) = cards
+        .iter()
+        .find(|(_, r)| pos.is_some_and(|p| r.contains(p)))?;
+    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    clicked.then_some(*s)
+}
+
 /// One latency line: its points, the Link its legend reads, and the Link in its name, if any.
 struct LatencyLine {
     probe: Probe,
@@ -1453,6 +1486,7 @@ pub fn severity_dot(s: Severity) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     #[test]
     fn previewing_a_theme_keeps_the_text_layout_so_the_list_holds_still() {
@@ -1516,6 +1550,47 @@ mod tests {
         let y = top(&ctx).expect("the latency plot drew");
         // The fixture's slowest reply is about 130 ms; 8% margin on top of that is all.
         assert!(y < 1000.0, "latency axis grew to {y}");
+    }
+
+    #[test]
+    fn clicking_an_overview_graph_opens_its_tab() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let now = 1_800_000_000;
+        fixtures::populate(&mut h, &fixtures::all().remove(2), now);
+        let mut config = config::Config::default();
+        let panel = std::cell::RefCell::new(Panel::default());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 1080.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                let view = View {
+                    history: &h,
+                    findings: &[],
+                    processes: &[],
+                    adapters: &[],
+                    links: &[],
+                    public: None,
+                    now,
+                    elevated: false,
+                    config_error: None,
+                    notice: None,
+                    update: None,
+                    update_status: None,
+                    update_busy: false,
+                    updates_managed: false,
+                };
+                panel.borrow_mut().show(ui, &view, &mut config);
+            });
+        harness.run();
+        harness.get_by_label("CPU").click();
+        harness.run();
+        assert_eq!(panel.borrow().tab, Tab::System);
+        panel.borrow_mut().tab = Tab::Overview;
+        harness.run();
+        harness.get_by_label("Latency").click();
+        harness.run();
+        assert_eq!(panel.borrow().tab, Tab::Network);
     }
 
     #[test]

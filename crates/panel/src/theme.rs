@@ -116,13 +116,18 @@ pub fn window_frame() -> Frame {
     Frame::new().fill(bg()).inner_margin(Margin::same(14))
 }
 
-pub fn card(ui: &mut Ui, s: Section, body: impl FnOnce(&mut Ui)) {
+pub fn card(ui: &mut Ui, s: Section, body: impl FnOnce(&mut Ui)) -> egui::Rect {
     card_edged(ui, s, None, body)
 }
 
 /// A card whose left edge shows `edge`, as the latency card shows the Verdict's severity
 /// (spec `tokens/README.md`, The latency graph).
-pub fn card_edged(ui: &mut Ui, s: Section, edge: Option<Color32>, body: impl FnOnce(&mut Ui)) {
+pub fn card_edged(
+    ui: &mut Ui,
+    s: Section,
+    edge: Option<Color32>,
+    body: impl FnOnce(&mut Ui),
+) -> egui::Rect {
     let st = style();
     Frame::new()
         .fill(card_fill())
@@ -135,7 +140,7 @@ pub fn card_edged(ui: &mut Ui, s: Section, edge: Option<Color32>, body: impl FnO
         })
         .response
         .rect
-        .pipe(|r| {
+        .pipe(|r| -> egui::Rect {
             let p = ui.painter();
             let y = r.top() + 0.5;
             p.line_segment(
@@ -155,7 +160,8 @@ pub fn card_edged(ui: &mut Ui, s: Section, edge: Option<Color32>, body: impl FnO
                     Stroke::new(3.0, c),
                 );
             }
-        });
+            r
+        })
 }
 
 /// Segoe UI Variable when present (Windows 11), egui's bundled font otherwise.
