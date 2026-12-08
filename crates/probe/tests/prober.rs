@@ -1,4 +1,4 @@
-use model::{Probe, ProbeResult, Protocol, Target};
+use model::{Probe, ProbeResult, Target};
 use probe::{Event, Limits, ProbeGroup, Prober};
 use std::{
     net::{IpAddr, Ipv4Addr, TcpListener},
@@ -12,25 +12,21 @@ const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 fn limits() -> Limits {
     Limits {
         max_timeout: Duration::from_secs(1),
-        dns_query_name: "cloudflare.com".into(),
         max_ttl: 30,
         full_sweep_every: Duration::from_secs(30),
     }
 }
 
 fn tcp(port: u16) -> Probe {
-    Probe {
-        target: Target::Addr(LOCALHOST),
-        protocol: Protocol::Tcp(port),
-    }
+    Probe::tcp(Target::Addr(LOCALHOST), port)
 }
 
-fn group(probes: Vec<Probe>, traces: Vec<Probe>) -> ProbeGroup {
+fn group(probes: Vec<Probe>) -> ProbeGroup {
     ProbeGroup {
         name: "test".into(),
         interval: Duration::from_millis(100),
+        timeout: Duration::from_secs(1),
         probes,
-        traces,
         link: None,
     }
 }
@@ -55,7 +51,7 @@ fn drain(rx: &Receiver<Event>) {
 fn tcp_group_ticks() {
     let listener = TcpListener::bind((LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let (_prober, rx) = Prober::start(vec![group(vec![tcp(port)], vec![])], limits());
+    let (_prober, rx) = Prober::start(vec![group(vec![tcp(port)])], limits());
     let start = Instant::now();
     for _ in 0..3 {
         let r = next_probe(&rx);
@@ -69,7 +65,7 @@ fn tcp_group_ticks() {
 fn pause_stops_results() {
     let listener = TcpListener::bind((LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
-    let (prober, rx) = Prober::start(vec![group(vec![tcp(port)], vec![])], limits());
+    let (prober, rx) = Prober::start(vec![group(vec![tcp(port)])], limits());
     next_probe(&rx);
     prober.set_paused(true);
     drain(&rx);
@@ -87,9 +83,9 @@ fn reconfigure_swaps_probes() {
         a.local_addr().unwrap().port(),
         b.local_addr().unwrap().port(),
     );
-    let (prober, rx) = Prober::start(vec![group(vec![tcp(pa)], vec![])], limits());
+    let (prober, rx) = Prober::start(vec![group(vec![tcp(pa)])], limits());
     assert_eq!(next_probe(&rx).probe, tcp(pa));
-    prober.reconfigure(vec![group(vec![tcp(pb)], vec![])]);
+    prober.reconfigure(vec![group(vec![tcp(pb)])]);
     drain(&rx);
     for _ in 0..3 {
         assert_eq!(next_probe(&rx).probe, tcp(pb));
@@ -98,13 +94,10 @@ fn reconfigure_swaps_probes() {
 
 #[test]
 fn host_resolution_is_reported() {
-    let probe = Probe {
-        target: Target::Name("localhost".into()),
-        protocol: Protocol::Tcp(1),
-    };
-    let (_prober, rx) = Prober::start(vec![group(vec![probe], vec![])], limits());
+    let probe = Probe::tcp(Target::Name("localhost".into()), 1);
+    let (_prober, rx) = Prober::start(vec![group(vec![probe])], limits());
     match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
-        Event::Resolved { target, addr } => {
+        Event::Resolved { target, addr, .. } => {
             assert_eq!(target, Target::Name("localhost".into()));
             assert!(addr.is_some_and(|a| a.is_loopback()));
         }
@@ -115,12 +108,12 @@ fn host_resolution_is_reported() {
 #[cfg(windows)]
 #[test]
 fn icmp_to_localhost_replies() {
-    let icmp = Probe {
-        target: Target::Addr(LOCALHOST),
-        protocol: Protocol::Icmp,
-    };
+    let icmp = Probe::icmp(Target::Addr(LOCALHOST));
     let (_prober, rx) = Prober::start(
-        vec![group(vec![icmp.clone()], vec![icmp.clone()])],
+        vec![group(vec![
+            icmp.clone(),
+            Probe::trace(Target::Addr(LOCALHOST)),
+        ])],
         limits(),
     );
     let r = next_probe(&rx);

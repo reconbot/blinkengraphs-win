@@ -30,41 +30,35 @@ pub enum Key {
 }
 
 impl Key {
-    /// Stable across restarts: the Link is named by its NET_LUID and Gateway.
+    /// Stable across restarts: `<url>#<series>` (spec `rules/history.md`), then the Link,
+    /// named by its NET_LUID and Gateway. A network Probe's one key is its `latency`, whose
+    /// Rows count its losses too.
     fn id(&self) -> String {
+        let metric = |m: Metric| format!("{}#{}", m.url(), m.series());
         match self {
-            Key::Metric(m) => format!("metric:{m:?}"),
-            Key::Probe(None, p) => format!("probe:{p}"),
-            Key::Probe(Some(l), p) => format!("probe:{p} on {l}"),
-            Key::LinkMetric(l, m) => format!("metric:{m:?} on {l}"),
+            Key::Metric(m) => metric(*m),
+            Key::Probe(None, p) => format!("{p}#latency"),
+            Key::Probe(Some(l), p) => format!("{p}#latency on {l}"),
+            Key::LinkMetric(l, m) => format!("{} on {l}", metric(*m)),
         }
     }
 
     fn from_id(id: &str) -> Option<Key> {
-        if let Some((m, link)) = id
-            .strip_prefix("metric:")
-            .and_then(|r| r.split_once(" on "))
-        {
-            let metric = Metric::ALL.into_iter().find(|x| format!("{x:?}") == m)?;
-            return Some(Key::LinkMetric(link.parse().ok()?, metric));
-        }
-        if let Some(m) = id.strip_prefix("metric:") {
-            return Metric::ALL
-                .into_iter()
-                .find(|x| format!("{x:?}") == m)
-                .map(Key::Metric);
-        }
-        let rest = id.strip_prefix("probe:")?;
-        let (probe, link) = match rest.split_once(" on ") {
-            Some((p, l)) => (p, Some(l.parse().ok()?)),
-            None => (rest, None),
+        let (series, link) = match id.split_once(" on ") {
+            Some((s, l)) => (s, Some(l.parse::<LinkId>().ok()?)),
+            None => (id, None),
         };
-        let (protocol, target) = probe.split_once(' ')?;
-        let probe = Probe {
-            protocol: model::Protocol::try_from(protocol.to_string()).ok()?,
-            target: model::Target::from(target.to_string()),
-        };
-        Some(Key::Probe(link, probe))
+        let (url, name) = series.rsplit_once('#')?;
+        if name == "latency" {
+            return Some(Key::Probe(link, url.parse().ok()?));
+        }
+        let metric = Metric::ALL
+            .into_iter()
+            .find(|m| m.url() == url && m.series() == name)?;
+        Some(match link {
+            Some(l) => Key::LinkMetric(l, metric),
+            None => Key::Metric(metric),
+        })
     }
 }
 
@@ -132,10 +126,9 @@ pub struct History {
     /// When each Probe the OS last refused to send was refused, until it is sent again. Kept
     /// in memory only: `denied` records nothing (spec `rules/probe-stats.md`).
     denied: HashMap<(Option<LinkId>, Probe), u64>,
-    /// When each HTTPS Probe's TLS handshake or certificate check failed, oldest first, aged
-    /// out with Raw. Kept beside Raw, in memory only: a failure is not a loss, so no graph or
-    /// Archive Row counts it as one (spec `rules/probe-stats.md`).
-    failed: HashMap<(Option<LinkId>, Probe), VecDeque<u64>>,
+    /// Each Probe's interval in seconds, which widens its stats window (spec
+    /// `rules/probe-stats.md`, Stats). A Probe not listed runs every second.
+    intervals: HashMap<Probe, f64>,
     /// The Followed Adapter's Link, which the Verdict and Meters speak for.
     followed: Option<LinkId>,
     /// When the followed Link changed, for markers on Raw ranges.
@@ -199,7 +192,7 @@ impl History {
             pauses: store.load_pauses(since as f64),
             hops: HashMap::new(),
             denied: HashMap::new(),
-            failed: HashMap::new(),
+            intervals: HashMap::new(),
             followed: None,
             link_changes: VecDeque::new(),
             last_sample: None,
@@ -329,15 +322,19 @@ impl History {
         }
     }
 
-    /// `probe`'s TLS handshake or certificate check failed on `link` at `at`: not a loss.
-    pub fn record_failed(&mut self, link: Option<&LinkId>, probe: &Probe, at: u64) {
-        self.maintain(at);
-        let q = self
-            .failed
-            .entry((link.cloned(), probe.clone()))
-            .or_default();
-        let i = q.iter().rposition(|t| *t <= at).map_or(0, |i| i + 1);
-        q.insert(i, at);
+    /// Each Probe's interval in seconds, as the engine runs them.
+    pub fn set_intervals(&mut self, intervals: HashMap<Probe, f64>) {
+        self.intervals = intervals;
+    }
+
+    /// `probe`'s stats window: `max(recent_window_s, 3 × interval)`.
+    pub fn window_of(&self, probe: &Probe) -> u64 {
+        let interval = self
+            .intervals
+            .get(&probe.with_via(None))
+            .copied()
+            .unwrap_or(1.0);
+        window_s(self.limits.recent_window_s, interval)
     }
 
     /// The OS refused to send `probe` on `link` at `at`: neither a reply nor a loss.
@@ -439,7 +436,7 @@ impl History {
                 Key::Metric(_) | Key::LinkMetric(..) => None,
             })
             .collect();
-        for k in self.denied.keys().chain(self.failed.keys()) {
+        for k in self.denied.keys() {
             if !keys.contains(k) {
                 keys.push(k.clone());
             }
@@ -492,24 +489,12 @@ impl History {
         if self.denied_on(link, probe, now) {
             return None;
         }
-        let key = (link.cloned(), probe.clone());
         let results: Vec<_> = self
             .raw
-            .get(&Key::Probe(key.0.clone(), key.1.clone()))
+            .get(&Key::Probe(link.cloned(), probe.clone()))
             .map(|q| q.iter().copied().collect())
             .unwrap_or_default();
-        let failures: Vec<u64> = self
-            .failed
-            .get(&key)
-            .map(|q| q.iter().copied().collect())
-            .unwrap_or_default();
-        probe_stats(
-            &results,
-            &failures,
-            now,
-            self.limits.recent_window_s,
-            self.limits.raw_s,
-        )
+        probe_stats(&results, now, self.window_of(probe), self.limits.raw_s)
     }
 
     /// One value for `probe` over the `window_secs` back from `now`, with the share of Probes lost.
@@ -614,11 +599,6 @@ impl History {
         for (l, p) in self.denied.keys() {
             if self.denied_on(l.as_ref(), p, now) && !keys.contains(&(l.clone(), p.clone())) {
                 keys.push((l.clone(), p.clone()));
-            }
-        }
-        for (k, q) in &self.failed {
-            if q.iter().any(|at| *at >= from) && !keys.contains(k) {
-                keys.push(k.clone());
             }
         }
         let level = match range.source() {
@@ -746,7 +726,6 @@ impl History {
         self.pauses.clear();
         self.hops.clear();
         self.denied.clear();
-        self.failed.clear();
         self.link_changes.clear();
         self.last_sample = None;
         self.unwritten.clear();
@@ -825,12 +804,6 @@ impl History {
                 q.pop_front();
             }
         }
-        for q in self.failed.values_mut() {
-            while q.front().is_some_and(|t| *t < keep) {
-                q.pop_front();
-            }
-        }
-        self.failed.retain(|_, q| !q.is_empty());
         self.pauses.retain(|p| p.end > keep as f64);
         // Keep the change that set the oldest Raw's Link, and every later one.
         while self.link_changes.len() > 1 && self.link_changes[1].0 < keep {
@@ -972,13 +945,17 @@ impl History {
     }
 }
 
-/// A Probe's stats from its `(at, rtt_ms)` results in arrival order, and the `at` of each
-/// `failed` one (spec `rules/probe-stats.md`). The window is `at > now − window_s` and the
+/// A Probe's stats window: `max(recent_window_s, 3 × interval)` (spec `rules/probe-stats.md`).
+pub fn window_s(recent_window_s: u64, interval_s: f64) -> u64 {
+    recent_window_s.max((3.0 * interval_s).ceil() as u64)
+}
+
+/// A Probe's stats from its `(at, rtt_ms)` results in arrival order, `None` a failure (spec
+/// `rules/probe-stats.md`). The window is `at > now − window_s` and the
 /// baseline spans Raw, `at > now − raw_s`, both back from `now` so results from before a Pause
 /// age out. An empty window has no stats.
 pub fn probe_stats(
     results: &[(u64, Option<f32>)],
-    failures: &[u64],
     now: u64,
     window_s: u64,
     raw_s: u64,
@@ -988,8 +965,7 @@ pub fn probe_stats(
         .filter(|(t, _)| t + window_s > now)
         .map(|(_, v)| *v)
         .collect();
-    let failed = failures.iter().filter(|t| *t + window_s > now).count();
-    let total = window.len() + failed;
+    let total = window.len();
     if total == 0 {
         return None;
     }
@@ -1003,8 +979,7 @@ pub fn probe_stats(
         replies.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f32>() / (replies.len() - 1) as f32
     });
     Some(ProbeStat {
-        loss: 1.0 - (replies.len() + failed) as f32 / total as f32,
-        failed: failed as f32 / total as f32,
+        loss: 1.0 - replies.len() as f32 / total as f32,
         rtt_ms: percentile(replies, 50),
         // Lowest decile: what the path does when nothing is queued, so a long congestion
         // episode can't become "normal".
@@ -1289,7 +1264,6 @@ fn percentile(mut v: Vec<f32>, x: usize) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use model::{Protocol, Target};
 
     fn limits() -> Limits {
         Limits {
@@ -1303,10 +1277,7 @@ mod tests {
     }
 
     fn probe() -> Probe {
-        Probe {
-            target: Target::Addr("1.1.1.1".parse().unwrap()),
-            protocol: Protocol::Icmp,
-        }
+        "icmp://1.1.1.1".parse().unwrap()
     }
 
     fn key() -> Key {
@@ -1699,33 +1670,24 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_https_probe_is_its_own_share_and_never_drawn_as_loss() {
+    fn a_slow_probe_s_window_spans_three_rounds() {
         let mut h = History::open(None, limits());
         let wifi = link(1);
         h.set_followed(Some(wifi.clone()), 0);
-        let https = Probe {
-            target: probe().target,
-            protocol: Protocol::Https,
-        };
-        for t in 0..4 {
-            h.record_failed(Some(&wifi), &https, t);
+        h.set_intervals([(probe(), 20.0)].into());
+        for (at, rtt) in [(0, Some(10.0)), (20, None), (40, Some(12.0))] {
+            let r = ProbeResult {
+                probe: probe(),
+                at,
+                rtt_ms: rtt,
+            };
+            h.record_round(Some(&wifi), &[r], &[]);
         }
-        let st = h.now(&https, 3).unwrap();
-        assert_eq!((st.failed, st.loss, st.rtt_ms), (1.0, 0.0, None));
+        let st = h.now(&probe(), 40).unwrap();
         assert!(
-            h.probe_keys(Range::Min1, 3)
-                .contains(&(Some(wifi.clone()), https.clone()))
+            (st.loss - 1.0 / 3.0).abs() < 1e-6,
+            "60 s back holds all three"
         );
-        let key = Key::Probe(Some(wifi.clone()), https.clone());
-        assert!(h.series(&key, Range::Min1, 3, Aggregate::P95).is_empty());
-        let r = ProbeResult {
-            probe: https.clone(),
-            at: 4,
-            rtt_ms: Some(30.0),
-        };
-        h.record_round(Some(&wifi), &[r], &[]);
-        let st = h.now(&https, 4).unwrap();
-        assert_eq!((st.failed, st.loss, st.rtt_ms), (0.8, 0.0, Some(30.0)));
     }
 
     #[test]
@@ -1861,7 +1823,7 @@ mod tests {
         assert_eq!(export_csv(&db.0, &out).unwrap(), 2);
         let csv = std::fs::read_to_string(&out).unwrap();
         let first = csv.lines().nth(1).unwrap();
-        assert!(first.starts_with("probe:icmp 1.1.1.1,A1,"), "{first}");
+        assert!(first.starts_with("icmp://1.1.1.1#latency,A1,"), "{first}");
         assert!(first.contains(",290,10,"), "{first}");
         let _ = std::fs::remove_file(&out);
     }
@@ -1879,7 +1841,7 @@ mod tests {
         let first: serde_json::Value =
             serde_json::from_str(std::str::from_utf8(&out).unwrap().lines().next().unwrap())
                 .unwrap();
-        assert_eq!(first["series"], "probe:icmp 1.1.1.1");
+        assert_eq!(first["series"], "icmp://1.1.1.1#latency");
         assert_eq!(first["archive"], "A1");
         assert_eq!(first["unix"], t0);
         let none = |f: Filter| export(&db.0, &f, Format::Csv, &mut Vec::new()).unwrap();
@@ -1889,12 +1851,12 @@ mod tests {
         };
         assert_eq!(none(since), 1);
         let other = Filter {
-            series: vec!["metric:*".into()],
+            series: vec!["cpu://*".into()],
             ..Filter::default()
         };
         assert_eq!(none(other), 0);
         let probes = Filter {
-            series: vec!["probe:icmp *".into()],
+            series: vec!["icmp://*".into()],
             archive: Some(0),
             ..Filter::default()
         };
@@ -1919,10 +1881,10 @@ mod tests {
 
     #[test]
     fn globs() {
-        assert!(glob("probe:*", "probe:icmp 1.1.1.1"));
-        assert!(glob("*1.1.1.1*", "probe:icmp 1.1.1.1 on x"));
-        assert!(glob("metric:Cpu?usy", "metric:CpuBusy"));
-        assert!(!glob("metric:*", "probe:icmp 1.1.1.1"));
+        assert!(glob("icmp://*", "icmp://1.1.1.1#latency"));
+        assert!(glob("*1.1.1.1*", "icmp://1.1.1.1#latency on x"));
+        assert!(glob("cpu://#?usy", "cpu://#busy"));
+        assert!(!glob("cpu://*", "icmp://1.1.1.1#latency"));
         assert!(glob("*", ""));
         assert!(!glob("a*b", "acd"));
     }

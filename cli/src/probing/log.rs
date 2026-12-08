@@ -1,4 +1,4 @@
-//! The ping log: a record per reply, per traced hop and per unresolved target, as JSON Lines
+//! The probe log: a record per reply, per traced hop and per unresolved target, as JSON Lines
 //! or CSV (ADR 0032).
 
 use super::stats::{Detail, HopAnswer, Kind, PathHop, Reply};
@@ -194,6 +194,7 @@ impl Record {
                 "http_version",
                 "timing",
                 "tls",
+                "reason",
             ],
             _ => &[
                 "type",
@@ -378,25 +379,34 @@ pub fn open(path: &Path, format: Format) -> Result<std::fs::File, String> {
     Ok(f)
 }
 
-/// The target as a URL: scheme always, host lowercased, a port except for icmp, a path for
-/// http. `gateway` stays `gateway`.
+/// The target as its canonical Probe URL (spec `rules/probe.md`, Normalizing); a bare host
+/// is measured as `kind`.
 pub fn target_url(name: &str, kind: Kind) -> String {
+    if let Ok(p) = name.parse::<model::Probe>() {
+        return p.to_string();
+    }
+    // A query string the Probe URL can't take, such as `?y`, is kept as typed.
     if let Some(u) = probe::http::Url::parse(name) {
-        let scheme = if u.tls { "https" } else { "http" };
+        let (scheme, default) = if u.tls { ("https", 443) } else { ("http", 80) };
+        let port = if u.port == default {
+            String::new()
+        } else {
+            format!(":{}", u.port)
+        };
         return format!(
-            "{scheme}://{}:{}{}",
+            "{scheme}://{}{port}{}",
             bracket(&u.host.to_lowercase()),
-            u.port,
             u.path
         );
     }
     let host = bracket(&super::stats::host_of(name).to_lowercase());
-    match kind {
+    let text = match kind {
         Kind::Icmp => format!("icmp://{host}"),
         Kind::Tcp(port) => format!("tcp://{host}:{port}"),
-        Kind::Dns => format!("dns://{host}:53"),
-        Kind::Http => format!("http://{host}:80/"),
-    }
+        Kind::Dns => format!("dns://{host}"),
+        Kind::Http => format!("http://{host}/"),
+    };
+    text.parse::<model::Probe>().map_or(text, |p| p.to_string())
 }
 
 fn bracket(host: &str) -> String {
@@ -473,6 +483,8 @@ pub fn records(
         result: Some(
             if r.denied {
                 "denied"
+            } else if r.failure.is_some() {
+                "failed"
             } else if r.rtt_ms.is_some() || r.detail != Detail::None {
                 "answered"
             } else {
@@ -481,6 +493,7 @@ pub fn records(
             .into(),
         ),
         rtt_ms: r.rtt_ms.map(micros),
+        reason: r.failure.clone(),
         ..base.clone()
     };
     if kind == Kind::Dns {
@@ -629,6 +642,10 @@ pub fn replay(records: &[Record], target: &str, since_ms: u64) -> Vec<(u64, Repl
                     addr,
                     rtt_ms: r.rtt_ms.filter(|_| reached).map(|v| v as f32),
                     denied: r.result.as_deref() == Some("denied"),
+                    failure: r
+                        .reason
+                        .clone()
+                        .filter(|_| r.result.as_deref() == Some("failed")),
                     path,
                     ..Default::default()
                 },
@@ -743,12 +760,15 @@ mod tests {
             target_url("tcp://example.com:22", Kind::Tcp(22)),
             "tcp://example.com:22"
         );
-        assert_eq!(target_url("dns://1.1.1.1", Kind::Dns), "dns://1.1.1.1:53");
+        assert_eq!(target_url("dns://1.1.1.1:53", Kind::Dns), "dns://1.1.1.1");
         assert_eq!(
             target_url("https://Example.com", Kind::Http),
-            "https://example.com:443/"
+            "https://example.com/"
         );
-        assert_eq!(target_url("http://h/x?y", Kind::Http), "http://h:80/x?y");
+        assert_eq!(
+            target_url("http://h:8080/x?y", Kind::Http),
+            "http://h:8080/x?y"
+        );
         assert_eq!(
             target_url("2606:4700::1111", Kind::Icmp),
             "icmp://[2606:4700::1111]"
@@ -798,7 +818,7 @@ mod tests {
         let http = line(Kind::Http, "https://one.one.one.one/");
         assert!(http.contains(r#""port":443"#), "{http}");
         assert!(
-            http.ends_with(r#""status":null,"http_version":null,"timing":null}"#),
+            http.ends_with(r#""status":null,"http_version":null,"timing":null,"reason":null}"#),
             "{http}"
         );
         let denied = Reply {
@@ -856,7 +876,7 @@ mod tests {
             })),
         );
         assert!(
-            http.ends_with(r#""status":301,"http_version":"1.1","timing":{"dns_ms":1.0,"connect_ms":2.0,"tls_ms":null,"request_sent_ms":0.25,"first_byte_ms":3.0}}"#),
+            http.ends_with(r#""status":301,"http_version":"1.1","timing":{"dns_ms":1.0,"connect_ms":2.0,"tls_ms":null,"request_sent_ms":0.25,"first_byte_ms":3.0},"reason":null}"#),
             "{http}"
         );
         // A router's unreachable is an answer, though the host's round trip is lost.
@@ -1023,5 +1043,22 @@ mod tests {
         assert_eq!(Format::of(p("a.ndjson"), None), Ok(Format::Jsonl));
         assert_eq!(Format::of(p("a.log"), Some(Format::Csv)), Ok(Format::Csv));
         assert!(Format::of(p("a.log"), None).is_err());
+    }
+
+    #[test]
+    fn a_tls_failure_is_a_failed_reply_with_its_reason_and_replays_as_loss() {
+        let r = Reply {
+            addr: Some("1.1.1.1".parse().unwrap()),
+            failure: Some("TLS handshake or certificate check failed".into()),
+            ..Default::default()
+        };
+        let rs = records(AT, "https://1.1.1.1/", Kind::Http, &r, &cx(), || {
+            "id".into()
+        });
+        assert_eq!(rs[0].result.as_deref(), Some("failed"));
+        assert_eq!(rs[0].reason.as_deref(), r.failure.as_deref());
+        let back = replay(&rs, "https://1.1.1.1/", 0);
+        assert_eq!(back[0].1.rtt_ms, None);
+        assert_eq!(back[0].1.failure, r.failure);
     }
 }

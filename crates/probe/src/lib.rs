@@ -40,7 +40,7 @@ pub fn links() -> Vec<Link> {
     Vec::new()
 }
 
-use model::{HopResult, Link, LinkId, Probe, ProbeResult, Protocol, Target};
+use model::{Family, HopResult, Link, LinkId, Probe, ProbeResult, Scheme, Target};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
@@ -53,17 +53,15 @@ use std::{
 };
 use trace::{Hop, PathMemory};
 pub use transport::{
-    DnsAnswer, Echo, HttpAnswer, HttpTiming, Sent, SystemTransport, TcpAnswer, Transport,
+    DnsAnswer, Echo, HttpAnswer, HttpGet, HttpTiming, Sent, SystemTransport, TcpAnswer, Transport,
     icmp_status,
 };
 
 /// What every Probe Group shares, from the merged defaults (spec `defaults.json`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limits {
-    /// A Probe's timeout is its interval, capped here.
+    /// A Probe's timeout is at most this.
     pub max_timeout: Duration,
-    /// The name DNS Probes ask for.
-    pub dns_query_name: String,
     /// Hop Traces send up to this TTL...
     pub max_ttl: u8,
     /// ...and sweep all of them again this often, beyond the last known path length.
@@ -71,12 +69,14 @@ pub struct Limits {
 }
 const MIN_INTERVAL: Duration = Duration::from_millis(10);
 
+/// Probes that share an interval, a timeout and a Link, so one thread fires them together.
+/// Local and `public` Probes are not the Prober's: the engine measures those.
 #[derive(Clone, Debug)]
 pub struct ProbeGroup {
     pub name: String,
     pub interval: Duration,
+    pub timeout: Duration,
     pub probes: Vec<Probe>,
-    pub traces: Vec<Probe>,
     /// The Link every Probe leaves from, or `None` to let the OS route each one.
     pub link: Option<Link>,
 }
@@ -96,8 +96,8 @@ pub struct Round {
     pub hops: Vec<HopResult>,
     /// Probes the OS refused to send: `denied`, recorded as neither reply nor loss.
     pub denied: Vec<Probe>,
-    /// HTTPS Probes whose TLS handshake or certificate check failed: `failed`, not a loss.
-    pub failed: Vec<Probe>,
+    /// The answers of plain `http://` Probes, which the Captive-portal member reads.
+    pub http: Vec<(Probe, HttpGet)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +105,7 @@ pub enum Event {
     Round(Round),
     Resolved {
         target: Target,
+        family: Family,
         addr: Option<IpAddr>,
     },
 }
@@ -211,14 +212,16 @@ impl Shared {
         }
     }
 
-    fn resolve(&self, target: &Target) -> Option<IpAddr> {
+    fn resolve(&self, target: &Target, family: Family) -> Option<IpAddr> {
         self.resolver.resolve(
             target,
-            |t| self.net.lookup(t),
+            family,
+            |t| self.net.lookup(t, family),
             |addr| {
                 if !self.control.lock().unwrap().stopped {
                     let _ = self.tx.send(Event::Resolved {
                         target: target.clone(),
+                        family,
                         addr,
                     });
                 }
@@ -261,22 +264,36 @@ fn run(shared: &Shared, generation: u64, group: ProbeGroup) {
             }
         }
         let begin = Instant::now();
-        ticker.tick(shared, generation, interval.min(shared.limits.max_timeout));
+        let timeout = ticker
+            .group
+            .timeout
+            .min(interval)
+            .min(shared.limits.max_timeout);
+        ticker.tick(shared, generation, timeout);
         next = start + next_round(interval, begin - start);
     }
 }
 
 struct Ticker {
     group: ProbeGroup,
+    /// One per ICMP or TCP trace, in `group.probes` order.
     paths: Vec<PathMemory>,
 }
 
+fn is_trace(p: &Probe) -> bool {
+    matches!(p.scheme, Scheme::Trace { .. })
+}
+
 impl Ticker {
-    fn new(group: ProbeGroup, limits: &Limits) -> Self {
+    fn new(mut group: ProbeGroup, limits: &Limits) -> Self {
+        group
+            .probes
+            .retain(|p| !p.is_local() && p.scheme != Scheme::Public);
         Ticker {
             paths: group
-                .traces
+                .probes
                 .iter()
+                .filter(|p| is_trace(p))
                 .map(|_| PathMemory::new(limits.max_ttl, limits.full_sweep_every))
                 .collect(),
             group,
@@ -297,36 +314,36 @@ impl Ticker {
             probes: Vec<ProbeResult>,
             hops: Vec<HopResult>,
             denied: Vec<Probe>,
-            failed: Vec<Probe>,
+            http: Vec<(Probe, HttpGet)>,
         }
         let results: Mutex<Results> = Mutex::default();
         let via = self.group.link.as_ref();
-        let mut addrs: HashMap<&Target, Option<IpAddr>> = HashMap::new();
-        for p in self.group.probes.iter().chain(&self.group.traces) {
-            if !addrs.contains_key(&p.target) {
-                // A Link's Gateway is its own, not the default route's.
-                let addr = match (&p.target, via.and_then(|l| l.id.gateway)) {
-                    (Target::Gateway, Some(g)) => Some(g),
-                    _ => shared.resolve(&p.target),
-                };
-                addrs.insert(&p.target, addr);
+        let mut addrs: HashMap<&Probe, IpAddr> = HashMap::new();
+        for p in &self.group.probes {
+            // A Link's Gateway is its own, not the default route's.
+            let addr = match (&p.target, via.and_then(|l| l.id.gateway)) {
+                (Target::Gateway, Some(g)) => Some(g),
+                _ => shared.resolve(&p.target, p.family()),
+            };
+            // A name that doesn't resolve sends nothing and records nothing (spec
+            // `rules/probe.md`, Results).
+            if let Some(a) = addr {
+                addrs.insert(p, a);
             }
         }
-        // A Target whose IP version has no route, or that this Link doesn't route, is
-        // skipped: absent, not lost.
-        let reachable = |t: &Target| match addrs[t] {
-            Some(ip) => {
+        // A family with no route, or a host this Link doesn't route, is skipped: absent, not lost.
+        let reachable = |p: &Probe| {
+            addrs.get(p).is_some_and(|&ip| {
                 (if ip.is_ipv6() { v6_up } else { v4_up }) && via.is_none_or(|l| net.routes(l, ip))
-            }
-            None => true,
+            })
         };
         let emit_probe = |probe: &Probe, sent: Sent<Duration>| {
             let mut r = results.lock().unwrap();
             let rtt = match sent {
                 Sent::Denied => return r.denied.push(probe.clone()),
-                Sent::Failed => return r.failed.push(probe.clone()),
                 Sent::Reply(d) => Some(d),
-                Sent::Lost => None,
+                // A TLS failure is a failure, like a timeout (spec `rules/probe-stats.md`).
+                Sent::Lost | Sent::Failed => None,
             };
             r.probes.push(ProbeResult {
                 probe: probe.clone(),
@@ -334,63 +351,77 @@ impl Ticker {
                 rtt_ms: rtt.map(net::ms),
             });
         };
+        // A trace's own result: the host answered this Round (spec `rules/hop-trace.md`).
         let emit_hops = |trace: &Probe, hops: Vec<Hop>| {
+            let rtt = hops
+                .iter()
+                .filter(|h| h.reached)
+                .min_by_key(|h| h.ttl)
+                .and_then(|h| h.rtt_ms);
+            let mut r = results.lock().unwrap();
+            r.probes.push(ProbeResult {
+                probe: trace.clone(),
+                at,
+                rtt_ms: rtt,
+            });
             for h in hops {
-                let hop = HopResult {
+                r.hops.push(HopResult {
                     trace: trace.clone(),
                     at,
                     ttl: h.ttl,
                     addr: h.addr,
                     rtt_ms: h.rtt_ms,
                     reached: h.reached,
-                };
-                results.lock().unwrap().hops.push(hop);
+                });
             }
         };
 
-        let (icmp_paths, tcp_paths): (Vec<_>, Vec<_>) = self
-            .group
-            .traces
-            .iter()
+        let traces = self.group.probes.iter().filter(|p| is_trace(p));
+        let (icmp_paths, tcp_paths): (Vec<_>, Vec<_>) = traces
             .zip(self.paths.iter_mut())
-            .filter(|(t, _)| reachable(&t.target))
-            .partition(|(t, _)| t.protocol == Protocol::Icmp);
+            .filter(|(t, _)| reachable(t))
+            .partition(|(t, _)| t.scheme == Scheme::Trace { tcp: None });
 
         thread::scope(|s| {
             for probe in &self.group.probes {
-                if !reachable(&probe.target) {
+                if !reachable(probe) || matches!(probe.scheme, Scheme::Icmp | Scheme::Trace { .. })
+                {
                     continue;
                 }
-                let addr = addrs[&probe.target];
-                let port = match probe.protocol {
-                    Protocol::Tcp(port) | Protocol::Udp(port) => port,
-                    Protocol::Dns => 53,
-                    Protocol::Https => 443,
-                    Protocol::Icmp => continue,
-                };
+                let ip = addrs[probe];
+                let Some(port) = probe.port() else { continue };
                 let emit_probe = &emit_probe;
+                let results = &results;
                 s.spawn(move || {
-                    let sent = addr.map_or(Sent::Lost, |ip| {
-                        let sa = SocketAddr::new(ip, port);
-                        match probe.protocol {
-                            Protocol::Dns => net
-                                .dns(via, sa, timeout, &shared.limits.dns_query_name)
-                                .map(|a| a.rtt),
-                            Protocol::Udp(_) => net.udp(via, sa, timeout),
-                            Protocol::Https => match https_url(&probe.target) {
-                                Some(url) => net.http(&url, timeout).map(|a| a.rtt),
-                                None => Sent::Lost,
-                            },
-                            _ => net.tcp(via, sa, timeout).map(|a| a.rtt),
-                        }
-                    });
+                    let sa = SocketAddr::new(ip, port);
+                    let sent = match &probe.scheme {
+                        Scheme::Dns { .. } => net
+                            .dns(via, sa, timeout, &probe.dns_query().unwrap_or_default())
+                            .map(|a| a.rtt),
+                        Scheme::Http { tls: true, .. } => match url(probe) {
+                            Some(u) => net.http(&u, timeout).map(|a| a.rtt),
+                            None => Sent::Lost,
+                        },
+                        // Plain HTTP is a GET, whose answer a captive portal shows itself in.
+                        Scheme::Http { tls: false, .. } => match url(probe) {
+                            Some(u) => {
+                                let got = net.get(via, sa, &u, timeout);
+                                if let Sent::Reply(g) = got {
+                                    results.lock().unwrap().http.push((probe.clone(), g));
+                                }
+                                got.map(|g| g.rtt)
+                            }
+                            None => Sent::Lost,
+                        },
+                        _ => net.tcp(via, sa, timeout).map(|a| a.rtt),
+                    };
                     emit_probe(probe, sent);
                 });
             }
 
             for (trace, path) in tcp_paths {
-                let (Protocol::Tcp(port), Some(IpAddr::V4(ip))) =
-                    (trace.protocol, addrs[&trace.target])
+                let (Scheme::Trace { tcp: Some(port) }, Some(IpAddr::V4(ip))) =
+                    (&trace.scheme, addrs.get(trace))
                 else {
                     continue;
                 };
@@ -398,7 +429,7 @@ impl Ticker {
                 s.spawn(move || {
                     let now = Instant::now();
                     let swept = path.max_ttl(now);
-                    if let Some(hops) = net.tcp_trace(via, ip, port, swept, timeout) {
+                    if let Some(hops) = net.tcp_trace(via, *ip, *port, swept, timeout) {
                         emit_hops(trace, path.record(swept, hops, now));
                     }
                 });
@@ -408,7 +439,7 @@ impl Ticker {
                 .group
                 .probes
                 .iter()
-                .filter(|p| p.protocol == Protocol::Icmp && reachable(&p.target))
+                .filter(|p| p.scheme == Scheme::Icmp && reachable(p))
                 .collect();
             icmp_tick(
                 net,
@@ -425,9 +456,9 @@ impl Ticker {
             probes,
             hops,
             denied,
-            failed,
+            http,
         } = results.into_inner().unwrap();
-        if !probes.is_empty() || !hops.is_empty() || !denied.is_empty() || !failed.is_empty() {
+        if !probes.is_empty() || !hops.is_empty() || !denied.is_empty() {
             let round = Round {
                 at,
                 start,
@@ -436,23 +467,30 @@ impl Ticker {
                 probes,
                 hops,
                 denied,
-                failed,
+                http,
             };
             shared.emit(generation, Event::Round(round));
         }
     }
 }
 
-/// `https://<target>/`, an IPv6 literal in brackets (spec `rules/probe-group.md`, The HTTPS
-/// Probe). A name stays a name, so the certificate is checked against it.
-pub fn https_url(target: &Target) -> Option<http::Url> {
-    let host = match target {
-        Target::Addr(IpAddr::V6(a)) => format!("[{a}]"),
+/// The request an `http://` or `https://` Probe sends. A name stays a name, so the certificate
+/// is checked against it; an IP is checked against the certificate's IP addresses.
+pub fn url(p: &Probe) -> Option<http::Url> {
+    let Scheme::Http { tls, path, .. } = &p.scheme else {
+        return None;
+    };
+    let host = match &p.target {
         Target::Addr(a) => a.to_string(),
         Target::Name(n) => n.clone(),
-        Target::Gateway | Target::SystemResolver => return None,
+        _ => return None,
     };
-    http::Url::parse(&format!("https://{host}/"))
+    Some(http::Url {
+        tls: *tls,
+        host,
+        port: p.port()?,
+        path: path.clone(),
+    })
 }
 
 /// ICMP Probes and ICMP Hop Traces go out as one batch, so a trace's TTLs and the Probes
@@ -463,7 +501,7 @@ fn icmp_tick(
     via: Option<&Link>,
     probes: &[&Probe],
     traces: Vec<(&Probe, &mut PathMemory)>,
-    addrs: &HashMap<&Target, Option<IpAddr>>,
+    addrs: &HashMap<&Probe, IpAddr>,
     timeout: Duration,
     emit_probe: &impl Fn(&Probe, Sent<Duration>),
     emit_hops: &impl Fn(&Probe, Vec<Hop>),
@@ -474,38 +512,28 @@ fn icmp_tick(
     }
     let mut requests: Vec<(IpAddr, u8)> = Vec::new();
     let mut tags = Vec::new();
-    let mut unresolved = Vec::new();
     for (i, probe) in probes.iter().enumerate() {
-        match addrs[&probe.target] {
-            Some(ip) => {
-                requests.push((ip, 128));
-                tags.push(Tag::Probe(i));
-            }
-            None => unresolved.push(*probe),
-        }
+        requests.push((addrs[*probe], 128));
+        tags.push(Tag::Probe(i));
     }
     let now = Instant::now();
     let mut swept = Vec::new();
     for (i, (trace, path)) in traces.iter().enumerate() {
         let max = path.max_ttl(now);
         swept.push(max);
-        if let Some(ip) = addrs[&trace.target] {
-            for ttl in 1..=max {
-                requests.push((ip, ttl));
-                tags.push(Tag::Hop(i, ttl));
-            }
+        for ttl in 1..=max {
+            requests.push((addrs[*trace], ttl));
+            tags.push(Tag::Hop(i, ttl));
         }
     }
-    if requests.is_empty() && unresolved.is_empty() {
+    if requests.is_empty() {
         return;
     }
     let Some(replies) = net.echo(via, &requests, timeout) else {
         return;
     };
-    for probe in unresolved {
-        emit_probe(probe, Sent::Lost);
-    }
     let mut hops: Vec<Vec<Hop>> = traces.iter().map(|_| Vec::new()).collect();
+    let mut denied = vec![false; traces.len()];
     for (tag, reply) in tags.into_iter().zip(replies) {
         match tag {
             Tag::Probe(i) => emit_probe(
@@ -517,7 +545,7 @@ fn icmp_tick(
                 },
             ),
             // A hop that couldn't be sent measured nothing.
-            Tag::Hop(_, _) if reply == Sent::Denied => {}
+            Tag::Hop(i, _) if reply == Sent::Denied => denied[i] = true,
             Tag::Hop(i, ttl) => {
                 let reply = reply.reply();
                 hops[i].push(Hop {
@@ -529,9 +557,13 @@ fn icmp_tick(
             }
         }
     }
-    for (((trace, path), hops), swept) in traces.into_iter().zip(hops).zip(swept) {
+    for ((((trace, path), hops), swept), denied) in
+        traces.into_iter().zip(hops).zip(swept).zip(denied)
+    {
         if !hops.is_empty() {
             emit_hops(trace, path.record(swept, hops, now));
+        } else if denied {
+            emit_probe(trace, Sent::Denied);
         }
     }
 }

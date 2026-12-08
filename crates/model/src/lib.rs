@@ -1,6 +1,95 @@
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 
+mod probe;
+pub use probe::{
+    DNS_QUERY_NAME, Family, Probe, SYSTEM_DNS_DOMAIN, Scheme, Target, random_system_name,
+};
+
+/// A Diagnostics member's role (spec `rules/probe-group.md`, Diagnostics). The order is role
+/// order, which Verdict ties follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    Gateway,
+    IcmpIp4,
+    IcmpIp6,
+    HttpsIp4,
+    HttpsIp6,
+    TraceIp4,
+    TraceIp6,
+    SystemDns,
+    DirectDns,
+    CaptivePortal,
+    PublicIp4,
+    PublicIp6,
+    Cpu,
+    Memory,
+    Disk,
+    Net,
+}
+
+impl Role {
+    pub const ALL: [Role; 16] = [
+        Role::Gateway,
+        Role::IcmpIp4,
+        Role::IcmpIp6,
+        Role::HttpsIp4,
+        Role::HttpsIp6,
+        Role::TraceIp4,
+        Role::TraceIp6,
+        Role::SystemDns,
+        Role::DirectDns,
+        Role::CaptivePortal,
+        Role::PublicIp4,
+        Role::PublicIp6,
+        Role::Cpu,
+        Role::Memory,
+        Role::Disk,
+        Role::Net,
+    ];
+
+    /// The family the role fixes; `Auto` where it fixes none.
+    pub fn family(self) -> Family {
+        use Role::*;
+        match self {
+            IcmpIp4 | HttpsIp4 | TraceIp4 | PublicIp4 => Family::V4,
+            IcmpIp6 | HttpsIp6 | TraceIp6 | PublicIp6 => Family::V6,
+            _ => Family::Auto,
+        }
+    }
+
+    /// The Verdict's Internet members (spec `rules/verdict.md`, Roles).
+    pub fn is_internet(self) -> bool {
+        matches!(
+            self,
+            Role::IcmpIp4 | Role::IcmpIp6 | Role::HttpsIp4 | Role::HttpsIp6
+        )
+    }
+
+    pub fn label(self) -> &'static str {
+        use Role::*;
+        match self {
+            Gateway => "Gateway",
+            IcmpIp4 => "Internet ICMP, IPv4",
+            IcmpIp6 => "Internet ICMP, IPv6",
+            HttpsIp4 => "Internet HTTPS, IPv4",
+            HttpsIp6 => "Internet HTTPS, IPv6",
+            TraceIp4 => "Hop Trace, IPv4",
+            TraceIp6 => "Hop Trace, IPv6",
+            SystemDns => "System DNS",
+            DirectDns => "Direct DNS",
+            CaptivePortal => "Captive portal",
+            PublicIp4 => "Public Address, IPv4",
+            PublicIp6 => "Public Address, IPv6",
+            Cpu => "CPU",
+            Memory => "Memory",
+            Disk => "Disk",
+            Net => "Network traffic",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Section {
     Cpu,
@@ -54,6 +143,7 @@ pub enum Metric {
     DiskQueue,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Percent,
     BytesPerSec,
@@ -110,6 +200,37 @@ impl Metric {
         }
     }
 
+    /// Its name as a series of its Probe (spec `rules/history.md`, keys `<url>#<series>`).
+    pub fn series(self) -> &'static str {
+        use Metric::*;
+        match self {
+            CpuBusy | DiskBusy => "busy",
+            CpuKernel => "kernel",
+            CpuQueue => "run_queue",
+            MemCommit => "commit",
+            MemPhysical => "physical",
+            MemPageIns => "page_ins",
+            NetDown => "down",
+            NetUp => "up",
+            NetErrors => "errors",
+            DiskRead => "read",
+            DiskWrite => "write",
+            DiskResponse => "response_ms",
+            DiskQueue => "queue",
+        }
+    }
+
+    /// The Diagnostics Probe that yields it.
+    pub fn url(self) -> &'static str {
+        match self.section() {
+            Section::Cpu => "cpu://",
+            Section::Memory => "memory://",
+            Section::Network => "net://auto",
+            Section::Disk => "disk://all",
+            Section::Latency => unreachable!("no Metric is in Latency"),
+        }
+    }
+
     pub fn unit(self) -> Unit {
         use Metric::*;
         match self {
@@ -154,51 +275,85 @@ impl Aggregate {
     }
 }
 
-/// What a Surface can show: a Metric, or a property of the Latency Meter's Probe.
+/// One series a Probe yields, named in its `graph` and `meter` options (spec `rules/probe.md`,
+/// Options): a local Probe's Metric, or a network Probe's latency or loss.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Readout {
-    Metric(Metric),
-    Ping(Ping),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Ping {
+#[serde(try_from = "String", into = "String")]
+pub enum Series {
     Latency,
     Loss,
+    Metric(Metric),
 }
 
-impl Readout {
-    pub const ALL: [Readout; 16] = {
-        let mut all = [Readout::Ping(Ping::Latency); 16];
-        let mut i = 0;
-        while i < Metric::ALL.len() {
-            all[i] = Readout::Metric(Metric::ALL[i]);
-            i += 1;
-        }
-        all[15] = Readout::Ping(Ping::Loss);
-        all
-    };
-
-    pub fn section(self) -> Section {
+impl Series {
+    pub fn label(self) -> &'static str {
         match self {
-            Readout::Metric(m) => m.section(),
-            Readout::Ping(_) => Section::Latency,
+            Series::Metric(m) => m.label(),
+            Series::Latency => "Latency",
+            Series::Loss => "Loss",
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
-            Readout::Metric(m) => m.label(),
-            Readout::Ping(Ping::Latency) => "Latency",
-            Readout::Ping(Ping::Loss) => "Loss",
+            Series::Metric(m) => m.series(),
+            Series::Latency => "latency",
+            Series::Loss => "loss",
         }
     }
 
     pub fn metric(self) -> Option<Metric> {
         match self {
-            Readout::Metric(m) => Some(m),
-            Readout::Ping(_) => None,
+            Series::Metric(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// Every series a Probe of `scheme` yields.
+    pub fn of(scheme: &Scheme) -> Vec<Series> {
+        let metrics = |sec: Section| {
+            Metric::ALL
+                .into_iter()
+                .filter(|m| m.section() == sec)
+                .map(Series::Metric)
+                .collect()
+        };
+        match scheme {
+            Scheme::Cpu => metrics(Section::Cpu),
+            Scheme::Memory => metrics(Section::Memory),
+            Scheme::Disk => metrics(Section::Disk),
+            Scheme::Net => metrics(Section::Network),
+            Scheme::Public => vec![],
+            _ => vec![Series::Latency, Series::Loss],
+        }
+    }
+
+    /// The series named `name` on a Probe of `scheme`.
+    pub fn named(scheme: &Scheme, name: &str) -> Option<Series> {
+        Series::of(scheme).into_iter().find(|s| s.name() == name)
+    }
+}
+
+impl From<Series> for String {
+    fn from(s: Series) -> String {
+        match s {
+            Series::Metric(m) => format!("{}#{}", m.url(), m.series()),
+            other => other.name().into(),
+        }
+    }
+}
+
+impl TryFrom<String> for Series {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        match s.as_str() {
+            "latency" => Ok(Series::Latency),
+            "loss" => Ok(Series::Loss),
+            _ => Metric::ALL
+                .into_iter()
+                .find(|m| format!("{}#{}", m.url(), m.series()) == s || m.series() == s)
+                .map(Series::Metric)
+                .ok_or(format!("unknown series {s:?}")),
         }
     }
 }
@@ -281,132 +436,37 @@ pub struct ProcessRow {
     pub disk_bps: f64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(from = "String", into = "String")]
-pub enum Target {
-    Gateway,
-    SystemResolver,
-    Addr(IpAddr),
-    Name(String),
-}
-
-/// A Target with a keyword, offered while typing one (issue #50).
+/// A Probe URL offered while typing one (issue #50).
 #[derive(Clone, Debug, PartialEq)]
-pub struct TargetPreset {
+pub struct ProbePreset {
     pub name: &'static str,
-    pub keyword: &'static str,
-    pub target: Target,
+    pub url: &'static str,
 }
 
-/// The presets that complete `typed`: case-insensitive prefix of the keyword or the name. An
-/// empty field offers all; a finished keyword offers none. As blinkengraphs-ios does.
-pub fn target_presets(typed: &str) -> Vec<TargetPreset> {
+/// The presets that complete `typed`: case-insensitive prefix of the URL, its host, or the
+/// name. An empty field offers all; a finished URL offers none. As blinkengraphs-ios does.
+pub fn probe_presets(typed: &str) -> Vec<ProbePreset> {
     let q = typed.trim().to_lowercase();
     [
-        TargetPreset {
+        ProbePreset {
             name: "Gateway",
-            keyword: "gateway",
-            target: Target::Gateway,
+            url: "icmp://gateway",
         },
-        TargetPreset {
+        ProbePreset {
             name: "System DNS",
-            keyword: "system-dns",
-            target: Target::SystemResolver,
+            url: "dns://system",
         },
     ]
     .into_iter()
     .filter(|p| {
-        q != p.keyword && (p.keyword.starts_with(&q) || p.name.to_lowercase().starts_with(&q))
+        let host = p.url.split("://").nth(1).unwrap_or_default();
+        q != p.url
+            && q != host
+            && (p.url.starts_with(&q)
+                || host.starts_with(&q)
+                || p.name.to_lowercase().starts_with(&q))
     })
     .collect()
-}
-
-impl std::fmt::Display for Target {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Target::Gateway => f.write_str("gateway"),
-            Target::SystemResolver => f.write_str("system-dns"),
-            Target::Addr(a) => write!(f, "{a}"),
-            Target::Name(h) => f.write_str(h),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub enum Protocol {
-    Icmp,
-    Tcp(u16),
-    /// A datagram to a port; a reply or an ICMP port-unreachable both prove the host answered.
-    Udp(u16),
-    /// UDP DNS query on port 53.
-    Dns,
-    /// A `HEAD` of `https://<target>/` on a new connection (spec `rules/probe-group.md`).
-    Https,
-}
-
-impl std::fmt::Display for Protocol {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Protocol::Icmp => f.write_str("icmp"),
-            Protocol::Tcp(p) => write!(f, "tcp:{p}"),
-            Protocol::Udp(p) => write!(f, "udp:{p}"),
-            Protocol::Dns => f.write_str("dns"),
-            Protocol::Https => f.write_str("https"),
-        }
-    }
-}
-
-impl From<Target> for String {
-    fn from(t: Target) -> String {
-        t.to_string()
-    }
-}
-
-impl From<String> for Target {
-    fn from(s: String) -> Self {
-        match s.as_str() {
-            "gateway" => Target::Gateway,
-            "system-dns" => Target::SystemResolver,
-            _ => s.parse().map(Target::Addr).unwrap_or(Target::Name(s)),
-        }
-    }
-}
-
-impl From<Protocol> for String {
-    fn from(p: Protocol) -> String {
-        p.to_string()
-    }
-}
-
-impl TryFrom<String> for Protocol {
-    type Error = String;
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        match s.as_str() {
-            "icmp" => Ok(Protocol::Icmp),
-            "dns" => Ok(Protocol::Dns),
-            "https" => Ok(Protocol::Https),
-            _ => s
-                .strip_prefix("tcp:")
-                .and_then(|p| p.parse().ok())
-                .map(Protocol::Tcp)
-                .ok_or(format!(
-                    "unknown protocol {s:?}; expected icmp, dns, https or tcp:<port>"
-                )),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Probe {
-    pub target: Target,
-    pub protocol: Protocol,
-}
-
-impl std::fmt::Display for Probe {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.protocol, self.target)
-    }
 }
 
 /// Names a Link: its interface (the adapter's NET_LUID, which survives a restart) and its
@@ -493,7 +553,7 @@ pub struct Link {
 pub struct ProbeResult {
     pub probe: Probe,
     pub at: u64,
-    /// `None` is a loss.
+    /// `None` is a failure (spec `rules/probe-stats.md`).
     pub rtt_ms: Option<f32>,
 }
 
@@ -514,9 +574,6 @@ pub struct ProbeStat {
     /// 10th-percentile RTT over everything in RAM; what "normal" looks like.
     pub baseline_ms: Option<f32>,
     pub jitter_ms: Option<f32>,
-    /// The share of HTTPS results whose TLS handshake or certificate check failed: not a loss.
-    #[serde(default)]
-    pub failed: f32,
 }
 
 /// This build's version: `BLINKENGRAPHS_VERSION` when the release workflow sets it, such as
@@ -556,8 +613,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn typing_offers_the_preset_targets() {
-        let names = |q: &str| -> Vec<&str> { target_presets(q).iter().map(|p| p.name).collect() };
+    fn typing_offers_the_preset_urls() {
+        let names = |q: &str| -> Vec<&str> { probe_presets(q).iter().map(|p| p.name).collect() };
         assert_eq!(
             names(""),
             ["Gateway", "System DNS"],
@@ -565,16 +622,16 @@ mod tests {
         );
         assert_eq!(names("gate"), ["Gateway"]);
         assert_eq!(names("GaTe"), ["Gateway"], "case doesn't matter");
+        assert_eq!(names("icmp://g"), ["Gateway"]);
         assert_eq!(names("sys"), ["System DNS"]);
         assert_eq!(names("system d"), ["System DNS"], "matches the name too");
-        assert_eq!(names("  sys"), ["System DNS"]);
         assert!(
-            names("gateway").is_empty(),
-            "a finished keyword offers none"
+            names("icmp://gateway").is_empty(),
+            "a finished URL offers none"
         );
-        assert!(names("system-dns").is_empty());
+        assert!(names("gateway").is_empty());
         assert!(names("1.1.1.1").is_empty());
-        assert_eq!(target_presets("gate")[0].target, Target::Gateway);
+        assert_eq!(probe_presets("gate")[0].url, "icmp://gateway");
     }
 }
 

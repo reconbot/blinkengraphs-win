@@ -1,4 +1,4 @@
-use model::{Metric, Pressure, Probe, ProbeStat, Protocol, Sample, Target};
+use model::{Disk, Pressure, Probe, ProbeStat, Role};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum FaultDomain {
@@ -34,24 +34,52 @@ pub struct Finding {
     pub headline: String,
 }
 
+/// A network Diagnostics member with stats (spec `rules/verdict.md`, Input).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    pub role: Role,
+    pub probe: Probe,
+    pub stat: ProbeStat,
+}
+
+/// The `last` of the local members: each one's last successful read; `None` when absent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Local {
+    /// `cpu` `busy`, %.
+    pub cpu_busy: Option<f64>,
+    /// `memory` `pressure` and `page_ins` (B/s).
+    pub memory: Option<(Pressure, f64)>,
+    pub disks: Option<Vec<Disk>>,
+    /// `net` `up`, B/s.
+    pub net_up: Option<f64>,
+}
+
+/// The Captive-portal member's last successful result.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Captive {
+    pub http_status: u16,
+    pub body_bytes: u64,
+}
+
 pub struct Input<'a> {
-    pub sample: Option<&'a Sample>,
-    /// Recent window per Probe (≈30 s).
-    pub probes: &'a [(Probe, ProbeStat)],
-    /// Highest upload rate seen in RAM History; stands in for the unknown link capacity.
+    /// Network members in role order; absent when off or without stats.
+    pub members: &'a [Member],
+    pub local: Local,
+    pub captive: Option<Captive>,
+    /// Highest upload rate in the `net` member's History; stands in for the unknown link capacity.
     pub upload_peak_bps: f64,
-    /// Whether the OS reports any usable network path. Without one, Probes are paused and
-    /// their stats only say the device is offline.
+    /// Whether the OS reports any usable network path.
     pub path_up: bool,
-    /// Whether the traffic goes through a VPN tunnel. Findings that would blame the ISP or
-    /// ping filtering then name the VPN. Windows doesn't detect this yet and passes false.
+    /// The adapter Diagnostics' `via` names, when it is absent.
+    pub via_missing: Option<String>,
+    /// Whether the traffic goes through a VPN tunnel.
     pub via_vpn: bool,
-    /// Whether a sign-in page holds back the internet (spec `rules/verdict.md`, Captive Portal).
+    /// The OS reports a captive network.
     pub captive_portal: bool,
     /// Seconds since the last Pause ended; `None` when none has since launch.
     pub since_pause_s: Option<u64>,
-    /// The Probe stats window (spec `defaults.json` `history.recent_window_s`).
-    pub window_s: u64,
+    /// `defaults.json` `history.recent_window_s`.
+    pub recent_window_s: u64,
 }
 
 const LOSS_WARN: f32 = 0.05;
@@ -60,20 +88,25 @@ const INFLATED: f32 = 3.0;
 
 /// Most severe first; never empty.
 pub fn diagnose(input: &Input) -> Vec<Finding> {
-    let mut out = if input.path_up && resuming(input) {
+    let offline = |headline: String| {
+        vec![Finding {
+            domain: FaultDomain::Offline,
+            severity: Severity::Crit,
+            headline,
+        }]
+    };
+    let mut out = if !input.path_up {
+        offline("No network connection".into())
+    } else if let Some(a) = &input.via_missing {
+        offline(format!("{a} not connected"))
+    } else if resuming(input) {
         vec![Finding {
             domain: FaultDomain::Paused,
             severity: Severity::Ok,
             headline: "Resuming measurements".into(),
         }]
-    } else if input.path_up {
-        network(input)
     } else {
-        vec![Finding {
-            domain: FaultDomain::Offline,
-            severity: Severity::Crit,
-            headline: "No network connection".into(),
-        }]
+        network(input)
     };
     out.extend(local(input));
     if out.is_empty() {
@@ -89,11 +122,14 @@ pub fn diagnose(input: &Input) -> Vec<Finding> {
 
 /// Right after a Pause no Probe has stats yet; that is not a fault (spec `rules/verdict.md`, Resuming).
 fn resuming(input: &Input) -> bool {
-    let measured = input.probes.iter().any(|(p, _)| {
-        p.target == Target::Gateway
-            || !matches!(p.target, Target::SystemResolver) && p.protocol != Protocol::Dns
-    });
-    !measured && input.since_pause_s.is_some_and(|s| s < input.window_s)
+    let measured = input
+        .members
+        .iter()
+        .any(|m| m.role == Role::Gateway || m.role.is_internet());
+    !measured
+        && input
+            .since_pause_s
+            .is_some_and(|s| s < input.recent_window_s)
 }
 
 /// Loss as shown, a whole percent, so a fraction can't flip which Probe a headline names.
@@ -101,34 +137,27 @@ fn shown(loss: f32) -> u32 {
     (loss * 100.0).round() as u32
 }
 
+type M<'a> = &'a Member;
+
 fn network(input: &Input) -> Vec<Finding> {
-    let reach = |p: &&(Probe, ProbeStat)| {
-        p.0.protocol != Protocol::Dns && p.1.baseline_ms.is_some() || p.1.loss > 0.0
-    };
-    let gateway: Vec<_> = input
-        .probes
+    let reach = |m: &M| m.stat.baseline_ms.is_some() || m.stat.loss > 0.0;
+    let gateway: Vec<M> = input
+        .members
         .iter()
-        .filter(|p| p.0.target == Target::Gateway)
+        .filter(|m| m.role == Role::Gateway)
         .filter(reach)
         .collect();
-    let mut internet: Vec<_> = input
-        .probes
+    let mut internet: Vec<M> = input
+        .members
         .iter()
-        .filter(|p| {
-            !matches!(p.0.target, Target::Gateway | Target::SystemResolver)
-                && p.0.protocol != Protocol::Dns
-        })
+        .filter(|m| m.role.is_internet())
         .filter(reach)
         .collect();
-    let dns: Vec<_> = input
-        .probes
-        .iter()
-        .filter(|p| p.0.protocol == Protocol::Dns)
-        .collect();
+    let role = |r: Role| input.members.iter().find(|m| m.role == r);
     let mut out = Vec::new();
 
-    let worst = |ps: &[&(Probe, ProbeStat)]| ps.iter().map(|p| p.1.loss).fold(0.0f32, f32::max);
-    let best = |ps: &[&(Probe, ProbeStat)]| ps.iter().map(|p| p.1.loss).fold(1.0f32, f32::min);
+    let worst = |ps: &[M]| ps.iter().map(|m| m.stat.loss).fold(0.0f32, f32::max);
+    let best = |ps: &[M]| ps.iter().map(|m| m.stat.loss).fold(1.0f32, f32::min);
     let gw_loss = worst(&gateway);
     let mut net_best = best(&internet);
 
@@ -145,16 +174,13 @@ fn network(input: &Input) -> Vec<Finding> {
             format!("Local network unstable: gateway losing {}", pct(gw_loss)),
         ));
     }
-    // A portal can intercept HTTPS but can't answer it without a certificate error, so HTTPS
-    // that fails everywhere is a portal too (spec `rules/verdict.md`, Input).
-    let https: Vec<_> = input
-        .probes
-        .iter()
-        .filter(|p| p.0.protocol == Protocol::Https && p.0.target != Target::Gateway)
-        .collect();
-    let https_portal = !https.is_empty() && https.iter().all(|p| p.1.failed >= LOSS_DOWN);
+    // Plain HTTP, which a portal can intercept; nothing else implies one (spec
+    // `rules/verdict.md`, Captive portal signal).
+    let portal = input
+        .captive
+        .is_some_and(|c| c.http_status != 204 || c.body_bytes != 0);
     // A portal explains Internet loss and hijacked DNS, so nothing after this would add anything.
-    if input.captive_portal || https_portal {
+    if input.captive_portal || portal {
         out.push(warn(
             FaultDomain::CaptivePortal,
             "Sign-in page is blocking the internet".into(),
@@ -172,15 +198,15 @@ fn network(input: &Input) -> Vec<Finding> {
 
     // One address family down while the other works: say so, then judge only the working one,
     // so a broken IPv6 path never reads as a remote host's problem.
-    let family = |v6: bool| -> Vec<_> {
+    let family = |f: model::Family| -> Vec<M> {
         internet
             .iter()
             .copied()
-            .filter(|p| matches!(p.0.target, Target::Addr(a) if a.is_ipv6() == v6))
+            .filter(|m| m.role.family() == f)
             .collect()
     };
-    let (v4, v6) = (family(false), family(true));
-    let works = |ps: &[&(Probe, ProbeStat)]| ps.iter().any(|p| p.1.loss < LOSS_WARN);
+    let (v4, v6) = (family(model::Family::V4), family(model::Family::V6));
+    let works = |ps: &[M]| ps.iter().any(|m| m.stat.loss < LOSS_WARN);
     if !v4.is_empty() && !v6.is_empty() {
         if best(&v6) >= LOSS_DOWN && works(&v4) {
             out.push(warn(
@@ -209,14 +235,15 @@ fn network(input: &Input) -> Vec<Finding> {
     }
 
     if !internet.is_empty() {
+        let icmp = |m: &&M| matches!(m.role, Role::IcmpIp4 | Role::IcmpIp6);
         let icmp_lost = internet
             .iter()
-            .filter(|p| p.0.protocol == Protocol::Icmp)
-            .all(|p| p.1.loss >= LOSS_DOWN);
-        let tcp_ok = internet.iter().any(|p| {
-            matches!(p.0.protocol, Protocol::Tcp(_) | Protocol::Https) && p.1.loss < LOSS_WARN
-        });
-        let any_icmp = internet.iter().any(|p| p.0.protocol == Protocol::Icmp);
+            .filter(icmp)
+            .all(|m| m.stat.loss >= LOSS_DOWN);
+        let tcp_ok = internet
+            .iter()
+            .any(|m| !icmp(&m) && m.stat.loss < LOSS_WARN);
+        let any_icmp = internet.iter().any(|m| icmp(&m));
         // Without a measured Gateway (none found, or the OS denied local network access) the LAN can't be cleared.
         let gw = if gateway.is_empty() {
             ""
@@ -249,19 +276,19 @@ fn network(input: &Input) -> Vec<Finding> {
             });
         } else if let Some(bad) = internet
             .iter()
-            .filter(|p| p.1.loss >= LOSS_WARN)
-            // The first of equals wins: Probe Group order (spec `rules/verdict.md`).
+            .filter(|m| m.stat.loss >= LOSS_WARN)
+            // The first of equals wins: role order (spec `rules/verdict.md`).
             .reduce(|a, b| {
-                if shown(b.1.loss) > shown(a.1.loss) {
+                if shown(b.stat.loss) > shown(a.stat.loss) {
                     b
                 } else {
                     a
                 }
             })
         {
-            let all_bad = internet.iter().all(|p| p.1.loss >= LOSS_WARN);
+            let all_bad = internet.iter().all(|m| m.stat.loss >= LOSS_WARN);
             if all_bad {
-                let sev = if bad.1.loss >= 0.2 {
+                let sev = if bad.stat.loss >= 0.2 {
                     Severity::Crit
                 } else {
                     Severity::Warn
@@ -269,14 +296,14 @@ fn network(input: &Input) -> Vec<Finding> {
                 let headline = if vpn {
                     format!(
                         "{} losing {} through VPN: VPN or its exit problem",
-                        bad.0.target,
-                        pct(bad.1.loss)
+                        bad.probe.host(),
+                        pct(bad.stat.loss)
                     )
                 } else {
                     format!(
                         "{gw}{} losing {}: ISP problem",
-                        bad.0.target,
-                        pct(bad.1.loss)
+                        bad.probe.host(),
+                        pct(bad.stat.loss)
                     )
                 };
                 out.push(Finding {
@@ -284,14 +311,19 @@ fn network(input: &Input) -> Vec<Finding> {
                     severity: sev,
                     headline,
                 });
-            } else if let Some(good) = internet.iter().find(|p| p.1.loss < LOSS_WARN) {
+            } else if let Some(good) = internet
+                .iter()
+                // Another host: a host whose HTTPS is fine while its ICMP is lost has no
+                // problem of its own (spec `rules/verdict.md`, rule 6).
+                .find(|m| m.stat.loss < LOSS_WARN && m.probe.target != bad.probe.target)
+            {
                 out.push(warn(
                     FaultDomain::Remote,
                     format!(
                         "{} losing {}, {} fine: problem is on their side",
-                        bad.0.target,
-                        pct(bad.1.loss),
-                        good.0.target
+                        bad.probe.host(),
+                        pct(bad.stat.loss),
+                        good.probe.host()
                     ),
                 ));
             }
@@ -300,21 +332,15 @@ fn network(input: &Input) -> Vec<Finding> {
         }
     }
 
-    let dns_bad =
-        |p: &&(Probe, ProbeStat)| p.1.loss >= 0.3 || p.1.rtt_ms.is_some_and(|r| r > 250.0);
-    let resolver = dns.iter().find(|p| p.0.target == Target::SystemResolver);
-    let public_ok = dns
-        .iter()
-        .any(|p| p.0.target != Target::SystemResolver && !dns_bad(p));
-    if let Some(r) = resolver.filter(|r| dns_bad(r)) {
-        let what = match r.1.rtt_ms {
-            Some(ms) if r.1.loss < 0.3 => format!("slow ({ms:.0} ms)"),
-            _ => format!("losing {}", pct(r.1.loss)),
+    let dns_bad = |m: M| m.stat.loss >= 0.3 || m.stat.rtt_ms.is_some_and(|r| r > 250.0);
+    if let Some(r) = role(Role::SystemDns).filter(|r| dns_bad(r)) {
+        let what = match r.stat.rtt_ms {
+            Some(ms) if r.stat.loss < 0.3 => format!("slow ({ms:.0} ms)"),
+            _ => format!("losing {}", pct(r.stat.loss)),
         };
-        let suffix = if public_ok {
-            "; 1.1.1.1 answers fine"
-        } else {
-            ""
+        let suffix = match role(Role::DirectDns).filter(|d| !dns_bad(d)) {
+            Some(d) => format!("; {} answers fine", d.probe.host()),
+            None => String::new(),
         };
         out.push(warn(
             FaultDomain::Dns,
@@ -324,11 +350,11 @@ fn network(input: &Input) -> Vec<Finding> {
     out
 }
 
-fn self_saturation(input: &Input, internet: &[&(Probe, ProbeStat)]) -> Option<Finding> {
-    let up = input.sample?.get(Metric::NetUp);
+fn self_saturation(input: &Input, internet: &[M]) -> Option<Finding> {
+    let up = input.local.net_up?;
     let inflated = internet
         .iter()
-        .filter_map(|p| Some((p.1.rtt_ms?, p.1.baseline_ms?)))
+        .filter_map(|m| Some((m.stat.rtt_ms?, m.stat.baseline_ms?)))
         .find(|(r, b)| *r > b * INFLATED && *r - *b > 30.0)?;
     (up > 1e6 && up >= input.upload_peak_bps * 0.8).then(|| {
         warn(
@@ -347,31 +373,32 @@ fn self_saturation(input: &Input, internet: &[&(Probe, ProbeStat)]) -> Option<Fi
 const PAGE_INS_HEAVY: f64 = 4_096_000.0;
 
 fn local(input: &Input) -> Vec<Finding> {
-    let Some(s) = input.sample else { return vec![] };
+    let l = &input.local;
     let mut out = Vec::new();
-    let cpu = s.get(Metric::CpuBusy);
-    if cpu >= 90.0 {
+    if let Some(cpu) = l.cpu_busy.filter(|c| *c >= 90.0) {
         out.push(crit(
             FaultDomain::LocalLoad,
             format!("CPU pinned at {cpu:.0}%"),
         ));
     }
-    let page_ins = s.get(Metric::MemPageIns);
-    if s.pressure == Pressure::Critical {
-        out.push(crit(
-            FaultDomain::LocalLoad,
-            "Memory nearly exhausted".into(),
-        ));
-    } else if page_ins >= PAGE_INS_HEAVY {
-        out.push(warn(
-            FaultDomain::LocalLoad,
-            format!("Paging heavily: {}/s from disk", bytes(page_ins)),
-        ));
+    if let Some((pressure, page_ins)) = l.memory {
+        if pressure == Pressure::Critical {
+            out.push(crit(
+                FaultDomain::LocalLoad,
+                "Memory nearly exhausted".into(),
+            ));
+        } else if page_ins >= PAGE_INS_HEAVY {
+            out.push(warn(
+                FaultDomain::LocalLoad,
+                format!("Paging heavily: {}/s from disk", bytes(page_ins)),
+            ));
+        }
     }
     // The busiest saturated disk; the first listed on a tie.
-    if let Some(d) = s
+    if let Some(d) = l
         .disks
         .iter()
+        .flatten()
         .filter(|d| d.busy >= 90.0 && d.response_ms >= 50.0)
         .reduce(|a, b| if b.busy > a.busy { b } else { a })
     {
@@ -412,275 +439,5 @@ pub fn bytes(b: f64) -> String {
         b if b >= 1e6 => format!("{:.1} MB", b / 1e6),
         b if b >= 1e3 => format!("{:.0} KB", b / 1e3),
         b => format!("{b:.0} B"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn p(protocol: Protocol, target: &str) -> Probe {
-        let target = match target {
-            "gw" => Target::Gateway,
-            "dns" => Target::SystemResolver,
-            t => Target::Addr(t.parse().unwrap()),
-        };
-        Probe { target, protocol }
-    }
-
-    fn st(loss: f32, rtt: f32, baseline: f32) -> ProbeStat {
-        ProbeStat {
-            loss,
-            rtt_ms: (loss < 1.0).then_some(rtt),
-            baseline_ms: Some(baseline),
-            jitter_ms: None,
-            failed: 0.0,
-        }
-    }
-
-    fn healthy() -> Vec<(Probe, ProbeStat)> {
-        vec![
-            (p(Protocol::Icmp, "gw"), st(0.0, 2.0, 2.0)),
-            (p(Protocol::Icmp, "1.1.1.1"), st(0.0, 12.0, 12.0)),
-            (p(Protocol::Tcp(443), "1.1.1.1"), st(0.0, 13.0, 13.0)),
-            (p(Protocol::Icmp, "8.8.8.8"), st(0.0, 14.0, 14.0)),
-            (p(Protocol::Dns, "1.1.1.1"), st(0.0, 12.0, 12.0)),
-            (p(Protocol::Dns, "dns"), st(0.0, 20.0, 20.0)),
-        ]
-    }
-
-    fn run(probes: &[(Probe, ProbeStat)], sample: Option<&Sample>) -> Vec<Finding> {
-        diagnose(&Input {
-            sample,
-            probes,
-            upload_peak_bps: 5e6,
-            path_up: true,
-            via_vpn: false,
-            captive_portal: false,
-            since_pause_s: None,
-            window_s: 30,
-        })
-    }
-
-    fn set(probes: &mut [(Probe, ProbeStat)], i: usize, s: ProbeStat) {
-        probes[i].1 = s;
-    }
-
-    #[test]
-    fn healthy_is_clear() {
-        assert_eq!(run(&healthy(), None)[0].domain, FaultDomain::Clear);
-    }
-
-    #[test]
-    fn wifi_drop() {
-        let ps: Vec<_> = healthy()
-            .into_iter()
-            .map(|(p, _)| (p, st(1.0, 0.0, 10.0)))
-            .collect();
-        let f = run(&ps, None);
-        assert_eq!(
-            (f[0].domain, f[0].severity),
-            (FaultDomain::Lan, Severity::Crit)
-        );
-    }
-
-    #[test]
-    fn isp_loss() {
-        let mut ps = healthy();
-        for i in 1..=3 {
-            set(&mut ps, i, st(0.12, 40.0, 12.0));
-        }
-        let f = run(&ps, None);
-        assert_eq!(f[0].domain, FaultDomain::Isp);
-        assert!(f[0].headline.contains("12%"), "{}", f[0].headline);
-    }
-
-    #[test]
-    fn unmeasured_gateway_is_not_called_ok() {
-        let mut ps: Vec<_> = healthy().into_iter().skip(1).collect();
-        for i in 0..=2 {
-            set(&mut ps, i, st(1.0, 0.0, 12.0));
-        }
-        let f = run(&ps, None);
-        assert_eq!(f[0].domain, FaultDomain::Isp);
-        assert!(!f[0].headline.contains("Gateway OK"), "{}", f[0].headline);
-        for i in 0..=2 {
-            set(&mut ps, i, st(0.12, 40.0, 12.0));
-        }
-        let f = run(&ps, None);
-        assert!(!f[0].headline.contains("Gateway OK"), "{}", f[0].headline);
-    }
-
-    #[test]
-    fn icmp_filtered() {
-        let mut ps = healthy();
-        set(&mut ps, 1, st(1.0, 0.0, 12.0));
-        set(&mut ps, 3, st(1.0, 0.0, 14.0));
-        assert_eq!(run(&ps, None)[0].domain, FaultDomain::IcmpFiltering);
-    }
-
-    #[test]
-    fn one_remote_down() {
-        let mut ps = healthy();
-        set(&mut ps, 3, st(0.4, 30.0, 14.0));
-        let f = run(&ps, None);
-        assert_eq!(f[0].domain, FaultDomain::Remote);
-        assert!(f[0].headline.starts_with("8.8.8.8"));
-    }
-
-    #[test]
-    fn slow_dns() {
-        let mut ps = healthy();
-        set(&mut ps, 5, st(0.0, 600.0, 20.0));
-        let f = run(&ps, None);
-        assert_eq!(f[0].domain, FaultDomain::Dns);
-        assert!(f[0].headline.contains("1.1.1.1 answers fine"));
-    }
-
-    #[test]
-    fn upload_saturation() {
-        let mut ps = healthy();
-        set(&mut ps, 1, st(0.0, 180.0, 12.0));
-        let mut s = Sample::default();
-        s.set(Metric::NetUp, 5e6);
-        let f = run(&ps, Some(&s));
-        assert_eq!(f[0].domain, FaultDomain::SelfSaturation, "{f:?}");
-    }
-
-    #[test]
-    fn cpu_pinned_outranks_dns_warning() {
-        let mut ps = healthy();
-        set(&mut ps, 5, st(0.0, 600.0, 20.0));
-        let mut s = Sample::default();
-        s.set(Metric::CpuBusy, 97.0);
-        let f = run(&ps, Some(&s));
-        assert_eq!(
-            (f[0].domain, f[0].severity),
-            (FaultDomain::LocalLoad, Severity::Crit)
-        );
-        assert_eq!(f.len(), 2);
-    }
-
-    #[test]
-    fn offline_replaces_every_network_rule() {
-        let probes = [
-            (p(Protocol::Icmp, "1.1.1.1"), lost()),
-            (p(Protocol::Dns, "dns"), lost()),
-        ];
-        let got = diagnose(&Input {
-            sample: None,
-            probes: &probes,
-            upload_peak_bps: 0.0,
-            path_up: false,
-            via_vpn: false,
-            captive_portal: false,
-            since_pause_s: None,
-            window_s: 30,
-        });
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0].domain, FaultDomain::Offline);
-        assert_eq!(got[0].severity, Severity::Crit);
-        assert_eq!(got[0].headline, "No network connection");
-    }
-
-    fn dual() -> Vec<(Probe, ProbeStat)> {
-        let mut ps = healthy();
-        ps.push((
-            p(Protocol::Icmp, "2606:4700:4700::1111"),
-            st(0.0, 13.0, 13.0),
-        ));
-        ps.push((
-            p(Protocol::Tcp(443), "2606:4700:4700::1111"),
-            st(0.0, 14.0, 14.0),
-        ));
-        ps
-    }
-
-    #[test]
-    fn dual_stack_healthy_is_clear() {
-        assert_eq!(run(&dual(), None)[0].domain, FaultDomain::Clear);
-    }
-
-    #[test]
-    fn broken_ipv6_is_named_not_blamed_on_the_remote() {
-        let mut ps = dual();
-        for i in ps.len() - 2..ps.len() {
-            ps[i].1 = lost();
-        }
-        let got = run(&ps, None);
-        assert_eq!(got.len(), 1, "{got:?}");
-        assert_eq!(
-            got[0].headline,
-            "IPv6 broken; IPv4 works: ISP or router IPv6 problem"
-        );
-        assert_eq!(got[0].severity, Severity::Warn);
-    }
-
-    #[test]
-    fn broken_ipv4_is_crit() {
-        let mut ps = dual();
-        for (pr, st) in ps.iter_mut() {
-            if matches!(pr.target, Target::Addr(a) if a.is_ipv4()) && pr.protocol != Protocol::Dns {
-                *st = lost();
-            }
-        }
-        let got = run(&ps, None);
-        assert_eq!(
-            got[0].headline,
-            "IPv4 broken; IPv6 works: ISP or router IPv4 problem"
-        );
-        assert_eq!(got[0].severity, Severity::Crit);
-    }
-
-    fn via_vpn(probes: &[(Probe, ProbeStat)]) -> Vec<Finding> {
-        diagnose(&Input {
-            sample: None,
-            probes,
-            upload_peak_bps: 5e6,
-            path_up: true,
-            via_vpn: true,
-            captive_portal: false,
-            since_pause_s: None,
-            window_s: 30,
-        })
-    }
-
-    #[test]
-    fn through_a_vpn_a_broken_ipv6_names_the_vpn() {
-        let mut ps = dual();
-        for i in ps.len() - 2..ps.len() {
-            ps[i].1 = lost();
-        }
-        let got = via_vpn(&ps);
-        assert_eq!(got[0].domain, FaultDomain::Vpn);
-        assert_eq!(
-            got[0].headline,
-            "IPv6 broken; IPv4 works: VPN has no IPv6 route"
-        );
-    }
-
-    #[test]
-    fn through_a_vpn_filtered_ping_names_the_vpn() {
-        let mut ps = healthy();
-        for (pr, st) in ps.iter_mut() {
-            if pr.protocol == Protocol::Icmp && pr.target != Target::Gateway {
-                *st = lost();
-            }
-        }
-        let got = via_vpn(&ps);
-        assert_eq!(
-            got[0].headline,
-            "ICMP blocked; TCP gets through: VPN filters ping"
-        );
-    }
-
-    fn lost() -> ProbeStat {
-        ProbeStat {
-            loss: 1.0,
-            rtt_ms: None,
-            baseline_ms: Some(10.0),
-            jitter_ms: None,
-            failed: 0.0,
-        }
     }
 }

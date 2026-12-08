@@ -222,10 +222,7 @@ impl Store {
                 Ok((
                     r.get::<_, String>(0)?,
                     model::HopResult {
-                        trace: model::Probe {
-                            target: model::Target::Gateway,
-                            protocol: model::Protocol::Icmp,
-                        },
+                        trace: model::Probe::trace(model::Target::Gateway),
                         at: r.get::<_, i64>(1)? as u64,
                         ttl: r.get::<_, i64>(2)? as u8,
                         addr: addr.and_then(|a| a.parse().ok()),

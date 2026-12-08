@@ -1,52 +1,82 @@
-use config::{Config, MenuIcon, SectionConfig};
+use config::{Config, MenuIcon};
 use history::{History, Key};
-use model::{Metric, Ping, Readout, Section, Unit};
+use model::{Metric, Probe, Role, Section, Series, Unit};
 use render::{Cell, FontRef, Image, Meter, Status, Taskbar, cube_root, meter};
 
+/// What a Section's Meter draws: its Probes' `meter` series (spec `rules/probe.md`, Options).
+pub type Shown = [(Probe, Series)];
+
+/// A Section's Meter series, or where none are set, what a Meter not on the Strip still
+/// shows: the Section's first Metric, or the `icmp-ip4` member's latency and loss.
+pub fn shown_or_default(config: &Config, section: Section) -> Vec<(Probe, Series)> {
+    let shown = config.meter(section);
+    if !shown.is_empty() {
+        return shown;
+    }
+    let d = &config.diagnostics;
+    if section == Section::Latency {
+        let p = d.member(Role::IcmpIp4).row.url.clone().with_via(d.via());
+        return vec![(p.clone(), Series::Latency), (p, Series::Loss)];
+    }
+    Metric::ALL
+        .into_iter()
+        .find(|m| m.section() == section)
+        .map(|m| vec![(m.url().parse().expect("a local URL"), Series::Metric(m))])
+        .unwrap_or_default()
+}
+
+/// The Probe the Latency Meter follows: the first with latency or loss on it.
+fn latency_probe(shown: &Shown) -> Option<&Probe> {
+    shown
+        .iter()
+        .find(|(_, s)| matches!(s, Series::Latency | Series::Loss))
+        .map(|(p, _)| p)
+}
+
+fn has(shown: &Shown, s: Series) -> bool {
+    shown.iter().any(|(_, x)| *x == s)
+}
+
+fn metrics(shown: &Shown) -> Vec<Metric> {
+    shown.iter().filter_map(|(_, s)| s.metric()).collect()
+}
+
 /// Meter data a Section draws from, owned so a Strip can borrow many at once.
-enum Series {
+enum Data {
     Level(Vec<f32>),
     Duplex(Vec<f32>, Vec<f32>),
     Latency(Vec<Option<f32>>),
     Loss(Vec<bool>),
 }
 
-impl Series {
+impl Data {
     fn meter(&self) -> Meter<'_> {
         match self {
-            Series::Level(v) => Meter::Level(v),
-            Series::Duplex(down, up) => Meter::Duplex { down, up },
-            Series::Latency(v) => Meter::Latency(v),
-            Series::Loss(v) => Meter::Loss(v),
+            Data::Level(v) => Meter::Level(v),
+            Data::Duplex(down, up) => Meter::Duplex { down, up },
+            Data::Latency(v) => Meter::Latency(v),
+            Data::Loss(v) => Meter::Loss(v),
         }
     }
 }
 
-fn series(
-    section: Section,
-    h: &History,
-    config: &Config,
-    shown: &[Readout],
-    n: usize,
-    now: u64,
-) -> Series {
+fn series(section: Section, h: &History, shown: &Shown, n: usize, now: u64) -> Data {
     if section == Section::Latency {
+        let Some(probe) = latency_probe(shown) else {
+            return Data::Level(vec![]);
+        };
         // One column a second, so a Pause shows as empty columns rather than old and new results
         // side by side. The newest seconds' Rounds may still be waiting for replies, so the
         // Meter ends where every Round has reported: a timeout plus a second.
         let end = now.saturating_sub(h.grace_s());
-        let raw = h.by_second(
-            &Key::Probe(h.followed().cloned(), config.primary.clone()),
-            end,
-            n,
-        );
-        let latency = shown.contains(&Readout::Ping(Ping::Latency));
-        let loss = shown.contains(&Readout::Ping(Ping::Loss));
+        let raw = h.by_second(&Key::Probe(h.followed().cloned(), probe.clone()), end, n);
+        let latency = has(shown, Series::Latency);
+        let loss = has(shown, Series::Loss);
         if !latency {
-            return Series::Loss(raw.iter().map(|r| loss && *r == Some(None)).collect());
+            return Data::Loss(raw.iter().map(|r| loss && *r == Some(None)).collect());
         }
-        let scale = latency_scale(h.now(&config.primary, now).and_then(|s| s.baseline_ms));
-        return Series::Latency(
+        let scale = latency_scale(h.now(probe, now).and_then(|s| s.baseline_ms));
+        return Data::Latency(
             raw.into_iter()
                 .map(|r| match r {
                     Some(Some(ms)) => Some((ms / scale).min(1.0)),
@@ -62,7 +92,7 @@ fn series(
             .map(Option::flatten)
             .collect()
     };
-    let metrics = SectionConfig::metrics(shown);
+    let metrics = metrics(shown);
     if metrics.contains(&Metric::NetDown) && metrics.contains(&Metric::NetUp) {
         let down = seconds(Metric::NetDown);
         let up = seconds(Metric::NetUp);
@@ -76,11 +106,11 @@ fn series(
                 .map(|x| cube_root(x.unwrap_or(0.0) as f64, max))
                 .collect::<Vec<_>>()
         };
-        return Series::Duplex(norm(down), norm(up));
+        return Data::Duplex(norm(down), norm(up));
     }
     match metrics.first() {
-        Some(&m) => Series::Level(normalize(m, &seconds(m))),
-        None => Series::Level(vec![]),
+        Some(&m) => Data::Level(normalize(m, &seconds(m))),
+        None => Data::Level(vec![]),
     }
 }
 
@@ -93,7 +123,7 @@ pub fn draw(
     section: Section,
     h: &History,
     config: &Config,
-    shown: &[Readout],
+    shown: &Shown,
     px: u32,
     taskbar: Taskbar,
     now: u64,
@@ -101,7 +131,7 @@ pub fn draw(
     let pal = config.appearance.taskbar_palette(taskbar);
     let img = meter(
         section,
-        &series(section, h, config, shown, px as usize, now).meter(),
+        &series(section, h, shown, px as usize, now).meter(),
         px,
         &pal,
     );
@@ -126,33 +156,30 @@ fn normalize(m: Metric, raw: &[Option<f32>]) -> Vec<f32> {
 }
 
 /// The Latency Meter's Probe summarized as the user chose (default: median over 30 s).
-fn primary_summary(h: &History, config: &Config, now: u64) -> history::Summary {
-    let v = config.probe_view(&config.primary);
-    h.aggregate(&config.primary, now, v.window_secs, v.aggregate)
+fn summary(h: &History, config: &Config, probe: &Probe, now: u64) -> history::Summary {
+    let v = config.probe_view(probe);
+    h.aggregate(probe, now, v.window_secs, v.aggregate)
 }
 
-fn value_text(
-    section: Section,
-    h: &History,
-    config: &Config,
-    shown: &[Readout],
-    now: u64,
-) -> String {
+fn value_text(section: Section, h: &History, config: &Config, shown: &Shown, now: u64) -> String {
     let s = h.last_sample();
     let get = |m| s.map(|s| s.get(m)).unwrap_or(0.0);
     if section == Section::Latency {
-        let st = primary_summary(h, config, now);
+        let Some(probe) = latency_probe(shown) else {
+            return String::new();
+        };
+        let st = summary(h, config, probe, now);
         let loss = format!("{:.0}%", st.loss * 100.0);
-        return match (shown.contains(&Readout::Ping(Ping::Latency)), st.value) {
+        return match (has(shown, Series::Latency), st.value) {
             (false, _) => format!("{loss} loss"),
             (true, None) => "no reply".into(),
-            (true, Some(r)) if st.loss > 0.0 && shown.contains(&Readout::Ping(Ping::Loss)) => {
+            (true, Some(r)) if st.loss > 0.0 && has(shown, Series::Loss) => {
                 format!("{r:.0}ms {loss}")
             }
             (true, Some(r)) => model::rtt_text(r as f64),
         };
     }
-    let metrics = SectionConfig::metrics(shown);
+    let metrics = metrics(shown);
     if metrics.contains(&Metric::NetDown) && metrics.contains(&Metric::NetUp) {
         return verdict::bytes(get(Metric::NetDown) + get(Metric::NetUp));
     }
@@ -167,7 +194,7 @@ fn value_text(
     }
 }
 
-/// One Strip cell per Section with Strip Readouts.
+/// One Strip cell per Section whose Probes put series on its Meter.
 pub fn strip(
     h: &History,
     config: &Config,
@@ -177,15 +204,15 @@ pub fn strip(
     taskbar: Taskbar,
     now: u64,
 ) -> Image {
-    let owned: Vec<(Section, String, Series)> = Section::ALL
+    let owned: Vec<(Section, String, Data)> = Section::ALL
         .into_iter()
         .filter_map(|section| {
-            let shown = &config.section(section).strip;
+            let shown = config.meter(section);
             (!shown.is_empty()).then(|| {
                 (
                     section,
-                    value_text(section, h, config, shown, now),
-                    series(section, h, config, shown, 60, now),
+                    value_text(section, h, config, &shown, now),
+                    series(section, h, &shown, 60, now),
                 )
             })
         })
@@ -215,24 +242,17 @@ pub fn menu_icon(
     match config.menu_icon {
         MenuIcon::App => render::app_icon(px, &config.appearance.taskbar_palette(taskbar), None),
         MenuIcon::Verdict => {
-            let status = match findings.first().map(|f| f.severity) {
-                Some(verdict::Severity::Crit) => Status::Crit,
-                Some(verdict::Severity::Warn) => Status::Warn,
+            // No findings: Diagnostics is off, so the icon draws uncolored.
+            let status = findings.first().map(|f| match f.severity {
+                verdict::Severity::Crit => Status::Crit,
+                verdict::Severity::Warn => Status::Warn,
                 _ => Status::Ok,
-            };
-            render::app_icon(
-                px,
-                &config.appearance.taskbar_palette(taskbar),
-                Some(status),
-            )
+            });
+            render::app_icon(px, &config.appearance.taskbar_palette(taskbar), status)
         }
         MenuIcon::Meter(section) => {
-            let c = config.section(section);
-            let shown = [&c.tray, &c.strip, &c.panel]
-                .into_iter()
-                .find(|l| !l.is_empty())
-                .map_or(&[][..], |l| l);
-            draw(section, h, config, shown, px, taskbar, now)
+            let shown = shown_or_default(config, section);
+            draw(section, h, config, &shown, px, taskbar, now)
         }
     }
 }
@@ -286,15 +306,19 @@ pub fn detail(section: Section, h: &History, config: &Config, now: u64) -> Strin
             get(Metric::DiskResponse)
         ),
         Section::Latency => {
-            let st = primary_summary(h, config, now);
-            let v = config.probe_view(&config.primary);
+            let shown = shown_or_default(config, section);
+            let Some(probe) = latency_probe(&shown) else {
+                return "No Probe on the Latency Meter".into();
+            };
+            let st = summary(h, config, probe, now);
+            let v = config.probe_view(probe);
             let rtt = st
                 .value
                 .map(|r| format!("{} {}", v.aggregate.label(), model::rtt_text(r as f64)))
                 .unwrap_or("no reply".into());
             format!(
                 "{} {rtt}  {:.0}% loss over {}",
-                config.primary,
+                config.probe_name(probe),
                 st.loss * 100.0,
                 config::ProbeView::window_label(v.window_secs)
             )
@@ -381,15 +405,10 @@ pub fn status(
         sections: Section::ALL
             .into_iter()
             .map(|s| {
-                // The Strip's readout, else the tray icon's, as the Menu Icon picks.
-                let c = config.section(s);
-                let shown = [&c.strip, &c.tray, &c.panel]
-                    .into_iter()
-                    .find(|l| !l.is_empty())
-                    .map_or(&[][..], |l| l);
+                let shown = shown_or_default(config, s);
                 ipc::SectionStatus {
                     section: s.label().into(),
-                    value: value_text(s, h, config, shown, now),
+                    value: value_text(s, h, config, &shown, now),
                     detail: detail(s, h, config, now),
                 }
             })
@@ -414,7 +433,7 @@ mod tests {
                 section,
                 &h,
                 &c,
-                &c.section(section).tray,
+                &shown_or_default(&c, section),
                 24,
                 Taskbar::Dark,
                 1_800_000_000,

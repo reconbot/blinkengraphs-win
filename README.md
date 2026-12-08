@@ -61,7 +61,7 @@ The installer also puts `blinkengraphs` on your PATH, and `blinken`, the same co
 | `blinkengraphs series` | each stored series with its resolutions, first and last time and row count; the same filters, and `--json` |
 | `blinkengraphs set --KEY=VALUE` | change settings by dotted key, such as `--appearance.theme.dark=dracula`; `--reset=KEY` restores a default. A running tray applies and saves them |
 | `blinkengraphs get [KEY]` | every setting as TOML, or the ones named; `--json` |
-| `blinkengraphs ping [TARGET ...]` | a live round-trip graph, as gping draws, above the hops to each target, as mtr lists them, with reverse DNS names. A target is a host (ICMP, or `--tcp PORT` or `--dns`), `gateway`, `tcp://host:port`, `dns://host` or an `http(s)://` URL. Keys add and remove targets, switch panes and columns, pause, scroll the graph back through what's kept, its figures following ([ADR 0033](docs/adr/0033-ping-scroll-back.md)). `--log FILE` appends every reply and hop as CSV or JSON Lines, replaying the file's last 24 h (`--memory`) into the graphs first; nothing is written by default. Piped, stdout gets the same records; `--plain` prints lines and, after `--count N` rounds, a report ([ADR 0032](docs/adr/0032-ping-log.md)). `[cli.ping]` in config.toml sets its defaults ([ADR 0031](docs/adr/0031-ping-settings-and-targets.md)) |
+| `blinkengraphs probe [URL ...]` | a live round-trip graph, as gping draws, above the hops to each Probe, as mtr lists them, with reverse DNS names. A Probe is a spec URL: `icmp://host`, `tcp://host:port`, `dns://host`, `http(s)://…` or `trace://host`; a bare host or `gateway` is ICMP ([ADR 0040](docs/adr/0040-probe-replaces-ping.md)). Keys add and remove Probes, switch panes and columns, pause, scroll the graph back through what's kept, its figures following ([ADR 0033](docs/adr/0033-ping-scroll-back.md)). `--log FILE` appends every reply and hop as CSV or JSON Lines, replaying the file's last 24 h (`--memory`) into the graphs first; nothing is written by default. Piped, stdout gets the same records; `--plain` prints lines and, after `--count N` rounds, a report ([ADR 0032](docs/adr/0032-ping-log.md)). `[cli.probe]` in config.toml sets its defaults |
 | `blinkengraphs version` | its version and the running tray's |
 | `blinkengraphs update` | install a newer release after asking; `--check` only reports it ([ADR 0028](docs/adr/0028-auto-update.md)) |
 | `blinkengraphs quit` | save and close the tray |
@@ -76,7 +76,7 @@ The command line starts the tray only when asked. If the tray is another version
 | Memory | commit charge, paging in from disk | physical, compressed, top processes |
 | Network | down/up on the followed adapter | per adapter, errors |
 | Disk | active time % | MB/s, response time, queue |
-| Latency | RTT + loss to 1.1.1.1 | ICMP/TCP/DNS Probes to the gateway, Cloudflare and Quad9 over IPv4 and IPv6, and system DNS; per-hop trace |
+| Latency | RTT + loss to 1.1.1.1 | Diagnostics: ICMP, HTTPS, DNS and trace Probes to the gateway and Cloudflare over IPv4 and IPv6, system DNS and the captive-portal check; Probe Groups of any URL Probes; per-hop trace |
 
 Every metric, Probe, interval, color and aggregate is configurable. Nothing needs Administrator.
 
@@ -84,7 +84,7 @@ Every metric, Probe, interval, color and aggregate is configurable. Nothing need
 
 - Click any Meter, or press `Ctrl+Alt+B`, to open the Panel. Click away or press `Esc` to close it.
 - Right-click a Meter for Open, Settings and Quit.
-- Settings live in `%APPDATA%\blinkengraphs\config.toml`; the Settings tab edits them live. History is stored in `history.db` in the same folder.
+- Settings live in `%APPDATA%\blinkengraphs\config.toml`; the Settings tab edits them live. History is stored in `history-10.db` in the same folder. Upgrading from before 10.0 starts both over, keeping the old settings as `config.pre-10.toml` ([ADR 0037](docs/adr/0037-settings-and-history-start-over-at-spec-10.md)).
 - Windows 11 hides new tray icons in the overflow menu: drag them onto the taskbar, or set **Taskbar display** to **Strip**.
 
 ## Milestones

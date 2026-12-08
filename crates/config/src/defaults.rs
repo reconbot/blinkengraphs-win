@@ -41,18 +41,17 @@ pub fn merged() -> Value {
 
 #[derive(Debug, Deserialize)]
 pub struct Defaults {
-    pub primary: model::Probe,
-    pub probe_group: ProbeGroupDefaults,
+    pub diagnostics: crate::Diagnostics,
+    pub probe_groups: Vec<crate::ProbeGroup>,
     pub max_timeout_ms: u64,
     pub dns_query_name: String,
+    pub system_dns_domain: String,
     pub hop_trace: HopTraceDefaults,
     pub history: HistoryDefaults,
-    pub system_interval_ms: u64,
     pub appearance: crate::Mode,
     pub theme: crate::Themes,
     pub graph_aggregate: model::Aggregate,
     pub readout_aggregate: model::Aggregate,
-    pub captive_portal_url: String,
     pub public_address: PublicAddressDefaults,
 }
 
@@ -65,16 +64,6 @@ pub struct PublicAddressDefaults {
     /// pins the address family (spec `rules/public-address.md`).
     pub https_url_ipv4: String,
     pub https_url_ipv6: String,
-    pub refresh_s: u64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ProbeGroupDefaults {
-    pub name: String,
-    pub latency_ms: u64,
-    pub dns_ms: u64,
-    pub trace_ms: u64,
-    pub targets: Vec<crate::TargetRow>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -142,17 +131,25 @@ mod tests {
     }
 
     #[test]
+    fn the_model_asks_the_names_defaults_json_sets() {
+        let d = get();
+        assert_eq!(d.dns_query_name, model::DNS_QUERY_NAME);
+        assert_eq!(d.system_dns_domain, model::SYSTEM_DNS_DOMAIN);
+    }
+
+    #[test]
     fn embedded_defaults_parse() {
         let d = get();
-        assert_eq!(d.probe_group.name, "Default");
-        assert!(
-            d.probe_group
-                .targets
-                .iter()
-                .any(|t| t.target.to_string() == "2606:4700:4700::1111"
-                    && t.https
-                    && t.label.as_deref() == Some("Cloudflare IPv6"))
-        );
+        assert_eq!(d.probe_groups[0].name, "Default");
+        assert_eq!(d.diagnostics.members.len(), model::Role::ALL.len());
+        let v6 = d
+            .diagnostics
+            .members
+            .iter()
+            .find(|m| m.role == model::Role::HttpsIp6)
+            .unwrap();
+        assert_eq!(v6.row.url.to_string(), "https://[2606:4700:4700::1111]/");
+        assert_eq!(v6.row.label(), "Cloudflare IPv6");
         let steps: Vec<u64> = d.history.archives.iter().map(|a| a.step_s).collect();
         assert_eq!(steps, [300, 3600, 86_400]);
     }

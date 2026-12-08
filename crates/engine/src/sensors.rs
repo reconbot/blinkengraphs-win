@@ -45,78 +45,96 @@ pub trait Sensors: Send {
     fn public_address(&mut self) -> Option<[probe::public::Reading; 2]>;
     /// Looks the Public Address up again soon, as after a Link change.
     fn refresh_public(&mut self);
+    /// How often to look up each family's Public Address, IPv4 then IPv6; `None` stops it.
+    fn set_public_every(&mut self, every: [Option<Duration>; 2]);
+    /// The `public://` results since the last call (spec `rules/probe.md`, Results).
+    fn public_results(&mut self) -> Vec<model::ProbeResult>;
     /// The Links' adapters, by NET_LUID, whose throughput each Sample also reports.
     fn set_links(&mut self, luids: Vec<u64>);
 }
+
+type Public = Mutex<Option<[probe::public::Reading; 2]>>;
 
 /// The OS adapter: performance counters through `collect`, network state through `probe`.
 pub struct SystemSensors {
     adapter: AdapterChoice,
     collector: Option<Collector>,
-    captive: Arc<AtomicBool>,
-    public: Arc<Mutex<Option<[probe::public::Reading; 2]>>>,
+    public: Arc<Public>,
+    results: Arc<Mutex<Vec<model::ProbeResult>>>,
+    every: Arc<Mutex<[Option<Duration>; 2]>>,
     refresh: Arc<AtomicBool>,
 }
 
 impl SystemSensors {
-    /// `captive_portal_url` is `defaults.json`'s; it is checked on a thread of its own.
-    pub fn new(adapter: AdapterChoice, captive_portal_url: String) -> Self {
-        let captive = Arc::new(AtomicBool::new(false));
-        let flag = captive.clone();
-        thread::Builder::new()
-            .name("captive portal".into())
-            .spawn(move || watch_captive(&captive_portal_url, &flag))
-            .expect("spawn captive portal check");
+    pub fn new(adapter: AdapterChoice, public_every: [Option<Duration>; 2]) -> Self {
         let public = Arc::new(Mutex::new(None));
+        let results = Arc::new(Mutex::new(Vec::new()));
+        let every = Arc::new(Mutex::new(public_every));
         let refresh = Arc::new(AtomicBool::new(false));
-        let (p, r) = (public.clone(), refresh.clone());
+        let (p, out, e, r) = (
+            public.clone(),
+            results.clone(),
+            every.clone(),
+            refresh.clone(),
+        );
         thread::Builder::new()
             .name("public address".into())
-            .spawn(move || watch_public(&p, &r))
+            .spawn(move || watch_public(&p, &out, &e, &r))
             .expect("spawn public address lookups");
         Self {
             collector: Collector::new(adapter.clone()).ok(),
             adapter,
-            captive,
             public,
+            results,
+            every,
             refresh,
         }
     }
 }
 
-/// Looks the Public Address up on start, every `refresh_s`, and soon after `refresh` is set
-/// (spec `rules/public-address.md`, Refresh).
-fn watch_public(out: &Mutex<Option<[probe::public::Reading; 2]>>, refresh: &AtomicBool) {
+/// Looks each family's Public Address up on start, every member interval, and soon after
+/// `refresh` is set (spec `rules/public-address.md`, Refresh). A lookup that reads an address
+/// is a success; one that reads none is a failure.
+fn watch_public(
+    out: &Public,
+    results: &Mutex<Vec<model::ProbeResult>>,
+    every: &Mutex<[Option<Duration>; 2]>,
+    refresh: &AtomicBool,
+) {
     let d = config::defaults::get().public_address;
     let t = Duration::from_secs(5);
+    let mut due = [std::time::Instant::now(); 2];
     loop {
-        if probe::path_up() {
-            let look =
-                |v6: bool, url: &str| probe::public::lookup(&d.dns_server, &d.dns_name, url, v6, t);
-            let r = [
-                look(false, &d.https_url_ipv4),
-                look(true, &d.https_url_ipv6),
-            ];
-            *out.lock().unwrap() = Some(r);
-        }
-        for _ in 0..d.refresh_s {
-            if refresh.swap(false, Ordering::Relaxed) {
-                break;
+        let now = std::time::Instant::now();
+        let force = refresh.swap(false, Ordering::Relaxed);
+        let every = *every.lock().unwrap();
+        for (i, v6) in [false, true].into_iter().enumerate() {
+            let Some(e) = every[i] else { continue };
+            if !(force || now >= due[i]) || !probe::path_up() {
+                continue;
             }
-            thread::sleep(Duration::from_secs(1));
+            due[i] = now + e;
+            let url = if v6 {
+                &d.https_url_ipv6
+            } else {
+                &d.https_url_ipv4
+            };
+            let start = std::time::Instant::now();
+            let reading = probe::public::lookup(&d.dns_server, &d.dns_name, url, v6, t);
+            let ok = reading != probe::public::Reading::None;
+            results.lock().unwrap().push(model::ProbeResult {
+                probe: format!("public://{}", if v6 { "ip6" } else { "ip4" })
+                    .parse()
+                    .expect("a public URL"),
+                at: model::now(),
+                rtt_ms: ok.then(|| probe::rtt_ms(start.elapsed())),
+            });
+            let mut o = out.lock().unwrap();
+            let both =
+                o.get_or_insert([probe::public::Reading::None, probe::public::Reading::None]);
+            both[i] = reading;
         }
-    }
-}
-
-/// A portal shows up when joining a network and clears when the user signs in, so check
-/// often while one is up and rarely otherwise. No answer counts as no portal, the spec's
-/// default for `captive_portal`.
-fn watch_captive(url: &str, captive: &AtomicBool) {
-    loop {
-        let c =
-            probe::path_up() && probe::captive::check(url, Duration::from_secs(5)).unwrap_or(false);
-        captive.store(c, Ordering::Relaxed);
-        thread::sleep(Duration::from_secs(if c { 15 } else { 60 }));
+        thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -167,6 +185,14 @@ impl Sensors for SystemSensors {
         self.refresh.store(true, Ordering::Relaxed);
     }
 
+    fn set_public_every(&mut self, every: [Option<Duration>; 2]) {
+        *self.every.lock().unwrap() = every;
+    }
+
+    fn public_results(&mut self) -> Vec<model::ProbeResult> {
+        std::mem::take(&mut *self.results.lock().unwrap())
+    }
+
     fn set_links(&mut self, luids: Vec<u64>) {
         if let Some(c) = &mut self.collector {
             c.set_links(luids);
@@ -176,7 +202,7 @@ impl Sensors for SystemSensors {
     fn network(&mut self) -> Network {
         Network {
             path_up: probe::path_up(),
-            captive_portal: self.captive.load(Ordering::Relaxed),
+            captive_portal: probe::captive::os_says_captive(),
             ..Network::default()
         }
     }

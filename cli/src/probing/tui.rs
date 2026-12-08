@@ -1,4 +1,4 @@
-//! The full-screen `ping`: the graph above the hops when the console is tall enough, beside
+//! The full-screen `probe`: the graph above the hops when the console is tall enough, beside
 //! them when it is wide enough, else one at a time with Tab.
 
 use super::{
@@ -52,8 +52,6 @@ pub struct State {
     pub input: Option<String>,
     /// Why the host typed last wasn't added.
     pub problem: Option<String>,
-    /// The kind a bare host gets.
-    kind: Kind,
     pub window: f64,
     /// Seconds of results each host keeps.
     memory: f64,
@@ -88,7 +86,6 @@ impl State {
             paused: false,
             input: None,
             problem: None,
-            kind: o.kind,
             window: o.window,
             memory: o.memory,
             until: None,
@@ -178,8 +175,8 @@ pub fn key(st: &mut State, code: KeyCode, mods: KeyModifiers) -> Effect {
                     st.input = None;
                     return Effect::None;
                 }
-                match Kind::of(&name, st.kind) {
-                    Ok(kind) => {
+                match super::url(&name) {
+                    Ok((name, kind)) => {
                         st.input = None;
                         st.problem = None;
                         let id = st.next_id;
@@ -517,7 +514,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ping::stats::{HopAnswer, Kind, Reply};
+    use crate::probing::stats::{HopAnswer, Kind, Reply};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn state() -> State {
@@ -664,7 +661,7 @@ mod tests {
         }
         assert_eq!(
             key(&mut st, KeyCode::Enter, none),
-            Effect::Add(2, "example.com".into(), Kind::Icmp)
+            Effect::Add(2, "icmp://example.com".into(), Kind::Icmp)
         );
         assert_eq!(st.hosts.len(), 3);
         assert_eq!(st.selected, 2);

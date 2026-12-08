@@ -2,7 +2,7 @@ use history::Row;
 use history::archive::Archive;
 use history::pause::Pause;
 use history::range::{GraphPoint, Range, Source, Sources, State};
-use model::{Metric, Probe, ProbeStat, Sample};
+use model::{Probe, ProbeStat};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
@@ -49,7 +49,7 @@ fn limits() -> history::Limits {
 }
 
 fn icmp_1111() -> Probe {
-    serde_json::from_value(json!({"protocol": "icmp", "target": "1.1.1.1"})).unwrap()
+    "icmp://1.1.1.1".parse().unwrap()
 }
 
 fn stat(v: &Value) -> ProbeStat {
@@ -58,7 +58,6 @@ fn stat(v: &Value) -> ProbeStat {
         rtt_ms: opt(&v["rtt_ms"]),
         baseline_ms: opt(&v["baseline_ms"]),
         jitter_ms: opt(&v["jitter_ms"]),
-        failed: v["failed"].as_f64().unwrap_or(0.0) as f32,
     }
 }
 
@@ -72,7 +71,6 @@ fn stat_json(st: &ProbeStat) -> Value {
         "rtt_ms": r2o(st.rtt_ms),
         "baseline_ms": r2o(st.baseline_ms),
         "jitter_ms": r2o(st.jitter_ms),
-        "failed": r2(st.failed as f64),
     })
 }
 
@@ -80,44 +78,59 @@ fn stat_json(st: &ProbeStat) -> Value {
 fn verdict() {
     for (name, v) in vectors("verdict") {
         let i = &v["input"];
-        let sample = i["sample"].as_object().map(|m| {
-            let mut s = Sample {
-                at: NOW,
-                ..Sample::default()
-            };
-            for metric in Metric::ALL {
-                if let Some(x) = m.get(&format!("{metric:?}")).and_then(Value::as_f64) {
-                    s.set(metric, x);
+        let mut members = Vec::new();
+        let mut local = verdict::Local::default();
+        let mut captive = None;
+        for m in i["diagnostics"].as_array().unwrap() {
+            let role: model::Role = serde_json::from_value(m["role"].clone()).unwrap();
+            let probe: Probe = m["url"].as_str().unwrap().parse().unwrap();
+            let last = &m["last"];
+            match role {
+                model::Role::Cpu => local.cpu_busy = last["busy"].as_f64(),
+                model::Role::Memory => {
+                    local.memory = Some((
+                        serde_json::from_value(last["pressure"].clone()).unwrap(),
+                        last["page_ins"].as_f64().unwrap(),
+                    ))
                 }
+                model::Role::Disk => {
+                    local.disks = Some(
+                        last["disks"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|d| model::Disk {
+                                busy: d["busy"].as_f64().unwrap(),
+                                response_ms: d["response_ms"].as_f64().unwrap(),
+                            })
+                            .collect(),
+                    )
+                }
+                model::Role::Net => local.net_up = last["up"].as_f64(),
+                model::Role::CaptivePortal => {
+                    captive = Some(verdict::Captive {
+                        http_status: last["http_status"].as_u64().unwrap() as u16,
+                        body_bytes: last["body_bytes"].as_u64().unwrap(),
+                    })
+                }
+                _ => members.push(verdict::Member {
+                    role,
+                    probe,
+                    stat: stat(&m["stat"]),
+                }),
             }
-            if let Some(d) = m.get("Disks") {
-                s.disks = serde_json::from_value(d.clone()).unwrap();
-            }
-            if let Some(p) = m.get("MemPressure") {
-                s.pressure = serde_json::from_value(p.clone()).unwrap();
-            }
-            s
-        });
-        let probes: Vec<(Probe, ProbeStat)> = i["probes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                (
-                    serde_json::from_value(p["probe"].clone()).unwrap(),
-                    stat(&p["stat"]),
-                )
-            })
-            .collect();
+        }
         let got = verdict::diagnose(&verdict::Input {
-            sample: sample.as_ref(),
-            probes: &probes,
+            members: &members,
+            local,
+            captive,
             upload_peak_bps: i["upload_peak_bps"].as_f64().unwrap_or(0.0),
             path_up: i["path_up"].as_bool().unwrap_or(true),
+            via_missing: i["via_missing"].as_str().map(str::to_string),
             via_vpn: i["via_vpn"].as_bool().unwrap_or(false),
             captive_portal: i["captive_portal"].as_bool().unwrap_or(false),
             since_pause_s: i["since_pause_s"].as_u64(),
-            window_s: limits().recent_window_s,
+            recent_window_s: limits().recent_window_s,
         });
         assert_eq!(json!(got), v["expected"], "verdict/{name}");
     }
@@ -126,27 +139,24 @@ fn verdict() {
 #[test]
 fn probe_stats() {
     for (name, v) in vectors("probe-stats") {
-        let all = v["results"].as_array().unwrap();
-        let failed = |r: &&Value| r["failed"].as_bool().unwrap_or(false);
-        let results: Vec<(u64, Option<f32>)> = all
+        let results: Vec<(u64, Option<f32>)> = v["results"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter(|r| !failed(r))
-            .map(|r| (r["at"].as_u64().unwrap(), opt(&r["rtt_ms"])))
+            .map(|r| {
+                let ok = r["status"] == "success";
+                (r["at"].as_u64().unwrap(), opt(&r["rtt_ms"]).filter(|_| ok))
+            })
             .collect();
-        let failures: Vec<u64> = all
-            .iter()
-            .filter(failed)
-            .map(|r| r["at"].as_u64().unwrap())
-            .collect();
-        let window_s = v["window_s"].as_u64().unwrap();
         assert_eq!(
-            window_s,
+            v["recent_window_s"].as_u64().unwrap(),
             limits().recent_window_s,
             "probe-stats/{name} window"
         );
+        let window_s =
+            history::window_s(limits().recent_window_s, v["interval_s"].as_f64().unwrap());
         let got = history::probe_stats(
             &results,
-            &failures,
             v["now"].as_u64().unwrap(),
             window_s,
             v["raw_s"].as_u64().unwrap(),
@@ -156,13 +166,8 @@ fn probe_stats() {
             None => assert!(want.is_null(), "probe-stats/{name}: no stats, want {want}"),
             Some(st) => {
                 let got = stat_json(&st);
-                for k in ["loss", "rtt_ms", "baseline_ms", "jitter_ms", "failed"] {
-                    // `failed` is optional, default 0.
-                    let want_k = match k {
-                        "failed" => Some(want[k].as_f64().unwrap_or(0.0)),
-                        _ => want[k].as_f64(),
-                    };
-                    let close = match (got[k].as_f64(), want_k) {
+                for k in ["loss", "rtt_ms", "baseline_ms", "jitter_ms"] {
+                    let close = match (got[k].as_f64(), want[k].as_f64()) {
                         (Some(a), Some(b)) => (a - b).abs() <= 0.01,
                         (a, b) => a.is_none() && b.is_none(),
                     };
@@ -753,7 +758,7 @@ fn history_link_settle() {
 #[test]
 fn history_rows() {
     let v = load("vectors/history/rows.json");
-    let g = history::archive::grace_s(v["max_timeout_ms"].as_u64().unwrap());
+    let g = history::archive::grace_s(v["timeout_ms"].as_u64().unwrap());
     let (res, ps) = (results(&v["results"]), pauses(&v["pauses"]));
     let step = v["step_s"].as_u64().unwrap();
     for c in v["checks"].as_array().unwrap() {
@@ -879,7 +884,7 @@ fn graph_case(file: &str, v: &Value, c: &Value) -> Vec<GraphPoint> {
         raw: &raw,
         pauses: &ps,
         archives: [&a1, &a2, &a3],
-        g: history::archive::grace_s(v["max_timeout_ms"].as_u64().unwrap()),
+        g: history::archive::grace_s(v["timeout_ms"].as_u64().unwrap()),
     };
     let agg = model::Aggregate::ALL
         .into_iter()
@@ -948,21 +953,20 @@ fn rtt_whole_ms() {
 }
 
 #[test]
-fn probe_group_normalize() {
-    let v = load("vectors/probe-group/normalize.json");
+fn probe_url_normalize() {
+    let dns_name = config::defaults::get().dns_query_name;
+    let v = load("vectors/probe-url/normalize.json");
     for c in v["cases"].as_array().unwrap() {
-        let name = c["name"].as_str().unwrap();
-        let rows: Vec<config::TargetRow> = serde_json::from_value(c["targets"].clone()).unwrap();
-        let got: Vec<Value> = config::normalize_targets(&rows)
-            .iter()
-            .map(|r| {
-                json!({
-                    "target": r.target.to_string(), "icmp": r.icmp, "tcp": r.tcp, "udp": r.udp,
-                    "dns": r.dns, "https": r.https, "trace": r.trace, "label": r.label,
-                })
-            })
-            .collect();
-        assert_eq!(json!(got), c["expected"], "probe-group/normalize: {name}");
+        let url = c["url"].as_str().unwrap();
+        let got = Probe::parse_with(url, &dns_name)
+            .ok()
+            .map(|p| p.to_string());
+        assert_eq!(
+            json!(got),
+            c["expected"],
+            "probe-url/normalize: {url} ({})",
+            c["why"]
+        );
     }
 }
 

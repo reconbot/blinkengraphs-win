@@ -23,12 +23,12 @@ fn main() {
         }
         last = s.sample_count;
         for section in model::Section::ALL {
-            let c = config.section(section);
+            let shown = meters::shown_or_default(&config, section);
             std::hint::black_box(meters::draw(
                 section,
                 &s.history,
                 &config,
-                &c.tray,
+                &shown,
                 24,
                 render::Taskbar::Dark,
                 model::now(),

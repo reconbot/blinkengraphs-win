@@ -171,7 +171,7 @@ pub fn agree(a: &Hello, b: &Hello) -> Option<u32> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Meeting {
     Proceed,
-    /// The tray is another version: two versions sharing one `history.db` and `config.toml`
+    /// The tray is another version: two versions sharing one History database and `config.toml`
     /// could corrupt either, so nothing but `version`, `quit` and `restart` runs.
     Mismatch(String),
 }

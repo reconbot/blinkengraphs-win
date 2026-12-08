@@ -1,11 +1,11 @@
-//! `blinkengraphs ping`: a live graph of each host's round trips, as gping draws, and the hops
-//! to it, as mtr lists them. The command line probes on its own; the tray needn't run.
+//! `blinkengraphs probe`: a live graph of each Probe's round trips, as gping draws, and the
+//! hops to it, as mtr lists them. Each is a Probe URL (spec `rules/probe.md`). The command
+//! line probes on its own; the tray needn't run.
 
 pub mod log;
 pub mod stats;
 mod tui;
 
-use model::Target;
 use probe::{Sent, Transport};
 use stats::{Column, Detail, HopAnswer, Host, Kind, Reply};
 use std::{
@@ -38,9 +38,8 @@ pub enum Output {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Options {
-    /// Empty: the Probe Group's Targets.
+    /// Probe URLs, canonical. Empty: the config's network Probes.
     pub hosts: Vec<String>,
-    pub kind: Kind,
     pub view: View,
     pub columns: Vec<Column>,
     pub interval: Duration,
@@ -62,7 +61,6 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             hosts: Vec::new(),
-            kind: Kind::Icmp,
             view: View::Both,
             columns: Column::ALL.to_vec(),
             interval: Duration::from_secs(1),
@@ -76,15 +74,54 @@ impl Default for Options {
     }
 }
 
-/// Defaults, then `[cli.ping]` in config.toml, then the command line.
+/// Defaults, then `[cli.probe]` in config.toml, then the command line.
 pub fn parse(args: &[String]) -> Result<Options, String> {
     let config = config::Config::read(&config::dir().join("config.toml"));
-    let base = settings(&config.cli.ping).map_err(|e| format!("[cli.ping] in config.toml: {e}"))?;
+    let base =
+        settings(&config.cli.probe).map_err(|e| format!("[cli.probe] in config.toml: {e}"))?;
     parse_over(base, args)
 }
 
+/// A Probe URL as given, in canonical form, and how it is measured. A bare host is
+/// `icmp://host`. `trace://` reads as `icmp://`, since every host's path is traced anyway.
+pub fn url(arg: &str) -> Result<(String, Kind), String> {
+    let arg = arg.trim();
+    let text = if arg.contains("://") {
+        arg.to_string()
+    } else if arg.contains(':') && !arg.starts_with('[') {
+        format!("icmp://[{arg}]")
+    } else {
+        format!("icmp://{arg}")
+    };
+    let mut p: model::Probe = text.parse().map_err(|e| format!("{arg}: {e}"))?;
+    if p.via.is_some() {
+        return Err(format!(
+            "{arg}: `probe` sends where Windows routes it; drop via="
+        ));
+    }
+    let kind = match p.scheme {
+        model::Scheme::Icmp => Kind::Icmp,
+        model::Scheme::Trace { tcp: None } => {
+            p.scheme = model::Scheme::Icmp;
+            Kind::Icmp
+        }
+        model::Scheme::Trace { tcp: Some(port) } | model::Scheme::Tcp(port) => {
+            p.scheme = model::Scheme::Tcp(port);
+            Kind::Tcp(port)
+        }
+        model::Scheme::Dns { .. } => Kind::Dns,
+        model::Scheme::Http { .. } => Kind::Http,
+        _ => {
+            return Err(format!(
+                "{arg}: `probe` takes icmp://, tcp://, dns://, http:// and https:// URLs"
+            ));
+        }
+    };
+    Ok((p.to_string(), kind))
+}
+
 /// The settings, written as the flags they stand for so both read the same way.
-fn settings(s: &config::PingSettings) -> Result<Options, String> {
+fn settings(s: &config::ProbeSettings) -> Result<Options, String> {
     let mut args: Vec<String> = Vec::new();
     for (flag, v) in [
         ("--interval", &s.interval),
@@ -99,7 +136,11 @@ fn settings(s: &config::PingSettings) -> Result<Options, String> {
         }
     }
     let mut o = parse_over(Options::default(), &args)?;
-    o.hosts = s.targets.clone();
+    o.hosts = s
+        .probes
+        .iter()
+        .map(|u| url(u).map(|(u, _)| u))
+        .collect::<Result<_, _>>()?;
     Ok(o)
 }
 
@@ -132,14 +173,6 @@ fn parse_over(mut o: Options, args: &[String]) -> Result<Options, String> {
     };
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--tcp" => {
-                let port = it
-                    .next()
-                    .and_then(|p| p.parse::<u16>().ok())
-                    .filter(|p| *p > 0);
-                o.kind = Kind::Tcp(port.ok_or("--tcp needs a port")?);
-            }
-            "--dns" => o.kind = Kind::Dns,
             "--view" => {
                 o.view = match it.next().map(String::as_str) {
                     Some("graph") => View::Graph,
@@ -170,7 +203,7 @@ fn parse_over(mut o: Options, args: &[String]) -> Result<Options, String> {
                 o.count = Some(n.ok_or("--count needs a number of rounds, 1 or more")?);
             }
             flag if flag.starts_with('-') => return Err(format!("unknown argument {flag}")),
-            host => named.push(host.to_string()),
+            host => named.push(url(host)?.0),
         }
     }
     if !named.is_empty() {
@@ -192,7 +225,7 @@ fn ms(d: Duration) -> f32 {
     (d.as_secs_f64() * 1000.0) as f32
 }
 
-/// Not a loss (spec `rules/probe-group.md`, The HTTPS Probe).
+/// A failure, with its reason (spec `rules/probe.md`, Results).
 const TLS_FAILED: &str = "TLS handshake or certificate check failed";
 
 /// The answer, if one came, and whether the OS refused to send.
@@ -214,11 +247,16 @@ fn hop(e: Sent<probe::Echo>) -> stats::PathHop {
     })
 }
 
-/// One round to one host.
+/// One round to one host; `name` is its canonical URL.
 pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply {
-    let target = Target::from(stats::host_of(name));
-    let Some(addr) = t.lookup(&target) else {
-        let why = if target == Target::Gateway {
+    let Ok(url) = name.parse::<model::Probe>() else {
+        return Reply {
+            error: Some(format!("{name} isn't a Probe URL")),
+            ..Default::default()
+        };
+    };
+    let Some(addr) = t.lookup(&url.target, url.family()) else {
+        let why = if url.target == model::Target::Gateway {
             "no gateway"
         } else {
             "no address"
@@ -302,16 +340,11 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                 };
             };
             let sent = t.http(&url, p.timeout);
-            if sent == Sent::Failed {
-                return Reply {
-                    addr: Some(addr),
-                    error: Some(TLS_FAILED.into()),
-                    ..Default::default()
-                };
-            }
+            let failed = sent == Sent::Failed;
             let (answer, denied) = outcome(sent);
             Reply {
                 addr: Some(addr),
+                failure: failed.then(|| TLS_FAILED.into()),
                 rtt_ms: answer.as_ref().map(|a| ms(a.rtt)),
                 detail: answer.map_or(Detail::None, Detail::Http),
                 path: if p.trace { echo_path(addr) } else { None },
@@ -320,8 +353,13 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
             }
         }
         Kind::Dns => {
+            let port = url.port().unwrap_or(53);
+            let query = url
+                .dns_query()
+                .filter(|n| n != model::DNS_QUERY_NAME)
+                .unwrap_or_else(|| p.dns_name.clone());
             let (answer, denied) =
-                outcome(t.dns(None, SocketAddr::new(addr, 53), p.timeout, &p.dns_name));
+                outcome(t.dns(None, SocketAddr::new(addr, port), p.timeout, &query));
             Reply {
                 addr: Some(addr),
                 rtt_ms: answer.map(|a| ms(a.rtt)),
@@ -446,22 +484,18 @@ pub fn start(
     rx
 }
 
-/// The hosts to probe: those given, else the enabled Probe Groups' Targets.
+/// The Probes to run: those given, else the config's network Probes that `probe` can send.
 fn hosts(o: &Options) -> Vec<String> {
     if !o.hosts.is_empty() {
         return o.hosts.clone();
     }
     let config = config::Config::read(&config::dir().join("config.toml"));
     let mut out: Vec<String> = Vec::new();
-    for row in config
-        .groups
-        .iter()
-        .filter(|g| g.enabled)
-        .flat_map(|g| &g.targets)
-    {
-        let name = row.target.to_string();
-        if !out.contains(&name) {
-            out.push(name);
+    for (_, row) in config.rows() {
+        if let Ok((u, _)) = url(&row.url.to_string())
+            && !out.contains(&u)
+        {
+            out.push(u);
         }
     }
     out
@@ -503,7 +537,7 @@ pub fn run(o: Options) -> Result<(), String> {
     });
     let names = hosts(&o);
     if names.is_empty() && output != Output::Tui {
-        return Err("no hosts: name some, or enable a Probe Group".into());
+        return Err("no Probes: name some, or turn on Diagnostics or a Probe Group".into());
     }
     let d = config::defaults::get();
     let probe = Probe {
@@ -519,7 +553,7 @@ pub fn run(o: Options) -> Result<(), String> {
         names
             .iter()
             .enumerate()
-            .map(|(i, n)| Ok((i as u64, n.clone(), Kind::of(n, o.kind)?)))
+            .map(|(i, n)| Ok((i as u64, n.clone(), url(n)?.1)))
             .collect::<Result<Vec<_>, String>>()?,
     ));
     let mut hosts: Vec<(u64, Host)> = targets
@@ -671,9 +705,8 @@ mod tests {
 
     #[test]
     fn parses_options() {
-        let o = args("1.1.1.1 example.com --tcp 443 --view hops --columns loss,avg --interval 0.5 --window 120 --count 3 --json").unwrap();
-        assert_eq!(o.hosts, ["1.1.1.1", "example.com"]);
-        assert_eq!(o.kind, Kind::Tcp(443));
+        let o = args("1.1.1.1 TCP://Example.com:443 --view hops --columns loss,avg --interval 0.5 --window 120 --count 3 --json").unwrap();
+        assert_eq!(o.hosts, ["icmp://1.1.1.1", "tcp://example.com:443"]);
         assert_eq!(o.view, View::Hops);
         assert_eq!(o.columns, [Column::Loss, Column::Avg]);
         assert_eq!(o.interval, Duration::from_millis(500));
@@ -682,14 +715,16 @@ mod tests {
         assert_eq!(o.output, Some(Output::Records(log::Format::Jsonl)));
         let d = args("").unwrap();
         assert!(d.hosts.is_empty());
-        assert_eq!((d.kind, d.view, d.output), (Kind::Icmp, View::Both, None));
-        assert!(args("--tcp").is_err());
+        assert_eq!((d.view, d.output), (View::Both, None));
+        assert!(args("--tcp 443").is_err(), "the URL names the kind");
+        assert!(args("cpu://").is_err());
+        assert!(args("icmp://1.1.1.1?via=Wi-Fi").is_err());
         assert!(args("--interval 0.01").is_err());
         assert!(args("--view table").is_err());
         assert!(args("--count 0").is_err());
         assert!(args("--frobnicate").is_err());
-        let l = args("--log ping.csv --log-format jsonl --memory 12h").unwrap();
-        assert_eq!(l.log.as_deref(), Some(std::path::Path::new("ping.csv")));
+        let l = args("--log probe.csv --log-format jsonl --memory 12h").unwrap();
+        assert_eq!(l.log.as_deref(), Some(std::path::Path::new("probe.csv")));
         assert_eq!(l.log_format, Some(log::Format::Jsonl));
         assert_eq!(l.memory, 43_200.0);
         assert!(args("--log-format xml").is_err());
@@ -698,15 +733,15 @@ mod tests {
 
     #[test]
     fn the_command_line_overrides_the_settings_which_override_the_defaults() {
-        let s = config::PingSettings {
-            targets: vec!["gateway".into(), "https://example.com".into()],
+        let s = config::ProbeSettings {
+            probes: vec!["gateway".into(), "https://example.com".into()],
             interval: Some("500ms".into()),
             window: Some("2m".into()),
             memory: Some("1h".into()),
             ..Default::default()
         };
         let o = settings(&s).unwrap();
-        assert_eq!(o.hosts, ["gateway", "https://example.com"]);
+        assert_eq!(o.hosts, ["icmp://gateway", "https://example.com/"]);
         assert_eq!(o.interval, Duration::from_millis(500));
         assert_eq!(o.window, 120.0);
         assert_eq!(o.view, View::Both, "unset keeps the default");
@@ -715,12 +750,12 @@ mod tests {
         let o = parse_over(o, &a("1.1.1.1 --interval 2s")).unwrap();
         assert_eq!(
             o.hosts,
-            ["1.1.1.1"],
-            "named hosts replace the settings' targets"
+            ["icmp://1.1.1.1"],
+            "named Probes replace the settings'"
         );
         assert_eq!(o.interval, Duration::from_secs(2));
         assert_eq!(o.window, 120.0);
-        let bad = config::PingSettings {
+        let bad = config::ProbeSettings {
             interval: Some("soon".into()),
             ..s
         };
@@ -761,5 +796,25 @@ mod tests {
         assert!(lines[2].trim_start().starts_with("1. 10.0.0.1"), "{r}");
         assert!(lines[1].ends_with("0.0    20.0"), "{r}");
         assert_eq!(report(&[h], &[Column::Avg], false).lines().count(), 2);
+    }
+
+    #[test]
+    fn a_probe_is_a_url_and_a_bare_host_is_icmp() {
+        let k = |a: &str| url(a).unwrap();
+        assert_eq!(k("example.com"), ("icmp://example.com".into(), Kind::Icmp));
+        assert_eq!(
+            k("2606:4700::1111"),
+            ("icmp://[2606:4700::1111]".into(), Kind::Icmp)
+        );
+        assert_eq!(k("gateway"), ("icmp://gateway".into(), Kind::Icmp));
+        assert_eq!(k("trace://1.1.1.1"), ("icmp://1.1.1.1".into(), Kind::Icmp));
+        assert_eq!(k("dns://1.1.1.1:53"), ("dns://1.1.1.1".into(), Kind::Dns));
+        assert_eq!(k("dns://system"), ("dns://system".into(), Kind::Dns));
+        assert_eq!(
+            k("https://Example.com"),
+            ("https://example.com/".into(), Kind::Http)
+        );
+        assert!(url("tcp://example.com").is_err(), "tcp needs a port");
+        assert!(url("public://ip4").is_err());
     }
 }
