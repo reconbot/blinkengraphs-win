@@ -1,17 +1,20 @@
 mod settings;
 pub mod theme;
 
-use config::{Config, SectionConfig};
+use config::Config;
 use egui::{Align, Color32, Layout, RichText, Ui, vec2};
 use egui_plot::{Line, Plot, PlotPoints};
 use history::{GraphPoint as Point, History, Key, State};
-use model::{Link, LinkId, Metric, Ping, Probe, ProcessRow, Readout, Section, Unit};
+use model::{Link, LinkId, Metric, Probe, ProcessRow, Scheme, Section, Series, Unit};
 use theme::{accent, card, card_edged, severity_color};
 use verdict::{Finding, Severity, bytes};
 
 pub struct View<'a> {
     pub history: &'a History,
+    /// Most severe first; empty while Diagnostics is off.
     pub findings: &'a [Finding],
+    /// Diagnostics is off: there is no Verdict (spec `rules/probe-group.md`, Off).
+    pub diagnostics_off: bool,
     pub processes: &'a [ProcessRow],
     pub adapters: &'a [String],
     /// The Links being measured now.
@@ -21,6 +24,8 @@ pub struct View<'a> {
     pub now: u64,
     pub elevated: bool,
     pub config_error: Option<&'a str>,
+    /// Said once after the config was replaced, such as on an upgrade.
+    pub config_notice: Option<&'a str>,
     /// Status of the last history export.
     pub notice: Option<&'a str>,
     /// A newer release the tray found, and what installing it is doing (ADR 0028).
@@ -225,8 +230,14 @@ impl Panel {
             });
         });
         ui.add_space(6.0);
+        if view.diagnostics_off {
+            ui.label(RichText::new("Diagnostics off").color(theme::text_weak()));
+        }
         verdict_banner(ui, view.findings);
         update_banner(ui, view, actions);
+        if let Some(n) = view.config_notice {
+            ui.label(RichText::new(n).small().color(theme::text_weak()));
+        }
         if let Some(e) = view.config_error {
             ui.colored_label(theme::warn(), format!("Config not loaded: {e}"));
         }
@@ -260,10 +271,10 @@ impl Panel {
                 Section::Disk,
             ],
         );
-        let ping = &config.section(Section::Latency).panel;
+        let ping = drawn(&config.graph(Section::Latency));
         if !ping.is_empty() {
             let r = card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
-                self.latency_card(ui, view, config, false, ping)
+                self.latency_card(ui, view, config, false, &ping)
             });
             cards.push((Section::Latency, r));
         }
@@ -295,12 +306,7 @@ impl Panel {
         let s = view.history.last_sample();
         let shown: Vec<(Section, Vec<Metric>)> = sections
             .iter()
-            .map(|&section| {
-                (
-                    section,
-                    SectionConfig::metrics(&config.section(section).panel),
-                )
-            })
+            .map(|&section| (section, metrics(&config.graph(section))))
             .filter(|(_, m)| !m.is_empty())
             .collect();
         let mut cards = Vec::new();
@@ -401,20 +407,13 @@ impl Panel {
         }
     }
 
-    fn latency_card(
-        &self,
-        ui: &mut Ui,
-        view: &View,
-        config: &Config,
-        all: bool,
-        shown: &[Readout],
-    ) {
+    fn latency_card(&self, ui: &mut Ui, view: &View, config: &Config, all: bool, shown: &[Series]) {
         let (latency, loss) = (
-            shown.contains(&Readout::Ping(Ping::Latency)),
-            shown.contains(&Readout::Ping(Ping::Loss)),
+            shown.contains(&Series::Latency),
+            shown.contains(&Series::Loss),
         );
-        let probes = latency_probes(view.history, all);
-        let lines = self.drawn_latency_lines(view, all);
+        let probes = latency_probes(view.history, config, all);
+        let lines = self.drawn_latency_lines(view, config, all);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Latency")
@@ -482,9 +481,8 @@ impl Panel {
                     model::Aggregate::P50 => String::new(),
                     a => format!("{} ", a.label()),
                 };
-                let failed = st.as_ref().map_or(0.0, |s| s.failed);
                 let text = format!(
-                    "{name}  {named}{}  {:.0}%{}{}",
+                    "{name}  {named}{}  {:.0}%{}",
                     sum.value
                         .map(|r| model::rtt_text(r as f64))
                         .unwrap_or("—".into()),
@@ -493,24 +491,14 @@ impl Panel {
                         .and_then(|s| s.jitter_ms)
                         .map(|j| format!("  ±{j:.0}"))
                         .unwrap_or_default(),
-                    if failed > 0.0 {
-                        format!("  TLS failed {:.0}%", failed * 100.0)
-                    } else {
-                        String::new()
-                    }
                 );
                 dot(ui, theme::probe(p, i), 3.5);
-                let label = ui.label(RichText::new(text).small().color(theme::probe(p, i)));
-                if failed > 0.0 {
-                    label.on_hover_text(
-                        "The TLS handshake or certificate check failed, as when a sign-in page answers in the server's place. Not counted as loss.",
-                    );
-                }
+                ui.label(RichText::new(text).small().color(theme::probe(p, i)));
             }
         });
         let dns: Vec<Probe> = probes
             .iter()
-            .filter(|p| all && p.protocol == model::Protocol::Dns)
+            .filter(|p| all && matches!(p.scheme, Scheme::Dns { .. }))
             .cloned()
             .collect();
         if !dns.is_empty() {
@@ -545,17 +533,20 @@ impl Panel {
     }
 
     /// The (Link, Probe)s with results in the shown range, of the picked Link when one is.
-    fn latency_keys(&self, view: &View, all: bool) -> Vec<(Option<LinkId>, Probe)> {
+    fn latency_keys(
+        &self,
+        view: &View,
+        config: &Config,
+        all: bool,
+    ) -> Vec<(Option<LinkId>, Probe)> {
         let mut v: Vec<(Option<LinkId>, Probe)> = view
             .history
             .probe_keys(self.range.history(), view.now)
             .into_iter()
             .filter(|(l, _)| self.link.is_none() || *l == self.link)
-            .filter(|(_, p)| all || p.protocol == model::Protocol::Icmp)
-            // DNS feeds the Verdict; its lookups read as a figure, not a line.
-            .filter(|(_, p)| p.protocol != model::Protocol::Dns)
+            .filter(|(_, p)| is_line(config, p, all))
             .collect();
-        v.sort_by_key(|(l, p)| (p.target.to_string(), p.protocol.to_string(), l.clone()));
+        v.sort_by_key(|(l, p)| (p.host(), p.to_string(), l.clone()));
         v
     }
 
@@ -610,27 +601,22 @@ impl Panel {
 
     /// The network: every Probe's latency, throughput, Hop Traces and the Public Address.
     fn network(&self, ui: &mut Ui, view: &View, config: &Config) {
-        let all = [Readout::Ping(Ping::Latency), Readout::Ping(Ping::Loss)];
+        let all = [Series::Latency, Series::Loss];
         card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
             self.latency_card(ui, view, config, true, &all)
         });
         ui.add_space(8.0);
-        let throughput = SectionConfig::metrics(&config.section(Section::Network).panel);
+        let throughput = metrics(&config.graph(Section::Network));
         if !throughput.is_empty() {
             let s = view.history.last_sample();
             card(ui, Section::Network, |ui| {
                 self.section_card(ui, view, Section::Network, &throughput, s)
             });
         }
-        for trace in config
-            .groups
-            .iter()
-            .filter(|g| g.enabled)
-            .flat_map(|g| g.traces())
-        {
+        for (trace, name) in config.traces() {
             ui.add_space(8.0);
             card(ui, Section::Latency, |ui| {
-                hop_table(ui, view.history, &trace, &config.probe_name(&trace))
+                hop_table(ui, view.history, &trace, &name)
             });
         }
         if let Some(public) = view.public {
@@ -651,8 +637,8 @@ impl Panel {
     /// across every Link it ran on, since it runs on the followed Link alone (ADR 0034), with
     /// its legend read on the followed Link. A line with no result in range would only fill the
     /// legend with dashes.
-    fn drawn_latency_lines(&self, view: &View, all: bool) -> Vec<LatencyLine> {
-        let keys = self.latency_keys(view, all);
+    fn drawn_latency_lines(&self, view: &View, config: &Config, all: bool) -> Vec<LatencyLine> {
+        let keys = self.latency_keys(view, config, all);
         let lines: Vec<LatencyLine> = match &self.link {
             Some(_) => keys
                 .into_iter()
@@ -691,10 +677,6 @@ impl Panel {
                     .iter()
                     .any(|g| matches!(g.state, State::Value | State::Lost))
                     || view.history.denied_on(l.link.as_ref(), &l.probe, view.now)
-                    || view
-                        .history
-                        .now_on(l.link.as_ref(), &l.probe, view.now)
-                        .is_some_and(|s| s.failed > 0.0)
             })
             .collect()
     }
@@ -779,8 +761,10 @@ struct LatencyLine {
     points: Vec<Point>,
 }
 
+/// A line's name: its scheme, then its row's label, as `https Cloudflare IPv4`, since several
+/// Probes of one host share a label.
 fn line_name(config: &Config, p: &Probe, link: Option<&LinkId>, links: &[Link]) -> String {
-    let name = config.probe_name(p);
+    let name = format!("{} {}", p.scheme.word(), config.probe_name(p));
     match link {
         Some(l) => format!("{name} · {}", link_alias(l, links)),
         None => name,
@@ -800,17 +784,49 @@ fn link_alias(id: &LinkId, links: &[Link]) -> String {
     }
 }
 
-fn latency_probes(h: &History, all: bool) -> Vec<Probe> {
+/// Whether `p` draws a latency line: its row graphs latency or loss, and off the Network tab
+/// only ICMP does. DNS and HTTP answers read as figures; `public` and local Probes have no RTT.
+fn is_line(config: &Config, p: &Probe, all: bool) -> bool {
+    let kind = match p.scheme {
+        Scheme::Icmp => true,
+        Scheme::Tcp(_) | Scheme::Http { .. } | Scheme::Trace { .. } => all,
+        _ => false,
+    };
+    kind && (config.graphs(p, Series::Latency) || config.graphs(p, Series::Loss))
+}
+
+fn latency_probes(h: &History, config: &Config, all: bool) -> Vec<Probe> {
     let mut v: Vec<Probe> = h
         .probes()
         .into_iter()
-        .filter(|p| all || p.protocol != model::Protocol::Dns)
+        .filter(|p| is_line(config, p, all) || (all && matches!(p.scheme, Scheme::Dns { .. })))
         .collect();
-    v.sort_by_key(|p| (p.target.to_string(), p.protocol.to_string()));
-    if !all {
-        v.retain(|p| p.protocol == model::Protocol::Icmp);
+    v.sort_by_key(|p| (p.host(), p.to_string()));
+    v
+}
+
+/// The series of a Section's graph, once each.
+fn drawn(shown: &[(Probe, Series)]) -> Vec<Series> {
+    let mut v: Vec<Series> = Vec::new();
+    for (_, s) in shown {
+        if !v.contains(s) {
+            v.push(*s);
+        }
     }
     v
+}
+
+/// The Metrics a Section card plots: those its graph names that share the first one's unit, so
+/// one axis fits them all. The rest read as figures under the plot.
+fn metrics(shown: &[(Probe, Series)]) -> Vec<Metric> {
+    let all: Vec<Metric> = drawn(shown)
+        .into_iter()
+        .filter_map(Series::metric)
+        .collect();
+    let Some(unit) = all.first().map(|m| m.unit()) else {
+        return all;
+    };
+    all.into_iter().filter(|m| m.unit() == unit).collect()
 }
 
 fn verdict_banner(ui: &mut Ui, findings: &[Finding]) {
@@ -1555,6 +1571,7 @@ mod tests {
                 let view = View {
                     history: &h,
                     findings: &[],
+                    diagnostics_off: false,
                     processes: &[],
                     adapters: &[],
                     links: &[],
@@ -1562,6 +1579,7 @@ mod tests {
                     now,
                     elevated: false,
                     config_error: None,
+                    config_notice: None,
                     notice: None,
                     update: None,
                     update_status: None,
@@ -1595,6 +1613,7 @@ mod tests {
                 let view = View {
                     history: &h,
                     findings: &[],
+                    diagnostics_off: false,
                     processes: &[],
                     adapters: &[],
                     links: &[],
@@ -1602,6 +1621,7 @@ mod tests {
                     now,
                     elevated: false,
                     config_error: None,
+                    config_notice: None,
                     notice: None,
                     update: None,
                     update_status: None,
@@ -1655,10 +1675,7 @@ mod tests {
     #[test]
     fn a_probe_is_one_line_across_links_with_results_in_range() {
         let mut h = History::open(None, config::Config::default().history_limits());
-        let probe = Probe {
-            target: model::Target::Addr("1.1.1.1".parse().unwrap()),
-            protocol: model::Protocol::Icmp,
-        };
+        let probe: Probe = "icmp://1.1.1.1".parse().unwrap();
         let link = |luid| LinkId {
             luid,
             gateway: None,
@@ -1678,6 +1695,7 @@ mod tests {
         let view = View {
             history: &h,
             findings: &[],
+            diagnostics_off: false,
             processes: &[],
             adapters: &[],
             links: &[],
@@ -1685,6 +1703,7 @@ mod tests {
             now,
             elevated: false,
             config_error: None,
+            config_notice: None,
             notice: None,
             update: None,
             update_status: None,
@@ -1692,13 +1711,13 @@ mod tests {
             updates_managed: false,
         };
         let mut panel = Panel::default();
-        let drawn = panel.drawn_latency_lines(&view, true);
+        let drawn = panel.drawn_latency_lines(&view, &config::Config::default(), true);
         assert_eq!(drawn.len(), 1);
         assert_eq!(drawn[0].named, None);
         assert_eq!(drawn[0].link, Some(link(2)));
         // Over the hour, the Probe is still one line, across both Links.
         panel.range = Range::Hour;
-        let drawn = panel.drawn_latency_lines(&view, true);
+        let drawn = panel.drawn_latency_lines(&view, &config::Config::default(), true);
         assert_eq!(drawn.len(), 1);
         let ats: Vec<u64> = drawn[0].points.iter().map(|g| g.at).collect();
         assert!(
@@ -1707,7 +1726,7 @@ mod tests {
         );
         // A picked Link draws its own results alone.
         panel.link = Some(link(1));
-        let drawn = panel.drawn_latency_lines(&view, true);
+        let drawn = panel.drawn_latency_lines(&view, &config::Config::default(), true);
         assert_eq!(drawn.len(), 1);
         assert_eq!(drawn[0].named, Some(link(1)));
     }
@@ -1715,10 +1734,7 @@ mod tests {
     #[test]
     fn silent_hops_in_a_row_show_as_one_row() {
         let mut h = History::open(None, config::Config::default().history_limits());
-        let trace = Probe {
-            target: model::Target::Addr("1.1.1.1".parse().unwrap()),
-            protocol: model::Protocol::Icmp,
-        };
+        let trace: Probe = "trace://1.1.1.1".parse().unwrap();
         for (ttl, addr) in [
             (1, Some("192.168.1.1")),
             (2, None),

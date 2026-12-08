@@ -1,4 +1,4 @@
-use model::Target;
+use model::{Family, Target};
 use std::{
     collections::HashMap,
     net::{IpAddr, ToSocketAddrs},
@@ -14,7 +14,7 @@ type Answer = (Option<IpAddr>, Option<Instant>);
 
 #[derive(Default)]
 pub struct Resolver {
-    cache: Mutex<HashMap<Target, Answer>>,
+    cache: Mutex<HashMap<(Target, Family), Answer>>,
 }
 
 impl Resolver {
@@ -22,13 +22,15 @@ impl Resolver {
     pub fn resolve(
         &self,
         target: &Target,
+        family: Family,
         lookup: impl FnOnce(&Target) -> Option<IpAddr>,
         changed: impl FnOnce(Option<IpAddr>),
     ) -> Option<IpAddr> {
         if let Target::Addr(a) = target {
             return Some(*a);
         }
-        if let Some(&(addr @ Some(_), Some(at))) = self.cache.lock().unwrap().get(target)
+        let key = (target.clone(), family);
+        if let Some(&(addr @ Some(_), Some(at))) = self.cache.lock().unwrap().get(&key)
             && at.elapsed() < REFRESH
         {
             return addr;
@@ -39,7 +41,7 @@ impl Resolver {
             .cache
             .lock()
             .unwrap()
-            .insert(target.clone(), (addr, Some(Instant::now())));
+            .insert(key, (addr, Some(Instant::now())));
         if prev.map(|(a, _)| a) != Some(addr) {
             changed(addr);
         }
@@ -55,28 +57,23 @@ impl Resolver {
     }
 }
 
-pub(crate) fn lookup(target: &Target) -> Option<IpAddr> {
+/// `auto` takes the resolver's first answer, which getaddrinfo returns in RFC 6724 order
+/// (spec `rules/probe.md`, Parameters).
+pub(crate) fn lookup(target: &Target, family: Family) -> Option<IpAddr> {
     match target {
         Target::Addr(a) => Some(*a),
-        Target::Name(name) => {
-            let addrs: Vec<IpAddr> = (name.as_str(), 0)
-                .to_socket_addrs()
-                .ok()?
-                .map(|s| s.ip())
-                .collect();
-            // IcmpSendEcho2 and TCP hop tracing are IPv4-only.
-            addrs
-                .iter()
-                .find(|a| a.is_ipv4())
-                .or(addrs.first())
-                .copied()
-        }
+        Target::Name(name) => (name.as_str(), 0)
+            .to_socket_addrs()
+            .ok()?
+            .map(|s| s.ip())
+            .find(|a| family == Family::Auto || Family::of(*a) == family),
         #[cfg(windows)]
         Target::Gateway => crate::win::gateway(),
         #[cfg(windows)]
         Target::SystemResolver => crate::win::system_resolver(),
         #[cfg(not(windows))]
         Target::Gateway | Target::SystemResolver => None,
+        Target::Item(_) => None,
     }
 }
 
@@ -89,9 +86,19 @@ mod tests {
         let r = Resolver::default();
         let host = Target::Name("localhost".into());
         let mut seen = vec![];
-        let first = r.resolve(&host, lookup, |a| seen.push(a));
+        let first = r.resolve(
+            &host,
+            Family::Auto,
+            |t| lookup(t, Family::Auto),
+            |a| seen.push(a),
+        );
         assert!(first.is_some_and(|a| a.is_loopback()));
-        r.resolve(&host, lookup, |a| seen.push(a));
+        r.resolve(
+            &host,
+            Family::Auto,
+            |t| lookup(t, Family::Auto),
+            |a| seen.push(a),
+        );
         assert_eq!(seen, vec![first]);
     }
 
@@ -101,14 +108,17 @@ mod tests {
         let host = Target::Name("example.test".into());
         let (a, b): (IpAddr, IpAddr) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
         let mut seen = vec![];
-        r.resolve(&host, |_| Some(a), |x| seen.push(x));
-        r.resolve(&host, |_| Some(b), |x| seen.push(x));
+        r.resolve(&host, Family::Auto, |_| Some(a), |x| seen.push(x));
+        r.resolve(&host, Family::Auto, |_| Some(b), |x| seen.push(x));
         assert_eq!(seen, [Some(a)], "cached until expired");
         r.expire();
-        r.resolve(&host, |_| Some(a), |x| seen.push(x));
+        r.resolve(&host, Family::Auto, |_| Some(a), |x| seen.push(x));
         assert_eq!(seen, [Some(a)], "the same answer again is no change");
         r.expire();
-        assert_eq!(r.resolve(&host, |_| Some(b), |x| seen.push(x)), Some(b));
+        assert_eq!(
+            r.resolve(&host, Family::Auto, |_| Some(b), |x| seen.push(x)),
+            Some(b)
+        );
         assert_eq!(seen, [Some(a), Some(b)]);
     }
 
@@ -116,6 +126,14 @@ mod tests {
     fn literal_addresses_need_no_lookup() {
         let r = Resolver::default();
         let a: IpAddr = "192.0.2.1".parse().unwrap();
-        assert_eq!(r.resolve(&Target::Addr(a), lookup, |_| panic!()), Some(a));
+        assert_eq!(
+            r.resolve(
+                &Target::Addr(a),
+                Family::Auto,
+                |t| lookup(t, Family::Auto),
+                |_| panic!()
+            ),
+            Some(a)
+        );
     }
 }

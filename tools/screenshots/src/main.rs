@@ -243,8 +243,12 @@ fn panel_image(
         .unwrap();
     let mut h = history::History::open(None, config.history_limits());
     fixtures::populate(&mut h, &s, NOW);
-    let order = engine::probe_order(&config);
-    let findings = engine::diagnose(&h, &engine::Network::default(), NOW, &order, &[]);
+    let seen = engine::Seen {
+        net: &engine::Network::default(),
+        links: &[],
+        captive: None,
+    };
+    let findings = engine::diagnose(&h, &config, &seen, NOW).unwrap_or_default();
     let processes = fixtures::processes();
     // Documentation addresses (RFC 5737, RFC 3849), as the screenshots show no real network.
     let public = [
@@ -273,6 +277,7 @@ fn panel_image(
             let view = View {
                 history: &h,
                 findings: &findings,
+                diagnostics_off: false,
                 processes: &processes,
                 adapters: &adapters,
                 links: &[],
@@ -280,6 +285,7 @@ fn panel_image(
                 now: NOW,
                 elevated: false,
                 config_error: None,
+                config_notice: None,
                 notice: None,
                 update: None,
                 update_status: None,

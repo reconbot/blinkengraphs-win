@@ -1,30 +1,33 @@
 pub mod defaults;
 pub mod keys;
 
-use model::{Metric, Ping, Probe, Protocol, Readout, Section, Target};
+use model::{Probe, Role, Scheme, Section, Series, Target};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+/// The config layout this build reads. A file without it, or with an older one, predates spec
+/// 10.0.0's URL Probes and is replaced by the defaults, its old copy kept beside it (ADR 0037).
+pub const SCHEMA: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub schema: u32,
     pub surface: Surface,
     pub menu_icon: MenuIcon,
     pub appearance: Appearance,
     /// What each point of a history graph shows when it covers several samples.
     pub graph_aggregate: model::Aggregate,
-    /// Keyed by the Probe's display form, e.g. "icmp 1.1.1.1". Missing means `ProbeView::default()`.
-    pub probe_views: std::collections::BTreeMap<String, ProbeView>,
-    pub sections: Vec<SectionConfig>,
-    pub adapter: Adapter,
-    pub system_interval_ms: u64,
-    pub process_interval_ms: u64,
-    /// Drives the Latency Meter.
-    pub primary: Probe,
+    /// Keyed by the Probe's URL. Missing means `ProbeView::default()`.
+    pub probe_views: BTreeMap<String, ProbeView>,
+    pub diagnostics: Diagnostics,
     pub groups: Vec<ProbeGroup>,
+    pub process_interval_ms: u64,
     pub hotkey: String,
     pub history: HistoryConfig,
     pub pause_when_idle: bool,
@@ -41,23 +44,23 @@ pub struct Config {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cli {
-    #[serde(skip_serializing_if = "PingSettings::is_unset")]
-    pub ping: PingSettings,
+    #[serde(skip_serializing_if = "ProbeSettings::is_unset")]
+    pub probe: ProbeSettings,
 }
 
 impl Cli {
     fn is_unset(&self) -> bool {
-        self.ping.is_unset()
+        self.probe.is_unset()
     }
 }
 
-/// `[cli.ping]`. Durations are written as on the command line: `500ms`, `1s`, `24h`.
+/// `[cli.probe]`. Durations are written as on the command line: `500ms`, `1s`, `24h`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
-pub struct PingSettings {
-    /// Targets when none are named: hosts, `gateway`, or URIs such as `tcp://host:443`.
+pub struct ProbeSettings {
+    /// Probe URLs, or bare hosts, when none are named.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub targets: Vec<String>,
+    pub probes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<String>,
     /// How much of the graph shows.
@@ -77,7 +80,7 @@ pub struct PingSettings {
     pub log_format: Option<String>,
 }
 
-impl PingSettings {
+impl ProbeSettings {
     fn is_unset(&self) -> bool {
         *self == Self::default()
     }
@@ -276,265 +279,202 @@ impl TryFrom<String> for MenuIcon {
     }
 }
 
-/// Which Readouts each Surface shows for one Section. An empty list hides the Section there.
+/// A Probe's options (spec `rules/probe.md`, Options). Each left out takes the spec's default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Options {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Series names, such as `latency` or `busy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// One Probe in a group: its URL and options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SectionConfig {
-    pub section: Section,
-    #[serde(default)]
-    pub tray: Vec<Readout>,
-    #[serde(default)]
-    pub strip: Vec<Readout>,
-    #[serde(default)]
-    pub panel: Vec<Readout>,
-    /// v1.0 fields; `normalize` converts them.
-    #[serde(default, skip_serializing)]
-    visible: Option<bool>,
-    #[serde(default, skip_serializing)]
-    meter: Option<Vec<Metric>>,
+pub struct Row {
+    pub url: Probe,
+    #[serde(flatten)]
+    pub options: Options,
 }
 
-impl SectionConfig {
-    pub fn new(section: Section, tray: &[Readout], strip: &[Readout], panel: &[Readout]) -> Self {
-        Self {
-            section,
-            tray: tray.to_vec(),
-            strip: strip.to_vec(),
-            panel: panel.to_vec(),
-            visible: None,
-            meter: None,
+impl Row {
+    pub fn new(url: Probe) -> Self {
+        Row {
+            url,
+            options: Options::default(),
         }
     }
 
-    pub fn metrics(list: &[Readout]) -> Vec<Metric> {
-        list.iter().filter_map(|r| r.metric()).collect()
+    /// The name the Panel shows: the label, else the URL's host, else the URL.
+    pub fn label(&self) -> String {
+        match &self.options.label {
+            Some(l) => l.clone(),
+            None if !self.url.host().is_empty() && !self.url.is_local() => self.url.host(),
+            None => self.url.to_string(),
+        }
     }
 
-    /// v1.0 had one Visible switch per Section and no Panel choice; PING listed no Metrics.
-    fn absorb_legacy(&mut self, default: &SectionConfig) {
-        let Some(visible) = self.visible.take() else {
-            return;
+    pub fn enabled(&self) -> bool {
+        self.options.enabled.unwrap_or(true)
+    }
+
+    fn series(&self, names: &Option<Vec<String>>, default: Vec<Series>) -> Vec<Series> {
+        match names {
+            Some(n) => n
+                .iter()
+                .filter_map(|n| Series::named(&self.url.scheme, n))
+                .collect(),
+            None => default,
+        }
+    }
+
+    /// The series the Panel draws.
+    pub fn graph(&self) -> Vec<Series> {
+        let all = Series::of(&self.url.scheme);
+        let default = match self.url.scheme {
+            Scheme::Dns { .. } | Scheme::Public => vec![],
+            _ => all,
         };
-        let meter = self.meter.take().unwrap_or_default();
-        let ping = [Readout::Ping(Ping::Latency), Readout::Ping(Ping::Loss)];
-        if self.section == Section::Latency {
-            self.tray = ping.to_vec();
-            self.strip = ping.to_vec();
+        self.series(&self.options.graph, default)
+    }
+
+    /// The series its Section's Meter draws.
+    pub fn meter(&self) -> Vec<Series> {
+        let default = if self.url.is_local() {
+            Series::of(&self.url.scheme)
         } else {
-            self.tray = meter.into_iter().map(Readout::Metric).collect();
-        }
-        if !visible {
-            self.tray.clear();
-            self.strip.clear();
-        }
-        self.panel = default.panel.clone();
+            vec![]
+        };
+        self.series(&self.options.meter, default)
+    }
+
+    /// Time between Rounds, in a group whose interval is `group_ms`.
+    pub fn interval(&self, group_ms: u64) -> Duration {
+        Duration::from_millis(self.options.interval_ms.unwrap_or(group_ms).max(10))
+    }
+
+    /// `min(interval, max_timeout)` by default. A longer `timeout_ms` is clamped to
+    /// `max_timeout_ms`, which also sets History's grace (ADR 0038).
+    pub fn timeout(&self, group_ms: u64, max_timeout_ms: u64) -> Duration {
+        let interval = self.interval(group_ms).as_millis() as u64;
+        let ms = self
+            .options
+            .timeout_ms
+            .unwrap_or(interval)
+            .min(max_timeout_ms);
+        Duration::from_millis(ms.max(1))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Adapter {
-    FollowDefaultRoute,
-    Pinned(String),
+/// One Diagnostics member: a role and the Probe that fills it (spec `rules/probe-group.md`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Member {
+    pub role: Role,
+    #[serde(flatten)]
+    pub row: Row,
 }
 
-/// A named table of Targets and what to measure on each, with one interval per collection.
+/// The built-in group the Verdict reads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostics {
+    pub enabled: bool,
+    pub interval_ms: u64,
+    /// The Followed Adapter: `auto` follows the default route, an adapter name pins it.
+    pub via: String,
+    pub members: Vec<Member>,
+}
+
+impl Diagnostics {
+    pub fn member(&self, role: Role) -> &Member {
+        self.members
+            .iter()
+            .find(|m| m.role == role)
+            .expect("every role has a member")
+    }
+
+    pub fn member_mut(&mut self, role: Role) -> &mut Member {
+        self.members
+            .iter_mut()
+            .find(|m| m.role == role)
+            .expect("every role has a member")
+    }
+
+    /// The pinned adapter, or `None` to follow the default route.
+    pub fn via(&self) -> Option<&str> {
+        Some(self.via.as_str()).filter(|v| !v.is_empty() && *v != "auto")
+    }
+
+    /// One member per role in the table's order; a member whose URL contradicts its role's
+    /// family takes the family when its host is a name, and the default URL otherwise.
+    fn normalize(&mut self, defaults: &Diagnostics) {
+        let mut out = Vec::with_capacity(defaults.members.len());
+        for d in &defaults.members {
+            let Some(mut m) = self.members.iter().find(|m| m.role == d.role).cloned() else {
+                out.push(d.clone());
+                continue;
+            };
+            let family = d.role.family();
+            let fits = |p: &Probe| {
+                p.scheme.word() == d.row.url.scheme.word()
+                    && (family == model::Family::Auto || p.family() == family)
+            };
+            if !fits(&m.row.url) {
+                if let Target::Name(_) = m.row.url.target {
+                    m.row.url.family = family;
+                }
+                if !fits(&m.row.url) {
+                    m.row.url = d.row.url.clone();
+                }
+            }
+            out.push(m);
+        }
+        self.members = out;
+    }
+}
+
+/// A user's Probe Group: a name, a switch, a default interval and its Probes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProbeGroup {
     pub name: String,
     pub enabled: bool,
+    pub interval_ms: u64,
     #[serde(default)]
-    pub targets: Vec<TargetRow>,
-    #[serde(default = "second")]
-    pub latency_ms: u64,
-    #[serde(default = "second")]
-    pub dns_ms: u64,
-    #[serde(default = "second")]
-    pub trace_ms: u64,
-    /// v1.0 layout, folded into `targets` on load.
-    #[serde(default, skip_serializing)]
-    interval_ms: Option<u64>,
-    #[serde(default, skip_serializing)]
-    probes: Vec<Probe>,
-    #[serde(default, skip_serializing)]
-    traces: Vec<Probe>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TargetRow {
-    pub target: Target,
-    #[serde(default)]
-    pub icmp: bool,
-    /// Port, when a TCP handshake is measured.
-    #[serde(default)]
-    pub tcp: Option<u16>,
-    /// Port, when a UDP datagram is measured.
-    #[serde(default)]
-    pub udp: Option<u16>,
-    #[serde(default)]
-    pub dns: bool,
-    /// A `HEAD` of `https://<target>/` (spec `rules/probe-group.md`, The HTTPS Probe).
-    #[serde(default)]
-    pub https: bool,
-    #[serde(default)]
-    pub trace: bool,
-    /// Names the Target in the Panel, such as "Cloudflare IPv4".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
-fn second() -> u64 {
-    1000
-}
-
-impl TargetRow {
-    pub fn new(target: Target) -> Self {
-        Self {
-            target,
-            icmp: false,
-            tcp: None,
-            udp: None,
-            dns: false,
-            https: false,
-            trace: false,
-            label: None,
-        }
-    }
-
-    fn set(&mut self, p: Protocol) {
-        match p {
-            Protocol::Icmp => self.icmp = true,
-            Protocol::Tcp(port) => self.tcp = Some(port),
-            Protocol::Udp(port) => self.udp = Some(port),
-            Protocol::Dns => self.dns = true,
-            Protocol::Https => self.https = true,
-        }
-    }
-
-    /// The row's name in the Panel: its label, else its Target.
-    pub fn name(&self) -> String {
-        self.label
-            .clone()
-            .unwrap_or_else(|| self.target.to_string())
-    }
-}
-
-/// Spec `rules/probe-group.md`, Normalizing: canonical Target text, one row per Target, and no
-/// Probe that can't work. Run on load and before save, so a hand-edited or older config can't
-/// measure a Target twice.
-pub fn normalize_targets(rows: &[TargetRow]) -> Vec<TargetRow> {
-    let mut out: Vec<TargetRow> = Vec::new();
-    for r in rows {
-        let target = Target::from(r.target.to_string().trim().to_lowercase());
-        let Some(first) = out.iter_mut().find(|o| o.target == target) else {
-            out.push(TargetRow {
-                target,
-                ..r.clone()
-            });
-            continue;
-        };
-        first.icmp |= r.icmp;
-        first.dns |= r.dns;
-        first.https |= r.https;
-        first.trace |= r.trace;
-        first.tcp = first.tcp.or(r.tcp);
-        first.udp = first.udp.or(r.udp);
-        first.label = first.label.clone().or_else(|| r.label.clone());
-    }
-    for r in &mut out {
-        match r.target {
-            // No address: DNS only.
-            Target::SystemResolver => {
-                (r.icmp, r.https, r.trace, r.tcp, r.udp) = (false, false, false, None, None);
-            }
-            // A home router's certificate can't be checked: every request would fail.
-            Target::Gateway => r.https = false,
-            Target::Addr(_) | Target::Name(_) => {}
-        }
-    }
-    out
+    pub probes: Vec<Row>,
 }
 
 impl ProbeGroup {
-    pub fn new(name: impl Into<String>, targets: Vec<TargetRow>) -> Self {
+    pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             enabled: true,
-            targets,
-            latency_ms: 1000,
-            dns_ms: 1000,
-            trace_ms: 1000,
-            interval_ms: None,
+            interval_ms: 1000,
             probes: vec![],
-            traces: vec![],
         }
     }
 
-    fn probe(t: &TargetRow, protocol: Protocol) -> Probe {
-        Probe {
-            target: t.target.clone(),
-            protocol,
-        }
+    /// A group lists a URL once; loading keeps the first of any repeats.
+    fn normalize(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.probes.retain(|r| seen.insert(r.url.clone()));
     }
+}
 
-    /// ICMP, TCP, UDP and HTTPS Probes: the collection that runs every `latency_ms`.
-    pub fn latency_probes(&self) -> Vec<Probe> {
-        self.targets
-            .iter()
-            .flat_map(|t| {
-                let icmp = t.icmp.then(|| Self::probe(t, Protocol::Icmp));
-                let tcp = t.tcp.map(|port| Self::probe(t, Protocol::Tcp(port)));
-                let udp = t.udp.map(|port| Self::probe(t, Protocol::Udp(port)));
-                let https = t.https.then(|| Self::probe(t, Protocol::Https));
-                [icmp, tcp, udp, https].into_iter().flatten()
-            })
-            .collect()
-    }
-
-    pub fn dns_probes(&self) -> Vec<Probe> {
-        self.targets
-            .iter()
-            .filter(|t| t.dns)
-            .map(|t| Self::probe(t, Protocol::Dns))
-            .collect()
-    }
-
-    /// ICMP Hop Traces; TCP traces stay experimental (ADR 0006).
-    pub fn traces(&self) -> Vec<Probe> {
-        self.targets
-            .iter()
-            .filter(|t| t.trace)
-            .map(|t| Self::probe(t, Protocol::Icmp))
-            .collect()
-    }
-
-    fn row(&mut self, target: &Target) -> &mut TargetRow {
-        if let Some(i) = self.targets.iter().position(|r| &r.target == target) {
-            return &mut self.targets[i];
-        }
-        self.targets.push(TargetRow::new(target.clone()));
-        self.targets.last_mut().unwrap()
-    }
-
-    fn is_legacy(&self) -> bool {
-        self.targets.is_empty() && (!self.probes.is_empty() || !self.traces.is_empty())
-    }
-
-    /// Folds v1.0 `probes`/`traces` into rows; intervals become the group's old interval.
-    fn absorb_legacy(&mut self, from: &ProbeGroup) {
-        let ms = from.interval_ms.unwrap_or(1000);
-        for p in &from.probes {
-            self.row(&p.target).set(p.protocol);
-            if p.protocol == Protocol::Dns {
-                self.dns_ms = ms;
-            } else {
-                self.latency_ms = ms;
-            }
-        }
-        for t in &from.traces {
-            self.row(&t.target).trace = true;
-            self.trace_ms = ms;
-        }
-    }
+/// A Probe as it runs: its URL with `via` applied, and when.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scheduled {
+    pub probe: Probe,
+    /// The Diagnostics role it fills, if any.
+    pub role: Option<Role>,
+    pub interval: Duration,
+    pub timeout: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -582,7 +522,6 @@ impl Config {
         let d = defaults::get();
         probe::Limits {
             max_timeout: std::time::Duration::from_millis(d.max_timeout_ms),
-            dns_query_name: d.dns_query_name,
             max_ttl: d.hop_trace.max_ttl,
             full_sweep_every: std::time::Duration::from_secs(d.hop_trace.full_sweep_every_s),
         }
@@ -614,25 +553,9 @@ impl Default for HistoryConfig {
 
 impl Default for Config {
     fn default() -> Self {
-        use Metric::*;
-        let m = |list: &[Metric]| {
-            list.iter()
-                .copied()
-                .map(Readout::Metric)
-                .collect::<Vec<_>>()
-        };
-        let all = |list: &[Metric]| {
-            let r = m(list);
-            SectionConfig::new(list[0].section(), &r, &r, &r)
-        };
-        let ping = [Readout::Ping(Ping::Latency), Readout::Ping(Ping::Loss)];
         let d = defaults::get();
-        let g = d.probe_group;
-        let mut group = ProbeGroup::new(g.name, g.targets);
-        group.latency_ms = g.latency_ms;
-        group.dns_ms = g.dns_ms;
-        group.trace_ms = g.trace_ms;
         Self {
+            schema: SCHEMA,
             surface: Surface::TaskbarStrip,
             menu_icon: MenuIcon::App,
             appearance: Appearance {
@@ -642,18 +565,9 @@ impl Default for Config {
             },
             graph_aggregate: d.graph_aggregate,
             probe_views: Default::default(),
-            sections: vec![
-                all(&[CpuBusy]),
-                all(&[MemCommit]),
-                all(&[NetDown, NetUp]),
-                SectionConfig::new(Section::Disk, &m(&[DiskBusy]), &[], &m(&[DiskBusy])),
-                SectionConfig::new(Section::Latency, &ping, &ping, &ping),
-            ],
-            adapter: Adapter::FollowDefaultRoute,
-            system_interval_ms: d.system_interval_ms,
+            diagnostics: d.diagnostics,
+            groups: d.probe_groups,
             process_interval_ms: 1000,
-            primary: d.primary,
-            groups: vec![group],
             hotkey: "Ctrl+Alt+B".into(),
             history: HistoryConfig::default(),
             pause_when_idle: true,
@@ -664,27 +578,151 @@ impl Default for Config {
     }
 }
 
-impl Config {
-    pub fn section(&self, s: Section) -> &SectionConfig {
-        self.sections
-            .iter()
-            .find(|c| c.section == s)
-            .expect("every Section configured")
-    }
+/// Where a loaded file came from, for the one-time notice after an upgrade.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Loaded {
+    Read,
+    Created,
+    /// An older layout, moved to this path and replaced by the defaults.
+    Reset(PathBuf),
+}
 
-    /// A Probe's name in the Panel: its protocol and its row's label, else its Target, such as
-    /// `https Cloudflare IPv4` (spec `rules/probe-group.md`).
-    pub fn probe_name(&self, p: &Probe) -> String {
-        let label = self
+#[derive(Deserialize)]
+struct Head {
+    schema: Option<u32>,
+}
+
+impl Config {
+    /// Every row with its Diagnostics role, if any, in display order: Diagnostics first.
+    pub fn rows(&self) -> impl Iterator<Item = (Option<Role>, &Row)> {
+        let diag = self
+            .diagnostics
+            .members
+            .iter()
+            .filter(|_| self.diagnostics.enabled)
+            .map(|m| (Some(m.role), &m.row));
+        let user = self
             .groups
             .iter()
-            .flat_map(|g| &g.targets)
-            .find(|r| r.target == p.target)
-            .and_then(|r| r.label.as_deref());
-        match label {
-            Some(l) => format!("{} {l}", p.protocol),
-            None => p.to_string(),
+            .filter(|g| g.enabled)
+            .flat_map(|g| g.probes.iter().map(|r| (None, r)));
+        diag.chain(user).filter(|(_, r)| r.enabled())
+    }
+
+    /// The first row naming `p`'s URL, ignoring `via`.
+    pub fn row(&self, p: &Probe) -> Option<&Row> {
+        let bare = p.clone().with_via(None);
+        self.diagnostics
+            .members
+            .iter()
+            .map(|m| &m.row)
+            .chain(self.groups.iter().flat_map(|g| &g.probes))
+            .find(|r| r.url == bare)
+    }
+
+    /// What runs: one entry per URL and `via`, at the shortest interval among the groups that
+    /// list it and are on (spec `rules/probe-group.md`, Shared Probes).
+    pub fn scheduled(&self) -> Vec<Scheduled> {
+        let max = defaults::get().max_timeout_ms;
+        let mut out: Vec<Scheduled> = Vec::new();
+        let mut add =
+            |probe: Probe, role, interval, timeout| match out.iter_mut().find(|s| s.probe == probe)
+            {
+                Some(s) => {
+                    s.role = s.role.or(role);
+                    if interval < s.interval {
+                        (s.interval, s.timeout) = (interval, timeout);
+                    }
+                }
+                None => out.push(Scheduled {
+                    probe,
+                    role,
+                    interval,
+                    timeout,
+                }),
+            };
+        let d = &self.diagnostics;
+        if d.enabled {
+            for m in d.members.iter().filter(|m| m.row.enabled()) {
+                let r = &m.row;
+                let probe = r.url.clone().with_via(d.via());
+                add(
+                    probe,
+                    Some(m.role),
+                    r.interval(d.interval_ms),
+                    r.timeout(d.interval_ms, max),
+                );
+            }
         }
+        for g in self.groups.iter().filter(|g| g.enabled) {
+            for r in g.probes.iter().filter(|r| r.enabled()) {
+                add(
+                    r.url.clone(),
+                    None,
+                    r.interval(g.interval_ms),
+                    r.timeout(g.interval_ms, max),
+                );
+            }
+        }
+        out
+    }
+
+    /// The series each Section's Meter draws, in row order.
+    pub fn meter(&self, section: Section) -> Vec<(Probe, Series)> {
+        self.series(section, Row::meter)
+    }
+
+    /// The series each Section's Panel graphs draw, in row order.
+    pub fn graph(&self, section: Section) -> Vec<(Probe, Series)> {
+        self.series(section, Row::graph)
+    }
+
+    /// Whether the Panel draws `s` for `p`; a Probe no row lists takes the defaults.
+    pub fn graphs(&self, p: &Probe, s: Series) -> bool {
+        match self.row(p) {
+            Some(r) => r.graph().contains(&s),
+            None => Row::new(p.clone()).graph().contains(&s),
+        }
+    }
+
+    fn series(&self, section: Section, pick: fn(&Row) -> Vec<Series>) -> Vec<(Probe, Series)> {
+        let mut out = Vec::new();
+        for (role, r) in self.rows() {
+            if r.url.scheme.section() != section {
+                continue;
+            }
+            let probe = match role {
+                Some(_) => r.url.clone().with_via(self.diagnostics.via()),
+                None => r.url.clone(),
+            };
+            for s in pick(r) {
+                if !out.contains(&(probe.clone(), s)) {
+                    out.push((probe.clone(), s));
+                }
+            }
+        }
+        out
+    }
+
+    /// Each Hop Trace that runs, with `via` applied, and its name.
+    pub fn traces(&self) -> Vec<(Probe, String)> {
+        self.rows()
+            .filter(|(_, r)| matches!(r.url.scheme, Scheme::Trace { .. }))
+            .map(|(role, r)| {
+                let p = match role {
+                    Some(_) => r.url.clone().with_via(self.diagnostics.via()),
+                    None => r.url.clone(),
+                };
+                (p, r.label())
+            })
+            .collect()
+    }
+
+    /// A Probe's name in the Panel: its row's label, else its host.
+    pub fn probe_name(&self, p: &Probe) -> String {
+        self.row(p)
+            .map(Row::label)
+            .unwrap_or_else(|| Row::new(p.clone()).label())
     }
 
     pub fn probe_view(&self, p: &Probe) -> ProbeView {
@@ -694,51 +732,18 @@ impl Config {
             .unwrap_or_default()
     }
 
-    pub fn section_mut(&mut self, s: Section) -> &mut SectionConfig {
-        self.sections
-            .iter_mut()
-            .find(|c| c.section == s)
-            .expect("every Section configured")
-    }
-
-    /// Restores Sections a hand-edited file dropped, so `section()` never panics.
     fn normalize(mut self) -> Self {
-        // v1.0 wrote its default to every config; move unchanged ones to the new default.
-        if self.hotkey == "Ctrl+Shift+Alt+M" {
-            self.hotkey = Config::default().hotkey;
-        }
-        // v1.0 kept one free-form list per group; merge those into a single Default group.
-        if !self.groups.is_empty() && self.groups.iter().all(ProbeGroup::is_legacy) {
-            let mut merged = ProbeGroup::new("Default", vec![]);
-            merged.enabled = self.groups.iter().any(|g| g.enabled);
-            for g in &self.groups {
-                merged.absorb_legacy(g);
-            }
-            self.groups = vec![merged];
-        }
+        let d = defaults::get();
+        self.schema = SCHEMA;
+        self.diagnostics.normalize(&d.diagnostics);
         for g in &mut self.groups {
-            g.targets = normalize_targets(&g.targets);
+            g.normalize();
         }
         self.history.archive_days = self.history.archive_days.clamp(1, HistoryConfig::MAX_DAYS);
-        let ram = defaults::get().history.raw_minutes as u64 * 60;
+        let ram = d.history.raw_minutes as u64 * 60;
         for v in self.probe_views.values_mut() {
             v.window_secs = v.window_secs.clamp(1, ram.max(1));
         }
-        let defaults = Config::default();
-        for d in defaults.sections {
-            match self.sections.iter_mut().find(|c| c.section == d.section) {
-                Some(c) => c.absorb_legacy(&d),
-                None => self.sections.push(d),
-            }
-        }
-        for c in &mut self.sections {
-            let section = c.section;
-            for list in [&mut c.tray, &mut c.strip, &mut c.panel] {
-                list.retain(|r| r.section() == section);
-            }
-        }
-        self.sections
-            .sort_by_key(|c| Section::ALL.iter().position(|s| *s == c.section));
         self
     }
 
@@ -746,31 +751,53 @@ impl Config {
         toml::from_str::<Config>(text).map(Config::normalize)
     }
 
+    /// Whether `text` is in this build's layout.
+    fn current(text: &str) -> bool {
+        toml::from_str::<Head>(text)
+            .ok()
+            .and_then(|h| h.schema)
+            .is_some_and(|s| s >= SCHEMA)
+    }
+
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).expect("config serializes")
     }
 
-    /// The file's config, or the defaults if it is missing or unreadable; never writes.
+    /// The file's config, or the defaults if it is missing, unreadable or older; never writes.
     pub fn read(path: &Path) -> Self {
         fs::read_to_string(path)
             .ok()
+            .filter(|t| Self::current(t))
             .and_then(|t| Self::parse(&t).ok())
             .unwrap_or_default()
     }
 
-    /// Missing file → defaults written to disk. Unparseable file → defaults plus the error, file left alone.
-    pub fn load(path: &Path) -> (Self, Option<String>) {
+    /// Missing file → defaults written to disk. Older layout → moved aside, defaults written.
+    /// Unparseable file → defaults plus the error, file left alone.
+    pub fn load(path: &Path) -> (Self, Loaded, Option<String>) {
+        let fresh = |loaded| {
+            let c = Self::default();
+            let err = c.save(path).err().map(|e| e.to_string());
+            (c, loaded, err)
+        };
         match fs::read_to_string(path) {
-            Ok(text) => match Self::parse(&text) {
-                Ok(c) => (c, None),
-                Err(e) => (Self::default(), Some(format!("{}: {e}", path.display()))),
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let c = Self::default();
-                let err = c.save(path).err().map(|e| e.to_string());
-                (c, err)
+            Ok(text) if !Self::current(&text) => {
+                let old = path.with_extension("pre-10.toml");
+                match fs::rename(path, &old) {
+                    Ok(()) => fresh(Loaded::Reset(old)),
+                    Err(e) => (Self::default(), Loaded::Read, Some(e.to_string())),
+                }
             }
-            Err(e) => (Self::default(), Some(e.to_string())),
+            Ok(text) => match Self::parse(&text) {
+                Ok(c) => (c, Loaded::Read, None),
+                Err(e) => (
+                    Self::default(),
+                    Loaded::Read,
+                    Some(format!("{}: {e}", path.display())),
+                ),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fresh(Loaded::Created),
+            Err(e) => (Self::default(), Loaded::Read, Some(e.to_string())),
         }
     }
 
@@ -779,13 +806,24 @@ impl Config {
             fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("toml.tmp");
-        let mut c = self.clone();
-        for g in &mut c.groups {
-            g.targets = normalize_targets(&g.targets);
-        }
-        fs::write(&tmp, c.to_toml())?;
+        fs::write(&tmp, self.clone().normalize().to_toml())?;
         fs::rename(tmp, path)
     }
+}
+
+/// History's database. Its name carries the layout: History from before spec 10.0.0 keyed
+/// series by the old Probe names, so it starts again in a new file (ADR 0037).
+pub fn history_db() -> PathBuf {
+    dir().join("history-10.db")
+}
+
+/// Deletes History from before spec 10.0.0, with its write-ahead log; true if there was any.
+pub fn remove_old_history() -> bool {
+    let mut any = false;
+    for f in ["history.db", "history.db-wal", "history.db-shm"] {
+        any |= fs::remove_file(dir().join(f)).is_ok();
+    }
+    any
 }
 
 pub fn dir() -> PathBuf {
@@ -799,151 +837,21 @@ pub fn dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr};
 
-    const CLOUDFLARE: Target = Target::Addr(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)));
+    fn url(s: &str) -> Probe {
+        s.parse().unwrap()
+    }
 
-    fn probe(protocol: Protocol, target: Target) -> Probe {
-        Probe { target, protocol }
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bg-config-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
     }
 
     #[test]
     fn default_round_trips() {
         let c = Config::default();
         assert_eq!(Config::parse(&c.to_toml()).unwrap(), c);
-    }
-
-    #[test]
-    fn loading_merges_rows_of_one_target_and_drops_gateway_https() {
-        let text = r#"
-            [[groups]]
-            name = "Default"
-            enabled = true
-            targets = [
-                { target = "gateway", icmp = true, https = true },
-                { target = " 1.1.1.1 ", icmp = true },
-                { target = "1.1.1.1", https = true, label = "Cloudflare IPv4" },
-            ]
-        "#;
-        let c = Config::parse(text).unwrap();
-        let rows = &c.groups[0].targets;
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].icmp && !rows[0].https, "gateway sends no HTTPS");
-        assert!(rows[1].icmp && rows[1].https);
-        assert_eq!(rows[1].name(), "Cloudflare IPv4");
-    }
-
-    #[test]
-    fn targets_are_readable() {
-        let toml = Config::default().to_toml();
-        assert!(toml.contains(r#"target = "1.1.1.1""#), "{toml}");
-        assert!(toml.contains(r#"target = "gateway""#));
-        assert!(toml.contains("https = true"));
-        assert!(toml.contains(r#"label = "Cloudflare IPv4""#));
-        assert!(
-            !toml.contains("probes ="),
-            "legacy fields are never written"
-        );
-    }
-
-    #[test]
-    fn v1_groups_merge_into_one_default_group() {
-        let legacy = r#"
-            [[groups]]
-            name = "Reachability"
-            enabled = true
-            interval_ms = 2000
-            probes = [{ target = "gateway", protocol = "icmp" }, { target = "1.1.1.1", protocol = "tcp:443" }]
-            traces = []
-
-            [[groups]]
-            name = "DNS"
-            enabled = true
-            interval_ms = 1000
-            probes = [{ target = "system-dns", protocol = "dns" }]
-            traces = []
-
-            [[groups]]
-            name = "Hop Trace"
-            enabled = true
-            interval_ms = 5000
-            probes = []
-            traces = [{ target = "1.1.1.1", protocol = "icmp" }]
-        "#;
-        let c = Config::parse(legacy).unwrap();
-        assert_eq!(c.groups.len(), 1);
-        let g = &c.groups[0];
-        assert_eq!(
-            (g.name.as_str(), g.latency_ms, g.dns_ms, g.trace_ms),
-            ("Default", 2000, 1000, 5000)
-        );
-        let cf = g.targets.iter().find(|r| r.target == CLOUDFLARE).unwrap();
-        assert_eq!((cf.tcp, cf.trace, cf.icmp), (Some(443), true, false));
-        assert!(
-            g.targets
-                .iter()
-                .any(|r| r.target == Target::SystemResolver && r.dns)
-        );
-        assert_eq!(
-            Config::parse(&c.to_toml()).unwrap(),
-            c,
-            "migrated config round-trips"
-        );
-    }
-
-    #[test]
-    fn group_collections_split_by_kind() {
-        let g = &Config::default().groups[0];
-        assert!(
-            g.latency_probes()
-                .iter()
-                .all(|p| p.protocol != Protocol::Dns)
-        );
-        assert!(g.dns_probes().iter().all(|p| p.protocol == Protocol::Dns));
-        let cloudflare_v6 = Target::Addr("2606:4700:4700::1111".parse().unwrap());
-        assert_eq!(
-            g.traces(),
-            vec![
-                probe(Protocol::Icmp, CLOUDFLARE),
-                probe(Protocol::Icmp, cloudflare_v6)
-            ]
-        );
-    }
-
-    #[test]
-    fn v1_sections_become_readout_lists() {
-        let c = Config::parse(
-            r#"
-            [[sections]]
-            section = "Cpu"
-            visible = true
-            meter = ["CpuTotal", "CpuKernel"]
-            strip = ["CpuTotal"]
-            [[sections]]
-            section = "Disk"
-            visible = false
-            meter = ["DiskActive"]
-            strip = ["DiskActive"]
-            [[sections]]
-            section = "Latency"
-            visible = true
-            meter = []
-            strip = []
-            "#,
-        )
-        .unwrap();
-        let cpu = c.section(Section::Cpu);
-        let ids = |l: &[Readout]| l.iter().map(|r| r.label()).collect::<Vec<_>>();
-        // Saved before spec 6.0.0 renamed them: CpuTotal is CpuBusy, DiskActive is DiskBusy.
-        assert_eq!(ids(&cpu.tray), ["Busy", "Kernel"]);
-        assert_eq!(ids(&cpu.strip), ["Busy"]);
-        assert_eq!(ids(&cpu.panel), ["Busy"]);
-        let disk = c.section(Section::Disk);
-        assert!(disk.tray.is_empty() && disk.strip.is_empty());
-        assert_eq!(ids(&disk.panel), ["Busy"]);
-        let ping = c.section(Section::Latency);
-        assert_eq!(ids(&ping.strip), ["Latency", "Loss"]);
-        assert_eq!(Config::parse(&c.to_toml()).unwrap(), c, "round-trips");
     }
 
     #[test]
@@ -961,25 +869,6 @@ mod tests {
             assert!(text.contains(&format!("menu_icon = \"{}\"", String::from(m))));
             assert_eq!(Config::parse(&text).unwrap().menu_icon, m);
         }
-    }
-
-    #[test]
-    fn default_strip_is_cpu_mem_net_ping() {
-        let c = Config::default();
-        assert_eq!(c.surface, Surface::TaskbarStrip);
-        let on: Vec<_> = Section::ALL
-            .into_iter()
-            .filter(|s| !c.section(*s).strip.is_empty())
-            .collect();
-        assert_eq!(
-            on,
-            [
-                Section::Cpu,
-                Section::Memory,
-                Section::Network,
-                Section::Latency
-            ]
-        );
     }
 
     #[test]
@@ -1007,21 +896,6 @@ mod tests {
         assert_eq!(
             a.taskbar_palette(palette::Shade::Light).shade,
             palette::Shade::Light
-        );
-    }
-
-    #[test]
-    fn the_command_line_s_settings_survive_the_tray_saving_and_stay_out_when_unset() {
-        let text =
-            "[cli.ping]\ntargets = [\"gateway\", \"https://example.com\"]\ninterval = \"500ms\"\n";
-        let c = Config::parse(text).unwrap();
-        assert_eq!(c.cli.ping.interval.as_deref(), Some("500ms"));
-        assert_eq!(c.cli.ping.targets, ["gateway", "https://example.com"]);
-        let again = Config::parse(&c.to_toml()).unwrap();
-        assert_eq!(again.cli, c.cli);
-        assert!(
-            !Config::default().to_toml().contains("[cli"),
-            "nothing written when unset"
         );
     }
 
@@ -1106,35 +980,162 @@ mod tests {
         c.appearance
             .overrides
             .probes
-            .insert("icmp 1.1.1.1".into(), palette::Rgb::hex(0xabcdef));
+            .insert("icmp://1.1.1.1".into(), palette::Rgb::hex(0xabcdef));
         let text = c.to_toml();
         assert!(text.contains("\"#123456\""), "{text}");
         assert_eq!(Config::parse(&text).unwrap(), c);
     }
 
     #[test]
-    fn partial_file_keeps_defaults() {
-        let c = Config::parse("surface = \"taskbar-strip\"\nsections = []").unwrap();
-        assert_eq!(c.surface, Surface::TaskbarStrip);
-        assert_eq!(c.sections.len(), Section::ALL.len());
-        assert_eq!(c.groups, Config::default().groups);
-    }
-
-    #[test]
-    fn hostname_target() {
-        let c = Config::parse("[primary]\ntarget = \"vpn.example.com\"\nprotocol = \"tcp:443\"")
-            .unwrap();
-        assert_eq!(c.primary.target, Target::Name("vpn.example.com".into()));
-    }
-
-    #[test]
     fn load_creates_missing_file() {
-        let dir = std::env::temp_dir().join(format!("bg-config-{}", std::process::id()));
+        let dir = temp("missing");
         let path = dir.join("config.toml");
-        let (c, err) = Config::load(&path);
-        assert!(err.is_none());
+        let (c, loaded, err) = Config::load(&path);
+        assert_eq!((loaded, err), (Loaded::Created, None));
         assert_eq!(c, Config::default());
-        assert!(path.exists());
+        assert!(fs::read_to_string(&path).unwrap().contains("schema = 10"));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_config_from_before_url_probes_is_moved_aside_and_replaced() {
+        let dir = temp("old");
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).unwrap();
+        let old = "hotkey = \"Ctrl+Q\"\n[primary]\ntarget = \"1.1.1.1\"\nprotocol = \"icmp\"\n";
+        fs::write(&path, old).unwrap();
+        let (c, loaded, err) = Config::load(&path);
+        let aside = dir.join("config.pre-10.toml");
+        assert_eq!((loaded, err), (Loaded::Reset(aside.clone()), None));
+        assert_eq!(c, Config::default());
+        assert_eq!(fs::read_to_string(aside).unwrap(), old);
+        assert_eq!(Config::read(&path), Config::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn diagnostics_keeps_one_member_per_role_in_table_order() {
+        let c = Config::parse(
+            r#"
+            schema = 10
+            [diagnostics]
+            enabled = true
+            interval_ms = 2000
+            via = "Wi-Fi"
+            members = [
+                { role = "direct-dns", url = "dns://9.9.9.9", label = "Quad9" },
+                { role = "icmp-ip4", url = "icmp://one.one.one.one" },
+                { role = "icmp-ip6", url = "icmp://1.1.1.1" },
+            ]
+            "#,
+        )
+        .unwrap();
+        let d = &c.diagnostics;
+        let roles: Vec<Role> = d.members.iter().map(|m| m.role).collect();
+        assert_eq!(roles, Role::ALL);
+        assert_eq!(d.member(Role::DirectDns).row.label(), "Quad9");
+        assert_eq!(
+            d.member(Role::IcmpIp4).row.url.to_string(),
+            "icmp://one.one.one.one?family=ip4",
+            "a name takes its role's family"
+        );
+        assert_eq!(
+            d.member(Role::IcmpIp6).row.url,
+            Config::default().diagnostics.member(Role::IcmpIp6).row.url,
+            "a literal of the wrong family goes back to the default"
+        );
+        assert_eq!(d.via(), Some("Wi-Fi"));
+    }
+
+    #[test]
+    fn a_group_lists_a_url_once() {
+        let c = Config::parse(
+            r#"
+            schema = 10
+            [[groups]]
+            name = "Mine"
+            enabled = true
+            interval_ms = 1000
+            probes = [
+                { url = "TCP://Example.com:22", label = "ssh" },
+                { url = "tcp://example.com:22" },
+            ]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.groups[0].probes.len(), 1);
+        assert_eq!(c.groups[0].probes[0].label(), "ssh");
+        assert_eq!(Config::parse(&c.to_toml()).unwrap(), c, "round-trips");
+    }
+
+    #[test]
+    fn a_url_in_two_groups_runs_once_at_the_shorter_interval() {
+        let mut c = Config::default();
+        let mut fast = Row::new(url("icmp://1.1.1.1"));
+        fast.options.interval_ms = Some(250);
+        c.groups[0].probes.push(fast);
+        let runs: Vec<Scheduled> = c
+            .scheduled()
+            .into_iter()
+            .filter(|s| s.probe == url("icmp://1.1.1.1"))
+            .collect();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].role, Some(Role::IcmpIp4));
+        assert_eq!(runs[0].interval, Duration::from_millis(250));
+        assert_eq!(runs[0].timeout, Duration::from_millis(250));
+    }
+
+    #[test]
+    fn a_pinned_adapter_is_every_member_s_via_and_a_long_timeout_is_clamped() {
+        let mut c = Config::default();
+        c.diagnostics.via = "Ethernet".into();
+        c.diagnostics
+            .member_mut(Role::Gateway)
+            .row
+            .options
+            .timeout_ms = Some(60_000);
+        let s = c.scheduled();
+        let gw = s.iter().find(|s| s.role == Some(Role::Gateway)).unwrap();
+        assert_eq!(gw.probe.to_string(), "icmp://gateway?via=Ethernet");
+        assert_eq!(gw.timeout, Duration::from_millis(1000));
+    }
+
+    #[test]
+    fn off_diagnostics_schedules_none_of_its_members() {
+        let mut c = Config::default();
+        c.diagnostics.enabled = false;
+        assert!(c.scheduled().is_empty());
+    }
+
+    #[test]
+    fn meters_draw_local_series_and_the_defaults_network_ones() {
+        let c = Config::default();
+        let latency: Vec<String> = c
+            .meter(Section::Latency)
+            .iter()
+            .map(|(p, s)| format!("{p}#{}", s.name()))
+            .collect();
+        assert_eq!(latency, ["icmp://1.1.1.1#latency", "icmp://1.1.1.1#loss"]);
+        assert!(!c.meter(Section::Cpu).is_empty());
+        let cp = c.diagnostics.member(Role::CaptivePortal);
+        assert!(cp.row.graph().is_empty(), "defaults.json sets graph = []");
+        assert!(c.diagnostics.member(Role::SystemDns).row.graph().is_empty());
+    }
+
+    #[test]
+    fn the_command_line_s_settings_survive_the_tray_saving_and_stay_out_when_unset() {
+        let text = "schema = 10\n[cli.probe]\nprobes = [\"icmp://gateway\", \"https://example.com/\"]\ninterval = \"500ms\"\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.cli.probe.interval.as_deref(), Some("500ms"));
+        assert_eq!(
+            c.cli.probe.probes,
+            ["icmp://gateway", "https://example.com/"]
+        );
+        let again = Config::parse(&c.to_toml()).unwrap();
+        assert_eq!(again.cli, c.cli);
+        assert!(
+            !Config::default().to_toml().contains("[cli"),
+            "nothing written when unset"
+        );
     }
 }

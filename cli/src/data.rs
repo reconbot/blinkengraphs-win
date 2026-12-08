@@ -1,4 +1,4 @@
-//! `export` and `series`: read History straight from `history.db`, read-only. Its WAL lets a
+//! `export` and `series`: read History straight from its database, read-only. Its WAL lets a
 //! reader run beside the tray's writes; the version check is the caller's (ADR 0024).
 
 use history::{Filter, Format};
@@ -164,7 +164,7 @@ pub fn default_name(now: u64, format: Format) -> String {
 }
 
 fn db() -> Result<std::path::PathBuf, String> {
-    let db = config::dir().join("history.db");
+    let db = config::history_db();
     if db.is_file() {
         Ok(db)
     } else {

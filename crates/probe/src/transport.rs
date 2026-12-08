@@ -3,7 +3,7 @@
 
 use crate::net;
 pub use crate::trace::Hop;
-use model::{Link, Target};
+use model::{Family, Link, Target};
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
@@ -75,6 +75,14 @@ pub struct HttpAnswer {
     pub timing: Option<HttpTiming>,
 }
 
+/// A plain-HTTP `GET`'s answer: what the Captive-portal member reads (spec `rules/verdict.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HttpGet {
+    pub rtt: Duration,
+    pub status: u16,
+    pub body_bytes: u64,
+}
+
 /// Each phase of an HTTP request; `None` where it didn't happen, such as TLS for `http://`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HttpTiming {
@@ -94,7 +102,8 @@ pub enum Sent<T> {
     Lost,
     /// The OS refused to send it, as a firewall does: not a loss (spec `rules/probe-stats.md`).
     Denied,
-    /// An HTTPS Probe's TLS handshake or certificate check failed: not a loss either.
+    /// An HTTPS Probe's TLS handshake or certificate check failed: a failure, like `Lost`,
+    /// with its own reason.
     Failed,
 }
 
@@ -122,11 +131,10 @@ pub trait Transport: Send + Sync + 'static {
     /// Whether `via` routes `to`. A Probe goes out on a Link only if it does (spec
     /// `rules/probe-stats.md`), so a split-tunnel VPN measures only Targets inside it.
     fn routes(&self, via: &Link, to: IpAddr) -> bool;
-    /// The address for a Target; `Target::Addr` needs no lookup.
-    fn lookup(&self, target: &Target) -> Option<IpAddr>;
+    /// The address for a Target of `family`; `Target::Addr` needs no lookup.
+    fn lookup(&self, target: &Target, family: Family) -> Option<IpAddr>;
     /// Each send below leaves from `via`'s interface, or wherever the OS routes it when `None`.
     fn tcp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<TcpAnswer>;
-    fn udp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<Duration>;
     fn dns(
         &self,
         via: Option<&Link>,
@@ -146,6 +154,17 @@ pub trait Transport: Send + Sync + 'static {
     /// headers; any HTTP status is a reply. `Lost` where there is no HTTP client.
     fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<HttpAnswer> {
         let _ = (url, timeout);
+        Sent::Lost
+    }
+    /// A plain-HTTP `GET` of `url` sent to `to`, read until the server closes.
+    fn get(
+        &self,
+        via: Option<&Link>,
+        to: SocketAddr,
+        url: &crate::http::Url,
+        timeout: Duration,
+    ) -> Sent<HttpGet> {
+        let _ = (via, to, url, timeout);
         Sent::Lost
     }
     /// A TCP Hop Trace up to `max_ttl`, or `None` where it can't run (ADR 0006).
@@ -191,16 +210,22 @@ impl Transport for SystemTransport {
         }
     }
 
-    fn lookup(&self, target: &Target) -> Option<IpAddr> {
-        crate::resolve::lookup(target)
+    fn lookup(&self, target: &Target, family: Family) -> Option<IpAddr> {
+        crate::resolve::lookup(target, family)
     }
 
     fn tcp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<TcpAnswer> {
         net::tcp(via, to, timeout)
     }
 
-    fn udp(&self, via: Option<&Link>, to: SocketAddr, timeout: Duration) -> Sent<Duration> {
-        net::udp(via, to, timeout)
+    fn get(
+        &self,
+        via: Option<&Link>,
+        to: SocketAddr,
+        url: &crate::http::Url,
+        timeout: Duration,
+    ) -> Sent<HttpGet> {
+        crate::captive::get(via, to, url, timeout)
     }
 
     fn dns(

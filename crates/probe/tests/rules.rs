@@ -1,6 +1,6 @@
 //! The Prober's spec rules (`rules/probe-stats.md`, `rules/hop-trace.md`) over a scripted network.
 
-use model::{HopResult, Link, LinkId, LinkKind, Probe, ProbeResult, Protocol, Target};
+use model::{Family, HopResult, Link, LinkId, LinkKind, Probe, ProbeResult, Target};
 use probe::{
     DnsAnswer, Echo, Event, Limits, ProbeGroup, Prober, Sent, TcpAnswer, Transport, transport::Hop,
 };
@@ -47,7 +47,7 @@ impl Transport for Net {
     fn family_up(&self, v6: bool) -> bool {
         if v6 { self.v6 } else { self.v4 }
     }
-    fn lookup(&self, t: &Target) -> Option<IpAddr> {
+    fn lookup(&self, t: &Target, _: Family) -> Option<IpAddr> {
         match t {
             Target::Addr(a) => Some(*a),
             _ => None,
@@ -64,12 +64,6 @@ impl Transport for Net {
             rtt: Duration::from_millis(7),
             open: true,
         })
-    }
-    fn udp(&self, via: Option<&Link>, to: SocketAddr, _: Duration) -> Sent<Duration> {
-        if !self.send(via, to.ip()) {
-            return Sent::Denied;
-        }
-        Sent::Lost
     }
     fn dns(&self, via: Option<&Link>, to: SocketAddr, _: Duration, _: &str) -> Sent<DnsAnswer> {
         if !self.send(via, to.ip()) {
@@ -127,31 +121,21 @@ impl Transport for Net {
 fn limits() -> Limits {
     Limits {
         max_timeout: Duration::from_secs(1),
-        dns_query_name: "example.com".into(),
         max_ttl: 30,
         full_sweep_every: Duration::from_secs(30),
     }
 }
 
-fn p(protocol: Protocol, target: Target) -> Probe {
-    Probe { protocol, target }
+fn start(net: Net, probes: Vec<Probe>) -> (Prober, Receiver<Event>) {
+    start_on(net, None, probes)
 }
 
-fn start(net: Net, probes: Vec<Probe>, traces: Vec<Probe>) -> (Prober, Receiver<Event>) {
-    start_on(net, None, probes, traces)
-}
-
-fn start_on(
-    net: Net,
-    link: Option<Link>,
-    probes: Vec<Probe>,
-    traces: Vec<Probe>,
-) -> (Prober, Receiver<Event>) {
+fn start_on(net: Net, link: Option<Link>, probes: Vec<Probe>) -> (Prober, Receiver<Event>) {
     let group = ProbeGroup {
         name: "test".into(),
         interval: Duration::from_secs(60),
+        timeout: Duration::from_secs(1),
         probes,
-        traces,
         link,
     };
     Prober::start_with(vec![group], limits(), net)
@@ -172,8 +156,8 @@ fn first_tick(rx: &Receiver<Event>) -> (Vec<ProbeResult>, Vec<HopResult>) {
 #[test]
 fn a_target_whose_ip_version_has_no_route_is_absent_not_lost() {
     let both = vec![
-        p(Protocol::Tcp(443), Target::Addr(V4)),
-        p(Protocol::Tcp(443), Target::Addr(V6)),
+        Probe::tcp(Target::Addr(V4), 443),
+        Probe::tcp(Target::Addr(V6), 443),
     ];
     let (_p, rx) = start(
         Net {
@@ -182,7 +166,6 @@ fn a_target_whose_ip_version_has_no_route_is_absent_not_lost() {
             ..Net::default()
         },
         both,
-        vec![],
     );
     let (probes, _) = first_tick(&rx);
     assert_eq!(probes.len(), 1);
@@ -198,26 +181,20 @@ fn no_path_at_all_sends_nothing() {
             v6: false,
             ..Net::default()
         },
-        vec![p(Protocol::Tcp(443), Target::Addr(V4))],
-        vec![],
+        vec![Probe::tcp(Target::Addr(V4), 443)],
     );
     assert_eq!(first_tick(&rx), (vec![], vec![]));
 }
 
 #[test]
-fn an_unresolved_target_counts_as_lost() {
+fn an_unresolved_target_records_nothing() {
     let name = Target::Name("nowhere.invalid".into());
     let (_p, rx) = start(
         Net::up(),
-        vec![
-            p(Protocol::Tcp(443), name.clone()),
-            p(Protocol::Icmp, name.clone()),
-        ],
-        vec![],
+        vec![Probe::tcp(name.clone(), 443), Probe::icmp(name.clone())],
     );
     let (probes, _) = first_tick(&rx);
-    assert_eq!(probes.len(), 2);
-    assert!(probes.iter().all(|r| r.rtt_ms.is_none()));
+    assert_eq!(probes, []);
 }
 
 #[test]
@@ -225,12 +202,15 @@ fn icmp_probe_and_trace_share_one_batch_and_the_trace_stops_at_the_target() {
     let target = Target::Addr(V4);
     let (_p, rx) = start(
         Net::up(),
-        vec![p(Protocol::Icmp, target.clone())],
-        vec![p(Protocol::Icmp, target)],
+        vec![Probe::icmp(target.clone()), Probe::trace(target)],
     );
     let (probes, hops) = first_tick(&rx);
-    assert_eq!(probes.len(), 1);
-    assert_eq!(probes[0].rtt_ms, Some(128.0));
+    let rtts: Vec<Option<f32>> = probes.iter().map(|r| r.rtt_ms).collect();
+    assert_eq!(
+        rtts,
+        [Some(128.0), Some(HOPS as f32)],
+        "the trace's own RTT is the reached hop's"
+    );
     let ttls: Vec<u8> = hops.iter().map(|h| h.ttl).collect();
     assert_eq!(ttls, [1, 2, HOPS]);
     assert!(hops.last().unwrap().reached);
@@ -239,8 +219,8 @@ fn icmp_probe_and_trace_share_one_batch_and_the_trace_stops_at_the_target() {
 
 #[test]
 fn a_round_arrives_whole_stamped_with_its_start_and_end() {
-    let icmp = p(Protocol::Icmp, Target::Addr(V4));
-    let tcp = p(Protocol::Tcp(443), Target::Addr(V4));
+    let icmp = Probe::icmp(Target::Addr(V4));
+    let tcp = Probe::tcp(Target::Addr(V4), 443);
     let (_prober, rx) = start(
         Net {
             v4: true,
@@ -248,7 +228,6 @@ fn a_round_arrives_whole_stamped_with_its_start_and_end() {
             ..Net::default()
         },
         vec![icmp, tcp],
-        vec![],
     );
     let round = loop {
         if let Event::Round(r) = rx.recv_timeout(Duration::from_secs(5)).unwrap() {
@@ -294,10 +273,9 @@ fn a_link_s_probes_leave_from_it_and_its_gateway_is_its_own() {
         net,
         Some(wifi()),
         vec![
-            p(Protocol::Tcp(443), Target::Addr(V4)),
-            p(Protocol::Icmp, Target::Gateway),
+            Probe::tcp(Target::Addr(V4), 443),
+            Probe::icmp(Target::Gateway),
         ],
-        vec![],
     );
     let r = round(&rx);
     assert_eq!(r.link, Some(wifi().id));
@@ -323,10 +301,9 @@ fn a_target_its_link_does_not_route_is_absent_not_lost() {
         net,
         Some(wifi()),
         vec![
-            p(Protocol::Tcp(443), Target::Addr(V4)),
-            p(Protocol::Tcp(443), Target::Addr(V6)),
+            Probe::tcp(Target::Addr(V4), 443),
+            Probe::tcp(Target::Addr(V6), 443),
         ],
-        vec![],
     );
     let r = round(&rx);
     let to: Vec<&Target> = r.probes.iter().map(|r| &r.probe.target).collect();
@@ -343,18 +320,25 @@ fn a_probe_the_os_refuses_to_send_is_denied_not_lost() {
         net,
         Some(wifi()),
         vec![
-            p(Protocol::Icmp, Target::Addr(V4)),
-            p(Protocol::Tcp(443), Target::Addr(V4)),
-            p(Protocol::Tcp(443), Target::Addr(V6)),
+            Probe::icmp(Target::Addr(V4)),
+            Probe::tcp(Target::Addr(V4), 443),
+            Probe::tcp(Target::Addr(V6), 443),
+            Probe::trace(Target::Addr(V4)),
         ],
-        vec![p(Protocol::Icmp, Target::Addr(V4))],
     );
     let r = round(&rx);
     let to: Vec<&Target> = r.probes.iter().map(|r| &r.probe.target).collect();
     assert_eq!(to, [&Target::Addr(V6)]);
     let mut denied: Vec<String> = r.denied.iter().map(|p| p.to_string()).collect();
     denied.sort();
-    assert_eq!(denied, ["icmp 192.0.2.1", "tcp:443 192.0.2.1"]);
+    assert_eq!(
+        denied,
+        [
+            "icmp://192.0.2.1",
+            "tcp://192.0.2.1:443",
+            "trace://192.0.2.1"
+        ]
+    );
     assert!(
         r.hops.is_empty(),
         "a trace that couldn't be sent measured nothing"

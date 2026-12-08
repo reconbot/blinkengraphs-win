@@ -2,10 +2,10 @@
 //! History and keeps the Verdict current. Surfaces read [`Shared`] and send [`Command`]s.
 
 use collect::AdapterChoice;
-use config::{Adapter, Config};
+use config::Config;
 use history::History;
-use model::{Metric, Probe, ProbeStat, ProcessRow, Sample};
-use probe::{Event, ProbeGroup, Prober};
+use model::{Metric, Probe, ProcessRow, Role, Sample, Scheme};
+use probe::{Event, HttpGet, ProbeGroup, Prober};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -26,7 +26,10 @@ const MIN_INTERVAL_MS: u64 = 250;
 
 pub struct Shared {
     pub history: History,
+    /// Most severe first; empty while Diagnostics is off.
     pub findings: Vec<Finding>,
+    /// Diagnostics is off: there is no Verdict (spec `rules/probe-group.md`, Off).
+    pub diagnostics_off: bool,
     pub processes: Vec<ProcessRow>,
     pub adapters: Vec<String>,
     /// The Links up now; Probes go out on the followed one (ADR 0034).
@@ -67,8 +70,7 @@ impl Engine {
         wake: impl Fn() + Send + 'static,
         idle: IdleCheck,
     ) -> Self {
-        let url = config::defaults::get().captive_portal_url;
-        let sensors = SystemSensors::new(adapter(&config), url);
+        let sensors = SystemSensors::new(adapter(&config), public_every(&config));
         Self::start_with(config, db, sensors, wake, idle)
     }
 
@@ -83,6 +85,7 @@ impl Engine {
         let shared = Arc::new(Mutex::new(Shared {
             history,
             findings: vec![],
+            diagnostics_off: false,
             processes: vec![],
             adapters: vec![],
             links: vec![],
@@ -122,62 +125,58 @@ impl Engine {
     }
 }
 
-/// Each configured group runs as up to three Prober groups, one per collection, each on its own interval.
-pub fn groups(c: &Config) -> Vec<ProbeGroup> {
-    let ms = |v: u64| Duration::from_millis(v.max(MIN_INTERVAL_MS));
-    let mut gs: Vec<ProbeGroup> = Vec::new();
-    for g in c.groups.iter().filter(|g| g.enabled) {
-        let parts = [
-            ("latency", g.latency_ms, g.latency_probes(), vec![]),
-            ("dns", g.dns_ms, g.dns_probes(), vec![]),
-            ("trace", g.trace_ms, vec![], g.traces()),
-        ];
-        for (kind, interval, probes, traces) in parts {
-            if !probes.is_empty() || !traces.is_empty() {
-                gs.push(ProbeGroup {
-                    name: format!("{} {kind}", g.name),
-                    interval: ms(interval),
-                    probes,
-                    traces,
-                    link: None,
-                });
-            }
-        }
-    }
-    if !gs.iter().any(|g| g.probes.contains(&c.primary)) {
-        gs.push(ProbeGroup {
-            name: "Latency Meter".into(),
-            interval: Duration::from_secs(1),
-            probes: vec![c.primary.clone()],
-            traces: vec![],
-            link: None,
-        });
-    }
-    gs
-}
-
-/// Each group of `groups` on the followed Link alone (ADR 0034), or with the OS choosing
-/// when no Links are known.
+/// The network Probes that run, bucketed into Prober groups by interval, timeout and Link.
+/// A Probe without `via` goes out on the default-route Link (ADR 0034); one whose `via` names
+/// an adapter that isn't up sends nothing. Local and `public` Probes are the Sensors'.
 pub fn groups_on(c: &Config, links: &[model::Link]) -> Vec<ProbeGroup> {
-    let mut gs = groups(c);
-    if let Some(l) = followed_link(c, links) {
-        for g in &mut gs {
-            g.name = format!("{} on {}", g.name, l.alias);
-            g.link = Some(l.clone());
+    let default = links
+        .iter()
+        .find(|l| l.default_route)
+        .or_else(|| links.first());
+    let mut gs: Vec<ProbeGroup> = Vec::new();
+    for s in c.scheduled() {
+        if s.probe.is_local() || s.probe.scheme == Scheme::Public {
+            continue;
+        }
+        let link = match &s.probe.via {
+            Some(alias) => match links.iter().find(|l| &l.alias == alias) {
+                Some(l) => Some(l),
+                None => continue,
+            },
+            None => default,
+        };
+        let interval = s.interval.max(Duration::from_millis(MIN_INTERVAL_MS));
+        let id = link.map(|l| &l.id);
+        match gs.iter_mut().find(|g| {
+            g.interval == interval && g.timeout == s.timeout && g.link.as_ref().map(|l| &l.id) == id
+        }) {
+            Some(g) => g.probes.push(s.probe),
+            None => gs.push(ProbeGroup {
+                name: format!(
+                    "every {} ms{}",
+                    interval.as_millis(),
+                    link.map(|l| format!(" on {}", l.alias)).unwrap_or_default()
+                ),
+                interval,
+                timeout: s.timeout,
+                probes: vec![s.probe],
+                link: link.cloned(),
+            }),
         }
     }
     gs
 }
 
-/// The Followed Adapter's Link: the pinned adapter's, else the one carrying the default route
-/// (spec `rules/verdict.md`, Input).
+/// The Followed Adapter's Link: the one Diagnostics' `via` pins, else the one carrying the
+/// default route (spec `rules/probe-group.md`, `via`).
 fn followed_link<'a>(c: &Config, links: &'a [model::Link]) -> Option<&'a model::Link> {
-    match &c.adapter {
-        Adapter::Pinned(alias) => links.iter().find(|l| &l.alias == alias),
-        Adapter::FollowDefaultRoute => None,
+    match c.diagnostics.via() {
+        Some(alias) => links.iter().find(|l| l.alias == alias),
+        None => links
+            .iter()
+            .find(|l| l.default_route)
+            .or_else(|| links.first()),
     }
-    .or_else(|| links.iter().find(|l| l.default_route))
-    .or_else(|| links.first())
 }
 
 /// The followed Link's id.
@@ -185,54 +184,127 @@ pub fn followed(c: &Config, links: &[model::Link]) -> Option<model::LinkId> {
     followed_link(c, links).map(|l| l.id.clone())
 }
 
+/// The adapter Diagnostics pins, when it isn't up.
+pub fn via_missing(c: &Config, links: &[model::Link]) -> Option<String> {
+    let alias = c.diagnostics.via()?;
+    (!links.iter().any(|l| l.alias == alias)).then(|| alias.to_string())
+}
+
 fn adapter(c: &Config) -> AdapterChoice {
-    match &c.adapter {
-        Adapter::FollowDefaultRoute => AdapterChoice::FollowDefaultRoute,
-        Adapter::Pinned(a) => AdapterChoice::Pinned(a.clone()),
+    match c.diagnostics.via() {
+        None => AdapterChoice::FollowDefaultRoute,
+        Some(a) => AdapterChoice::Pinned(a.to_string()),
     }
 }
 
-/// The Verdict for what History holds at `now` plus what the OS and network checks report
-/// (spec `rules/verdict.md` inputs): Probe stats in `order`, the last Sample, the upload peak.
-/// `order` is Probe Group order, so a tie names the Target listed first; Probes absent from
-/// it follow. Probes with an empty window have no stats and are left out.
-pub fn diagnose(
-    h: &History,
-    net: &Network,
-    now: u64,
-    order: &[Probe],
-    links: &[model::Link],
-) -> Vec<Finding> {
-    let since_pause_s = h.since_pause_s(now as f64);
-    let (probes, tunnel) = verdict_probes(h, links, now, order);
+/// How often each Public Address lookup runs: the `public` members' intervals, or `None` for
+/// a family whose member is off.
+fn public_every(c: &Config) -> [Option<Duration>; 2] {
+    let of = |role| {
+        c.scheduled()
+            .into_iter()
+            .find(|s| s.role == Some(role))
+            .map(|s| s.interval)
+    };
+    [of(Role::PublicIp4), of(Role::PublicIp6)]
+}
+
+/// Time between Samples: the shortest interval among the local Probes that run.
+fn sample_every(c: &Config) -> Duration {
+    c.scheduled()
+        .into_iter()
+        .filter(|s| s.probe.is_local())
+        .map(|s| s.interval)
+        .min()
+        .unwrap_or(Duration::from_secs(1))
+        .max(Duration::from_millis(MIN_INTERVAL_MS))
+}
+
+/// Each running Probe's interval, which sets its stats window (spec `rules/probe-stats.md`).
+fn intervals(c: &Config) -> HashMap<Probe, f64> {
+    c.scheduled()
+        .into_iter()
+        .map(|s| (s.probe, s.interval.as_secs_f64()))
+        .collect()
+}
+
+/// The Captive-portal member's Probe as it runs.
+fn captive_probe(c: &Config) -> Probe {
+    let d = &c.diagnostics;
+    d.member(Role::CaptivePortal)
+        .row
+        .url
+        .clone()
+        .with_via(d.via())
+}
+
+/// What the Verdict reads besides History (spec `rules/verdict.md`, Input).
+pub struct Seen<'a> {
+    pub net: &'a Network,
+    pub links: &'a [model::Link],
+    /// The Captive-portal member's last successful GET.
+    pub captive: Option<HttpGet>,
+}
+
+/// The Verdict for what History holds at `now`, reading Diagnostics' members by role; `None`
+/// while Diagnostics is off (spec `rules/probe-group.md`, Off).
+pub fn diagnose(h: &History, c: &Config, seen: &Seen, now: u64) -> Option<Vec<verdict::Finding>> {
+    let d = &c.diagnostics;
+    if !d.enabled {
+        return None;
+    }
+    let (members, tunnel) = verdict_members(h, c, seen.links, now);
+    let on = |role: Role| d.member(role).row.enabled();
+    let sample = h.last_sample();
+    let local = verdict::Local {
+        cpu_busy: sample
+            .filter(|_| on(Role::Cpu))
+            .map(|s| s.get(Metric::CpuBusy)),
+        memory: sample
+            .filter(|_| on(Role::Memory))
+            .map(|s| (s.pressure, s.get(Metric::MemPageIns))),
+        disks: sample.filter(|_| on(Role::Disk)).map(|s| s.disks.clone()),
+        net_up: sample
+            .filter(|_| on(Role::Net))
+            .map(|s| s.get(Metric::NetUp)),
+    };
     let peak = h
         .recent(&history::Key::Metric(Metric::NetUp), usize::MAX)
         .into_iter()
         .flatten()
         .fold(0.0f32, f32::max) as f64;
-    verdict::diagnose(&verdict::Input {
-        sample: h.last_sample(),
-        probes: &probes,
+    Some(verdict::diagnose(&verdict::Input {
+        members: &members,
+        local,
+        captive: seen
+            .captive
+            .filter(|_| on(Role::CaptivePortal))
+            .map(|g| verdict::Captive {
+                http_status: g.status,
+                body_bytes: g.body_bytes,
+            }),
         upload_peak_bps: peak,
-        path_up: net.path_up,
-        via_vpn: net.via_vpn || tunnel,
-        captive_portal: net.captive_portal,
-        since_pause_s,
-        window_s: h.window_s(),
-    })
+        path_up: seen.net.path_up,
+        via_missing: via_missing(c, seen.links),
+        via_vpn: seen.net.via_vpn || tunnel,
+        captive_portal: seen.net.captive_portal,
+        since_pause_s: h.since_pause_s(now as f64),
+        recent_window_s: h.window_s(),
+    }))
 }
 
-/// The followed Link's Probe stats in `order`, and whether that Link is a VPN tunnel. A tunnel
-/// has no Gateway of its own, so its Gateway Probes are those of the Link carrying it: the
-/// first active Link that is not a tunnel (spec `rules/verdict.md`, Input).
-pub fn verdict_probes(
+/// The network members with stats on the followed Link, in role order, and whether that Link
+/// is a VPN tunnel. A tunnel has no Gateway of its own, so the Gateway member's stats are
+/// those of the Link carrying it: the first active Link that is not a tunnel (spec
+/// `rules/verdict.md`, Input).
+pub fn verdict_members(
     h: &History,
+    c: &Config,
     links: &[model::Link],
     now: u64,
-    order: &[Probe],
-) -> (Vec<(Probe, ProbeStat)>, bool) {
-    let followed = h.followed();
-    let tunnel = followed
+) -> (Vec<verdict::Member>, bool) {
+    let tunnel = h
+        .followed()
         .and_then(|f| links.iter().find(|l| &l.id == f))
         .is_some_and(|l| l.kind == model::LinkKind::Vpn);
     let carrier = links
@@ -240,43 +312,25 @@ pub fn verdict_probes(
         .find(|l| l.kind != model::LinkKind::Vpn)
         .map(|l| &l.id)
         .filter(|_| tunnel);
-    let mut probes: Vec<(Probe, ProbeStat)> = h
-        .probes()
-        .into_iter()
-        .filter(|p| carrier.is_none() || p.target != model::Target::Gateway)
-        .filter_map(|p| {
-            let st = h.now(&p, now)?;
-            Some((p, st))
+    let d = &c.diagnostics;
+    let members = d
+        .members
+        .iter()
+        .filter(|m| m.row.enabled() && !m.row.url.is_local())
+        .filter_map(|m| {
+            let probe = m.row.url.clone().with_via(d.via());
+            let stat = match carrier {
+                Some(c) if m.role == Role::Gateway => h.now_on(Some(c), &probe, now),
+                _ => h.now(&probe, now),
+            }?;
+            Some(verdict::Member {
+                role: m.role,
+                probe,
+                stat,
+            })
         })
         .collect();
-    if let Some(c) = carrier {
-        for (l, p) in h.series_keys() {
-            if l.as_ref() == Some(c)
-                && p.target == model::Target::Gateway
-                && let Some(st) = h.now_on(Some(c), &p, now)
-            {
-                probes.push((p, st));
-            }
-        }
-    }
-    probes.sort_by_key(|(p, _)| {
-        (
-            order.iter().position(|o| o == p).unwrap_or(usize::MAX),
-            p.to_string(),
-        )
-    });
-    (probes, tunnel)
-}
-
-/// Every Probe in Probe Group order.
-pub fn probe_order(c: &Config) -> Vec<Probe> {
-    let mut out: Vec<Probe> = Vec::new();
-    for p in groups(c).into_iter().flat_map(|g| g.probes) {
-        if !out.contains(&p) {
-            out.push(p);
-        }
-    }
-    out
+    (members, tunnel)
 }
 
 fn run<S: Sensors>(m: &mut Monitor<S>, commands: Receiver<Command>, wake: impl Fn()) {
@@ -322,6 +376,8 @@ struct Monitor<S> {
     settle_s: f64,
     /// Per Link, the stretches after it appeared or changed that cut its own Rounds.
     settles: HashMap<model::LinkId, Vec<history::pause::Pause>>,
+    /// The Captive-portal member's last successful GET.
+    captive: Option<HttpGet>,
     next_sample: Instant,
     next_procs: Instant,
     next_adapters: Instant,
@@ -349,6 +405,7 @@ impl<S: Sensors> Monitor<S> {
             let mut s = shared.lock().unwrap();
             let f = followed(&config, &links);
             s.history.set_followed(f, model::now());
+            s.history.set_intervals(intervals(&config));
             s.links = links;
         }
         let now = Instant::now();
@@ -365,6 +422,7 @@ impl<S: Sensors> Monitor<S> {
             slept: None,
             settle_s: config::defaults::get().history.settle_s,
             settles: HashMap::new(),
+            captive: None,
             next_sample: now,
             next_procs: now,
             next_adapters: now,
@@ -375,7 +433,9 @@ impl<S: Sensors> Monitor<S> {
         match c {
             Command::Reconfigure(c) => {
                 self.sensors.set_adapter(adapter(&c));
+                self.sensors.set_public_every(public_every(&c));
                 let mut s = self.shared.lock().unwrap();
+                s.history.set_intervals(intervals(&c));
                 self.prober.reconfigure(groups_on(&c, &s.links));
                 s.history.set_archive_days(c.history.archive_days);
                 let f = followed(&c, &s.links);
@@ -454,8 +514,9 @@ impl<S: Sensors> Monitor<S> {
         for p in &r.denied {
             s.history.record_denied(link.as_ref(), p, r.at);
         }
-        for p in &r.failed {
-            s.history.record_failed(link.as_ref(), p, r.at);
+        let cp = captive_probe(&self.config);
+        if let Some((_, g)) = r.http.iter().rev().find(|(p, _)| *p == cp) {
+            self.captive = Some(*g);
         }
     }
 
@@ -523,7 +584,7 @@ impl<S: Sensors> Monitor<S> {
             return false;
         }
         let every = |ms: u64| Duration::from_millis(ms.max(MIN_INTERVAL_MS));
-        self.next_sample = now + every(self.config.system_interval_ms);
+        self.next_sample = now + sample_every(&self.config);
 
         let rest = self.config.pause_when_idle && (self.idle)();
         if rest != self.resting {
@@ -575,7 +636,27 @@ impl<S: Sensors> Monitor<S> {
             s.adapters = a;
             s.public = self.sensors.public_address();
         }
-        s.findings = diagnose(&s.history, &net, at, &probe_order(&self.config), &s.links);
+        let public = self.sensors.public_results();
+        if !public.is_empty() {
+            let link = s.history.followed().cloned();
+            let via = self.config.diagnostics.via();
+            let results: Vec<model::ProbeResult> = public
+                .into_iter()
+                .map(|mut r| {
+                    r.probe = r.probe.with_via(via);
+                    r
+                })
+                .collect();
+            s.history.record_round(link.as_ref(), &results, &[]);
+        }
+        let seen = Seen {
+            net: &net,
+            links: &s.links,
+            captive: self.captive,
+        };
+        let findings = diagnose(&s.history, &self.config, &seen, at);
+        s.diagnostics_off = findings.is_none();
+        s.findings = findings.unwrap_or_default();
         s.sample_count += 1;
         true
     }

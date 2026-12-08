@@ -68,7 +68,20 @@ pub fn run() {
     }
     install_crash_log();
     let path = config::dir().join("config.toml");
-    let (config, error) = Config::load(&path);
+    let (config, loaded, error) = Config::load(&path);
+    let removed = config::remove_old_history();
+    let notice = match loaded {
+        config::Loaded::Reset(old) => Some(format!(
+            "This version measures Probes as URLs, so settings started over{}. The old settings are in {}.",
+            if removed {
+                " and History started again"
+            } else {
+                ""
+            },
+            old.display()
+        )),
+        _ => None,
+    };
     let viewport = egui::ViewportBuilder::default()
         .with_title("blinkengraphs")
         .with_inner_size([config::PANEL_WIDTH, config::PANEL_HEIGHT])
@@ -88,7 +101,9 @@ pub fn run() {
     };
     if !opengl2() {
         // A VM or VDI host without a GPU driver offers only Windows' OpenGL 1.1; egui_glow needs 2.0.
-        if let Err(e) = crate::soft::run(viewport, move |ctx| App::new(ctx, config, error, path)) {
+        if let Err(e) = crate::soft::run(viewport, move |ctx| {
+            App::new(ctx, config, error, notice, path)
+        }) {
             crash_log(&format!("software window failed: {e}"));
         }
         return;
@@ -96,7 +111,15 @@ pub fn run() {
     if let Err(e) = eframe::run_native(
         "blinkengraphs",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, config, error, path)))),
+        Box::new(move |cc| {
+            Ok(Box::new(App::new(
+                &cc.egui_ctx,
+                config,
+                error,
+                notice,
+                path,
+            )))
+        }),
     ) {
         crash_log(&format!("window failed to start: {e}"));
     }
@@ -164,6 +187,8 @@ pub(crate) struct App {
     config: Config,
     path: PathBuf,
     error: Option<String>,
+    /// Shown in the Panel after an upgrade replaced the config.
+    notice: Option<String>,
     panel: Panel,
     icons: Vec<(Section, TrayIcon)>,
     menu: Vec<(MenuId, MenuAction)>,
@@ -208,7 +233,13 @@ enum MenuAction {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, config: Config, error: Option<String>, path: PathBuf) -> Self {
+    fn new(
+        ctx: &egui::Context,
+        config: Config,
+        error: Option<String>,
+        notice: Option<String>,
+        path: PathBuf,
+    ) -> Self {
         let ctx = ctx.clone();
         panel::theme::install(&ctx);
 
@@ -233,7 +264,7 @@ impl App {
         let f = forward(tx.clone(), ctx.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e| f(UiEvent::Hotkey(e))));
 
-        let db = config::dir().join("history.db");
+        let db = config::history_db();
         let wake_ctx = ctx.clone();
         watch_display();
         let engine = Engine::start(
@@ -292,6 +323,7 @@ impl App {
             config,
             path,
             error,
+            notice,
             panel: Panel::default(),
             icons,
             menu,
@@ -325,7 +357,7 @@ impl App {
         if self.strip_attached {
             s == Section::Latency
         } else {
-            !self.config.section(s).tray.is_empty()
+            !self.config.meter(s).is_empty()
         }
     }
 
@@ -432,7 +464,7 @@ impl App {
                     *section,
                     &s.history,
                     &config,
-                    &config.section(*section).tray,
+                    &config.meter(*section),
                     self.px,
                     taskbar,
                     now,
@@ -607,6 +639,7 @@ impl App {
         let view = View {
             history: &s.history,
             findings: &s.findings,
+            diagnostics_off: s.diagnostics_off,
             processes: &s.processes,
             adapters: &s.adapters,
             links: &s.links,
@@ -614,6 +647,7 @@ impl App {
             now: model::now(),
             elevated: self.elevated,
             config_error: self.error.as_deref(),
+            config_notice: self.notice.as_deref(),
             notice: notice.as_deref(),
             update: offer
                 .as_ref()

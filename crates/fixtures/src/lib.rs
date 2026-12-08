@@ -106,10 +106,9 @@ const RTT_SCALE_MS: f32 = 120.0;
 
 /// Fills `h` with `s` converted to real units, ending at `now`, plus probes and a hop trace.
 pub fn populate(h: &mut history::History, s: &Scenario, now: u64) {
-    use model::{HopResult, Metric, Probe, ProbeResult, Protocol, Sample, Target};
+    use model::{HopResult, Metric, Probe, ProbeResult, Sample};
     let start = now - LEN as u64 + 1;
-    let ip = |a: &str| Target::Addr(a.parse().unwrap());
-    let probe = |protocol, target| Probe { protocol, target };
+    let url = |u: &str| -> Probe { u.parse().unwrap() };
     let mut r = Lcg(99);
     for i in 0..LEN {
         let at = start + i as u64;
@@ -145,26 +144,19 @@ pub fn populate(h: &mut history::History, s: &Scenario, now: u64) {
 
         let rtt = s.rtt[i].map(|v| v * RTT_SCALE_MS);
         let jitter = |base: f32, r: &mut Lcg| base + r.next() * 3.0;
+        // The default Diagnostics members (spec `defaults.json`).
         let results = [
+            (url("icmp://gateway"), Some(jitter(1.5, &mut r))),
+            (url("icmp://1.1.1.1"), rtt),
+            (url("icmp://[2606:4700:4700::1111]"), rtt.map(|v| v + 2.5)),
+            (url("https://1.1.1.1/"), rtt.map(|v| v * 3.0 + 4.0)),
             (
-                probe(Protocol::Icmp, Target::Gateway),
-                Some(jitter(1.5, &mut r)),
+                url("https://[2606:4700:4700::1111]/"),
+                rtt.map(|v| v * 3.0 + 6.0),
             ),
-            (probe(Protocol::Icmp, ip("1.1.1.1")), rtt),
-            (
-                probe(Protocol::Tcp(443), ip("1.1.1.1")),
-                rtt.map(|v| v + 1.2),
-            ),
-            (probe(Protocol::Icmp, ip("8.8.8.8")), rtt.map(|v| v + 2.5)),
-            (
-                probe(Protocol::Tcp(443), ip("8.8.8.8")),
-                rtt.map(|v| v + 3.1),
-            ),
-            (probe(Protocol::Dns, ip("1.1.1.1")), rtt.map(|v| v + 0.8)),
-            (
-                probe(Protocol::Dns, Target::SystemResolver),
-                rtt.map(|v| v + 6.0),
-            ),
+            (url("trace://1.1.1.1"), rtt),
+            (url("dns://1.1.1.1"), rtt.map(|v| v + 0.8)),
+            (url("dns://system"), rtt.map(|v| v + 6.0)),
         ];
         for (p, rtt_ms) in results {
             h.record_probe(&ProbeResult {
@@ -173,7 +165,7 @@ pub fn populate(h: &mut history::History, s: &Scenario, now: u64) {
                 rtt_ms,
             });
         }
-        let trace = probe(Protocol::Icmp, ip("1.1.1.1"));
+        let trace = url("trace://1.1.1.1");
         let path = [
             "192.168.1.1",
             "100.64.0.1",

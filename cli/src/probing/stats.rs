@@ -1,4 +1,4 @@
-//! What `ping` keeps per host and per hop: mtr's columns, and the points gping graphs.
+//! What `probe` keeps per host and per hop: mtr's columns, and the points gping graphs.
 
 use std::{collections::VecDeque, net::IpAddr};
 
@@ -142,38 +142,6 @@ pub enum Kind {
     Http,
 }
 
-impl Kind {
-    /// What a target as typed asks for: a URI names its own kind, and a bare host or
-    /// `gateway` is `default`.
-    pub fn of(target: &str, default: Kind) -> Result<Kind, String> {
-        let Some((scheme, rest)) = target.split_once("://") else {
-            return Ok(default);
-        };
-        let bad = || {
-            format!(
-                "{target}: expected {scheme}://host{}",
-                if scheme == "tcp" { ":port" } else { "" }
-            )
-        };
-        match scheme {
-            "icmp" => Ok(Kind::Icmp),
-            "dns" => Ok(Kind::Dns),
-            "tcp" => {
-                let port = rest
-                    .rsplit_once(':')
-                    .and_then(|(_, p)| p.parse::<u16>().ok());
-                port.filter(|p| *p > 0).map(Kind::Tcp).ok_or_else(bad)
-            }
-            "http" | "https" => probe::http::Url::parse(target)
-                .map(|_| Kind::Http)
-                .ok_or_else(bad),
-            _ => Err(format!(
-                "{target}: use icmp://, tcp://, dns://, http:// or https://"
-            )),
-        }
-    }
-}
-
 /// The host part of a target as typed: what is looked up and named.
 pub fn host_of(target: &str) -> String {
     if let Some(u) = probe::http::Url::parse(target) {
@@ -270,6 +238,9 @@ pub struct Reply {
     pub unresolved: Option<String>,
     /// Why nothing could be sent, such as no ICMP on this system.
     pub error: Option<String>,
+    /// Why it failed, when the answer was an error rather than silence: a failure, counted
+    /// as loss (spec `rules/probe.md`, Results).
+    pub failure: Option<String>,
 }
 
 /// The OS refused the send, as a VPN's firewall does to other adapters: nothing went out.
@@ -406,16 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn a_target_names_its_kind_and_host() {
-        let k = |t| Kind::of(t, Kind::Icmp);
-        assert_eq!(k("1.1.1.1"), Ok(Kind::Icmp));
-        assert_eq!(k("gateway"), Ok(Kind::Icmp));
-        assert_eq!(Kind::of("example.com", Kind::Dns), Ok(Kind::Dns));
-        assert_eq!(k("tcp://example.com:443"), Ok(Kind::Tcp(443)));
-        assert_eq!(k("dns://9.9.9.9"), Ok(Kind::Dns));
-        assert_eq!(k("https://example.com/health"), Ok(Kind::Http));
-        assert!(k("tcp://example.com").is_err());
-        assert!(k("ftp://example.com").is_err());
+    fn a_target_names_its_host() {
         assert_eq!(host_of("https://example.com:8443/x"), "example.com");
         assert_eq!(host_of("tcp://[2606:4700::1111]:443"), "2606:4700::1111");
         assert_eq!(host_of("tcp://example.com:443"), "example.com");

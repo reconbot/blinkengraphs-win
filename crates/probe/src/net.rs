@@ -49,35 +49,32 @@ pub(crate) fn refused<T>(e: &std::io::Error) -> Sent<T> {
     }
 }
 
-/// On a connected UDP socket an ICMP port-unreachable surfaces as a reset (Windows) or refused (Unix)
-/// on the next receive, which proves the host is up. Silence is loss: an open port that never replies
-/// is indistinguishable from a dropped packet.
-pub fn udp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<Duration> {
-    let Some(socket) = bound(via, addr) else {
-        return Sent::Lost;
-    };
-    if let Err(e) = socket.connect(addr) {
-        return refused(&e);
-    }
-    if socket.set_read_timeout(Some(timeout)).is_err() {
-        return Sent::Lost;
-    }
-    let start = Instant::now();
-    if let Err(e) = socket.send(b"blinkengraphs") {
-        return refused(&e);
-    }
-    let mut buf = [0u8; 512];
-    match socket.recv(&mut buf) {
-        Ok(_) => Sent::Reply(start.elapsed()),
-        Err(e)
-            if matches!(
-                e.kind(),
-                ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
-            ) =>
+/// A TCP stream to `to`, from `via`'s interface on Windows.
+pub(crate) fn connect<T>(
+    via: Option<&Link>,
+    to: SocketAddr,
+    timeout: Duration,
+) -> Result<std::net::TcpStream, Sent<T>> {
+    #[cfg(windows)]
+    {
+        use socket2::{Domain, Protocol, Socket, Type};
+        use std::os::windows::io::AsRawSocket;
+        let socket = Socket::new(Domain::for_address(to), Type::STREAM, Some(Protocol::TCP))
+            .map_err(|_| Sent::Lost)?;
+        if via
+            .is_some_and(|l| !crate::win::unicast_if(socket.as_raw_socket() as _, to.is_ipv6(), l))
         {
-            Sent::Reply(start.elapsed())
+            return Err(Sent::Lost);
         }
-        Err(_) => Sent::Lost,
+        socket
+            .connect_timeout(&to.into(), timeout)
+            .map_err(|e| refused(&e))?;
+        Ok(socket.into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = via;
+        std::net::TcpStream::connect_timeout(&to, timeout).map_err(|e| refused(&e))
     }
 }
 
@@ -151,31 +148,6 @@ mod tests {
     use std::net::TcpListener;
 
     const T: Duration = Duration::from_secs(1);
-
-    #[test]
-    fn udp_echo_counts_as_reply() {
-        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let addr = server.local_addr().unwrap();
-        let echo = std::thread::spawn(move || {
-            let mut buf = [0u8; 64];
-            let (n, from) = server.recv_from(&mut buf).unwrap();
-            server.send_to(&buf[..n], from).unwrap();
-        });
-        assert!(udp(None, addr, T).reply().is_some());
-        echo.join().unwrap();
-    }
-
-    #[test]
-    fn udp_closed_port_counts_as_reply() {
-        let closed = UdpSocket::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        assert!(
-            udp(None, closed, T).reply().is_some(),
-            "port unreachable should prove the host answered"
-        );
-    }
 
     #[test]
     fn tcp_reply_from_listener() {

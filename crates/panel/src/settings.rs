@@ -1,8 +1,8 @@
 use crate::{View, theme};
-use config::{Adapter, Config, MenuIcon, Mode, ProbeGroup, ProbeView, Surface, TargetRow};
+use config::{Config, MenuIcon, Mode, ProbeGroup, ProbeView, Row, Surface};
 use egui::{RichText, Ui};
 use model::Aggregate;
-use model::{Probe, Readout, Section, Target};
+use model::{Family, Probe, Role, Section, Series, Target};
 use palette::{Palette, Preset, Rgb, Shade};
 
 /// What the user asked for that isn't a Config change.
@@ -97,45 +97,16 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
     }
 
     heading(ui, "Network");
-    group(ui, "Probing", |ui| {
-        form(ui, "probing", |ui| {
-            row(
-                ui,
-                "Adapter",
-                Some(
-                    "Which network the Probes measure; Follow default route tracks the one Windows uses",
-                ),
-                |ui| {
-                    let current = match &config.adapter {
-                        Adapter::FollowDefaultRoute => "Follow default route".to_string(),
-                        Adapter::Pinned(a) => a.clone(),
-                    };
-                    egui::ComboBox::from_id_salt("adapter")
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut config.adapter,
-                                Adapter::FollowDefaultRoute,
-                                "Follow default route",
-                            );
-                            for a in view.adapters {
-                                ui.selectable_value(
-                                    &mut config.adapter,
-                                    Adapter::Pinned(a.clone()),
-                                    a,
-                                );
-                            }
-                        });
-                },
-            );
-        });
+    group(ui, "Diagnostics", |ui| diagnostics(ui, config, view));
+    group(ui, "Probe Groups", |ui| {
+        ui.label(
+            RichText::new("Your own Probes, as URLs such as tcp://example.com:22 or https://example.com/. The Verdict reads only Diagnostics.")
+                .small()
+                .weak(),
+        );
         if ui.button("Add Probe Group").clicked() {
             let n = config.groups.len() + 1;
-            let mut row = TargetRow::new(Target::from("1.1.1.1".to_string()));
-            row.icmp = true;
-            config
-                .groups
-                .push(ProbeGroup::new(format!("Group {n}"), vec![row]));
+            config.groups.push(ProbeGroup::new(format!("Group {n}")));
         }
     });
     let mut remove_group = None;
@@ -174,9 +145,6 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
     });
     group(ui, "Sampling", |ui| {
         form(ui, "sampling", |ui| {
-            row(ui, "System metrics", None, |ui| {
-                seconds(ui, &mut config.system_interval_ms)
-            });
             row(
                 ui,
                 "Process list",
@@ -206,11 +174,10 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
         });
         let series = model::Metric::ALL.len()
             + config
-                .groups
+                .scheduled()
                 .iter()
-                .filter(|g| g.enabled)
-                .map(|g| g.latency_probes().len() + g.dns_probes().len())
-                .sum::<usize>();
+                .filter(|s| !s.probe.is_local())
+                .count();
         let measured = view.history.storage();
         let estimate = history::estimate_bytes(
             series,
@@ -358,11 +325,11 @@ fn theme_picker(ui: &mut Ui, config: &mut Config, id: &str, shade: Shade) {
     swatches(ui, *preset, shade);
 }
 
-/// The Gateway and System DNS presets, offered under a Target cell while its text matches
-/// (`model::target_presets`). The popup is wider than the cell, which is narrow.
-fn preset_popup(edit: &egui::Response, text: &str) -> Option<Target> {
+/// The Gateway and System DNS URLs, offered under a URL cell while its text matches
+/// (`model::probe_presets`). The popup is wider than the cell, which is narrow.
+fn preset_popup(edit: &egui::Response, text: &str) -> Option<&'static str> {
     use egui::{Popup, PopupCloseBehavior, SetOpenCommand};
-    let presets = model::target_presets(text);
+    let presets = model::probe_presets(text);
     let open = if presets.is_empty() {
         Some(SetOpenCommand::Bool(false))
     } else if edit.gained_focus() || edit.changed() {
@@ -374,16 +341,55 @@ fn preset_popup(edit: &egui::Response, text: &str) -> Option<Target> {
     Popup::from_response(edit)
         .open_memory(open)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .width(200.0)
+        .width(220.0)
         .show(|ui| {
             for p in presets {
-                let label = RichText::new(format!("{}    {}", p.name, p.keyword));
+                let label = RichText::new(format!("{}    {}", p.name, p.url));
                 if ui.selectable_label(false, label).clicked() {
-                    picked = Some(p.target);
+                    picked = Some(p.url);
                 }
             }
         });
     picked
+}
+
+/// A Probe URL field. The text is kept while it is being typed; each edit that parses and
+/// passes `check` becomes the URL, and the field shows the canonical form once it loses focus
+/// (spec `rules/probe.md`, Normalizing). Returns the error to show, if any.
+fn url_field(ui: &mut Ui, url: &mut Probe, check: &dyn Fn(&Probe) -> Option<String>) {
+    let id = ui.make_persistent_id("url-text");
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| url.to_string());
+    let edit = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .hint_text("icmp://host")
+            .desired_width(f32::INFINITY),
+    );
+    if let Some(u) = preset_popup(&edit, &text) {
+        text = u.to_string();
+    }
+    let error = match text.trim().parse::<Probe>() {
+        Ok(p) => match check(&p) {
+            None => {
+                if p != *url {
+                    *url = p;
+                }
+                None
+            }
+            e => e,
+        },
+        Err(e) => Some(e),
+    };
+    if edit.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove::<String>(id));
+    }
+    if let Some(e) = error.filter(|_| edit.has_focus() || edit.lost_focus()) {
+        edit.on_hover_text(&e);
+        ui.label(RichText::new(e).small().color(theme::crit()));
+    }
 }
 
 /// A button that asks before it acts: the first click shows `question` with `yes` and Cancel
@@ -417,8 +423,51 @@ fn version() -> String {
 }
 
 const MONITOR_WIDTHS: [f32; 3] = [0.0, 64.0, 44.0];
+const LATENCY_WIDTHS: [f32; 5] = [0.0, 40.0, 40.0, 40.0, 40.0];
 
-/// One card per Section: which Readouts each Surface shows.
+/// Every row, Diagnostics' members first.
+fn rows_mut(config: &mut Config) -> impl Iterator<Item = &mut Row> {
+    config
+        .diagnostics
+        .members
+        .iter_mut()
+        .map(|m| &mut m.row)
+        .chain(config.groups.iter_mut().flat_map(|g| g.probes.iter_mut()))
+}
+
+/// Turns `s` on or off in a `graph` or `meter` option, writing the list out in full.
+fn set_series(
+    option: &mut Option<Vec<String>>,
+    current: Vec<Series>,
+    all: &[Series],
+    s: Series,
+    on: bool,
+) {
+    let mut v = current;
+    v.retain(|x| *x != s);
+    if on {
+        v.push(s);
+    }
+    v.sort_by_key(|x| all.iter().position(|y| y == x));
+    *option = Some(v.iter().map(|x| x.name().to_string()).collect());
+}
+
+fn series_toggle(ui: &mut Ui, r: &mut Row, s: Series, meter: bool) {
+    let all = Series::of(&r.url.scheme);
+    let current = if meter { r.meter() } else { r.graph() };
+    let mut on = current.contains(&s);
+    if ui.add(egui::Checkbox::without_text(&mut on)).changed() {
+        let option = if meter {
+            &mut r.options.meter
+        } else {
+            &mut r.options.graph
+        };
+        set_series(option, current, &all, s, on);
+    }
+}
+
+/// One card per Section: its color, and which series of its Probes the Meter and the Panel
+/// draw (spec `rules/probe.md`, Options).
 fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
     let title = RichText::new(section.label())
         .color(theme::accent(section))
@@ -445,54 +494,62 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
                     base,
                 )
             });
-            if section == Section::Latency {
-                row(
-                    ui,
-                    "Probe",
-                    Some("The Probe the Strip and the Latency Meter show"),
-                    |ui| {
-                        let all: Vec<Probe> = config
-                            .groups
-                            .iter()
-                            .flat_map(|g| g.latency_probes())
-                            .collect();
-                        egui::ComboBox::from_id_salt("primary")
-                            .selected_text(config.primary.to_string())
-                            .show_ui(ui, |ui| {
-                                for p in all {
-                                    let label = p.to_string();
-                                    ui.selectable_value(&mut config.primary, p, label);
-                                }
-                            });
-                    },
-                );
-            }
         });
-        // Only one Surface is on the taskbar at a time, so only its Readouts are offered; the
-        // other keeps its own for when the user switches back.
-        let strip = config.surface == Surface::TaskbarStrip;
-        crate::table_cells(ui, &MONITOR_WIDTHS, false, |i, ui| {
-            let h = ["", if strip { "Strip" } else { "Tray icon" }, "Panel"][i];
-            ui.label(RichText::new(h).small().weak());
-        });
-        let c = config.section_mut(section);
-        for (ri, r) in Readout::ALL
-            .into_iter()
-            .filter(|r| r.section() == section)
-            .enumerate()
-        {
-            crate::table_cells(ui, &MONITOR_WIDTHS, ri % 2 == 1, |i, ui| match i {
-                0 => {
-                    ui.label(r.label());
-                }
-                1 if strip => toggle(ui, &mut c.strip, r),
-                1 => toggle(ui, &mut c.tray, r),
-                _ => toggle(ui, &mut c.panel, r),
-            });
-        }
+        let meter = if config.surface == Surface::TaskbarStrip {
+            "Strip"
+        } else {
+            "Tray icon"
+        };
         if section == Section::Latency {
+            crate::table_cells(ui, &LATENCY_WIDTHS, false, |i, ui| {
+                let h = ["", meter, "loss", "Panel", "loss"][i];
+                ui.label(RichText::new(h).small().weak());
+            });
+            let rows = rows_mut(config).filter(|r| r.url.scheme.section() == section);
+            for (i, r) in rows.enumerate() {
+                ui.push_id(("latency", i), |ui| {
+                    crate::table_cells(ui, &LATENCY_WIDTHS, i % 2 == 1, |c, ui| match c {
+                        0 => {
+                            let name = format!("{} {}", r.url.scheme.word(), r.label());
+                            ui.add(egui::Label::new(name).truncate())
+                                .on_hover_text(r.url.to_string());
+                        }
+                        1 => series_toggle(ui, r, Series::Latency, true),
+                        2 => series_toggle(ui, r, Series::Loss, true),
+                        3 => series_toggle(ui, r, Series::Latency, false),
+                        _ => series_toggle(ui, r, Series::Loss, false),
+                    });
+                });
+            }
             ui.add_space(6.0);
             probe_views(ui, config);
+            return;
+        }
+        crate::table_cells(ui, &MONITOR_WIDTHS, false, |i, ui| {
+            let h = ["", meter, "Panel"][i];
+            ui.label(RichText::new(h).small().weak());
+        });
+        let mut i = 0;
+        for r in rows_mut(config).filter(|r| r.url.scheme.section() == section) {
+            let prefix = match r.url.to_string() {
+                // The default local Probes need no name: the Section names them.
+                u if ["cpu://", "memory://", "disk://all", "net://auto"].contains(&u.as_str()) => {
+                    String::new()
+                }
+                _ => format!("{} ", r.label()),
+            };
+            for s in Series::of(&r.url.scheme) {
+                ui.push_id(("series", i), |ui| {
+                    crate::table_cells(ui, &MONITOR_WIDTHS, i % 2 == 1, |c, ui| match c {
+                        0 => {
+                            ui.label(format!("{prefix}{}", s.label()));
+                        }
+                        1 => series_toggle(ui, r, s, true),
+                        _ => series_toggle(ui, r, s, false),
+                    });
+                });
+                i += 1;
+            }
         }
     });
 }
@@ -525,9 +582,18 @@ const VIEW_WIDTHS: [f32; 4] = [0.0, 70.0, 64.0, 56.0];
 /// Color, window and aggregate for every latency Probe, as shown in the Panel and the Latency Meter.
 fn probe_views(ui: &mut Ui, config: &mut Config) {
     let probes: Vec<Probe> = config
-        .groups
-        .iter()
-        .flat_map(|g| g.latency_probes())
+        .rows()
+        .filter(|(_, r)| {
+            !r.url.is_local()
+                && !matches!(
+                    r.url.scheme,
+                    model::Scheme::Dns { .. } | model::Scheme::Public
+                )
+        })
+        .map(|(role, r)| match role {
+            Some(_) => r.url.clone().with_via(config.diagnostics.via()),
+            None => r.url.clone(),
+        })
         .collect();
     let shade = if ui.visuals().dark_mode {
         Shade::Dark
@@ -548,7 +614,9 @@ fn probe_views(ui: &mut Ui, config: &mut Config) {
         ui.push_id(("view", i), |ui| {
             crate::table_cells(ui, &VIEW_WIDTHS, i % 2 == 1, |c, ui| match c {
                 0 => {
-                    ui.add(egui::Label::new(&key).truncate());
+                    let name = format!("{} {}", p.scheme.word(), config.probe_name(p));
+                    ui.add(egui::Label::new(name).truncate())
+                        .on_hover_text(&key);
                 }
                 1 => color_row(
                     ui,
@@ -614,18 +682,6 @@ fn group(ui: &mut Ui, title: impl Into<RichText>, body: impl FnOnce(&mut Ui)) {
     ui.add_space(GAP + 2.0);
 }
 
-fn toggle(ui: &mut Ui, list: &mut Vec<Readout>, m: Readout) {
-    let mut on = list.contains(&m);
-    if ui.add(egui::Checkbox::without_text(&mut on)).changed() {
-        if on {
-            list.push(m);
-            list.sort_by_key(|x| Readout::ALL.iter().position(|y| y == x));
-        } else {
-            list.retain(|x| *x != m);
-        }
-    }
-}
-
 fn interval(ui: &mut Ui, label: &str, ms: &mut u64) {
     ui.horizontal(|ui| {
         ui.label(label);
@@ -648,10 +704,80 @@ fn seconds(ui: &mut Ui, ms: &mut u64) {
     }
 }
 
-// Each row takes two lines, as one didn't fit the Panel: the Target, its label and the remove
-// button; then its Probes. TCP and UDP fit a checkbox and a five-digit port.
-const NAME_WIDTHS: [f32; 3] = [0.0, 150.0, 16.0];
-const WIDTHS: [f32; 7] = [0.0, 32.0, 68.0, 68.0, 30.0, 40.0, 34.0];
+const DIAG_WIDTHS: [f32; 3] = [118.0, 0.0, 20.0];
+
+/// Diagnostics: on or off, its interval and Followed Adapter, and each member's URL. A
+/// member's role fixes its scheme and family (spec `rules/probe-group.md`, Diagnostics).
+fn diagnostics(ui: &mut Ui, config: &mut Config, view: &View) {
+    let d = &mut config.diagnostics;
+    ui.checkbox(&mut d.enabled, "On")
+        .on_hover_text("Off stops every member, and there is no Verdict");
+    form(ui, "diagnostics", |ui| {
+        row(ui, "Every", Some("Each member's default interval"), |ui| {
+            seconds(ui, &mut d.interval_ms)
+        });
+        row(
+            ui,
+            "Adapter",
+            Some(
+                "Which network Diagnostics measures; Follow default route tracks the one Windows uses",
+            ),
+            |ui| {
+                let current = d.via().unwrap_or("Follow default route").to_string();
+                egui::ComboBox::from_id_salt("via")
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.via, "auto".into(), "Follow default route");
+                        for a in view.adapters {
+                            ui.selectable_value(&mut d.via, a.clone(), a);
+                        }
+                    });
+            },
+        );
+    });
+    let defaults = config::defaults::get().diagnostics;
+    for (i, m) in d.members.iter_mut().enumerate() {
+        ui.push_id(("member", i), |ui| {
+            let role = m.role;
+            let want = defaults.member(role).row.url.scheme.word();
+            crate::table_cells(ui, &DIAG_WIDTHS, i % 2 == 1, |c, ui| match c {
+                0 => {
+                    ui.add(egui::Label::new(role.label()).truncate());
+                }
+                1 => url_field(ui, &mut m.row.url, &|p| member_error(role, want, p)),
+                _ => {
+                    let mut on = m.row.enabled();
+                    if ui
+                        .add(egui::Checkbox::without_text(&mut on))
+                        .on_hover_text("Measure this member")
+                        .changed()
+                    {
+                        m.row.options.enabled = (!on).then_some(false);
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// Why `p` can't fill `role`, whose default URL has scheme `want`.
+fn member_error(role: Role, want: &str, p: &Probe) -> Option<String> {
+    if p.scheme.word() != want {
+        return Some(format!("{} takes a {want}:// URL", role.label()));
+    }
+    let family = role.family();
+    let literal = matches!(p.target, Target::Addr(_));
+    if family != Family::Auto && literal && p.family() != family {
+        return Some(format!(
+            "{} takes an {} address",
+            role.label(),
+            family.word()
+        ));
+    }
+    None
+}
+
+const ROW_WIDTHS: [f32; 4] = [0.0, 110.0, 20.0, 16.0];
 
 fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>, gi: usize) {
     ui.horizontal(|ui| {
@@ -661,167 +787,67 @@ fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>
             *remove_group = Some(gi);
         }
     });
-    ui.horizontal(|ui| {
-        interval(ui, "Latency every", &mut g.latency_ms);
-        interval(ui, "DNS", &mut g.dns_ms);
-        interval(ui, "Trace", &mut g.trace_ms);
-    });
+    interval(ui, "Every", &mut g.interval_ms);
     ui.add_space(4.0);
-    crate::table_cells(ui, &WIDTHS, false, |i, ui| {
-        let h = ["", "ICMP", "TCP", "UDP", "DNS", "HTTPS", "Trace"][i];
-        let text = RichText::new(h).small().weak();
-        // Over the checkbox, which starts the TCP and UDP cells.
-        let label = if matches!(i, 2 | 3) {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.label(text)
-            })
-            .inner
-        } else {
-            ui.label(text)
-        };
-        match i {
-            2 => {
-                label.on_hover_text("Tick to time a TCP handshake to the port.");
-            }
-            5 => {
-                label.on_hover_text(
-                    "Tick to time a request to https://<target>/: connection, TLS and the server's answer. A certificate the system doesn't trust counts as TLS failed, not as loss.",
-                );
-            }
-            3 => {
-                label.on_hover_text(
-                    "Tick to send a UDP datagram to the port. A closed port works: the host answers port-unreachable.",
-                );
-            }
-            _ => {}
-        }
-    });
+    let urls: Vec<Probe> = g.probes.iter().map(|r| r.url.clone()).collect();
     let mut remove = None;
-    for (ri, row) in g.targets.iter_mut().enumerate() {
+    for (ri, r) in g.probes.iter_mut().enumerate() {
         ui.push_id(ri, |ui| {
-            // These can't run a Hop Trace or HTTPS: the Gateway's certificate can't be checked,
-            // and system-dns has no address.
-            let traceable = !matches!(row.target, Target::Gateway | Target::SystemResolver);
-            let fill = if ri % 2 == 1 {
-                theme::faint()
-            } else {
-                egui::Color32::TRANSPARENT
-            };
-            egui::Frame::new()
-                .fill(fill)
-                .corner_radius(4.0)
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    crate::table_cells(ui, &NAME_WIDTHS, false, |i, ui| match i {
-                        0 => {
-                            let mut text = row.target.to_string();
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut text)
-                                    .hint_text("Target")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if edit.changed() {
-                                row.target = Target::from(text.clone());
-                            }
-                            if let Some(t) = preset_popup(&edit, &text) {
-                                row.target = t;
-                                row.trace = false;
-                                row.https = false;
-                            }
-                        }
-                        1 => {
-                            let mut text = row.label.clone().unwrap_or_default();
-                            let edit = egui::TextEdit::singleline(&mut text)
-                                .hint_text("Label")
-                                .desired_width(f32::INFINITY);
-                            if ui
-                                .add(edit)
-                                .on_hover_text(
-                                    "Names the target in the Panel, such as Cloudflare IPv4.",
-                                )
-                                .changed()
-                            {
-                                let t = text.trim();
-                                row.label = (!t.is_empty()).then(|| t.to_string());
-                            }
-                        }
-                        _ => {
-                            if ui
-                                .small_button("×")
-                                .on_hover_text("Remove target")
-                                .clicked()
-                            {
-                                remove = Some(ri);
-                            }
-                        }
-                    });
-                    crate::table_cells(ui, &WIDTHS, false, |i, ui| match i {
-                        1 => {
-                            ui.add(egui::Checkbox::without_text(&mut row.icmp));
-                        }
-                        2 => port(ui, &mut row.tcp, TCP_PORT),
-                        3 => port(ui, &mut row.udp, UDP_PORT),
-                        4 => {
-                            ui.add(egui::Checkbox::without_text(&mut row.dns));
-                        }
-                        5 => {
-                            ui.add_enabled(traceable, egui::Checkbox::without_text(&mut row.https))
-                                .on_disabled_hover_text("HTTPS needs an internet target");
-                        }
-                        6 => {
-                            ui.add_enabled(traceable, egui::Checkbox::without_text(&mut row.trace))
-                                .on_disabled_hover_text("Hop traces need an internet target");
-                        }
-                        _ => {}
-                    });
-                });
+            crate::table_cells(ui, &ROW_WIDTHS, ri % 2 == 1, |c, ui| match c {
+                0 => url_field(ui, &mut r.url, &|p| {
+                    // A group lists a URL once (spec `rules/probe-group.md`, User groups).
+                    urls.iter()
+                        .position(|u| u == p)
+                        .filter(|&i| i != ri)
+                        .map(|i| format!("Already listed as row {}", i + 1))
+                }),
+                1 => {
+                    let mut text = r.options.label.clone().unwrap_or_default();
+                    let edit = egui::TextEdit::singleline(&mut text)
+                        .hint_text("Label")
+                        .desired_width(f32::INFINITY);
+                    if ui
+                        .add(edit)
+                        .on_hover_text("Names the Probe in the Panel, such as Office VPN.")
+                        .changed()
+                    {
+                        let t = text.trim();
+                        r.options.label = (!t.is_empty()).then(|| t.to_string());
+                    }
+                }
+                2 => {
+                    let mut on = r.enabled();
+                    if ui.add(egui::Checkbox::without_text(&mut on)).changed() {
+                        r.options.enabled = (!on).then_some(false);
+                    }
+                }
+                _ => {
+                    if ui.small_button("×").on_hover_text("Remove Probe").clicked() {
+                        remove = Some(ri);
+                    }
+                }
+            });
         });
     }
     if let Some(i) = remove {
-        g.targets.remove(i);
+        g.probes.remove(i);
     }
-    if ui.small_button("+ Add target").clicked() {
-        let mut row = TargetRow::new(Target::from("example.com".to_string()));
-        row.icmp = true;
-        g.targets.push(row);
-    }
-}
-
-/// The port a Probe starts on when ticked: HTTPS, and the first port traceroute uses, which
-/// is almost always closed and so draws port-unreachable.
-const TCP_PORT: u16 = 443;
-const UDP_PORT: u16 = 33434;
-
-/// A checkbox turns the Probe on and shows its port beside it; unticking hides the port, which
-/// comes back as it was if ticked again this session. A text field with an "off" hint didn't
-/// read as an input.
-fn port(ui: &mut Ui, value: &mut Option<u16>, default: u16) {
-    let remembered = ui.make_persistent_id(("port", default));
-    let mut on = value.is_some();
-    let mut port = value.unwrap_or_else(|| ui.data(|d| d.get_temp(remembered)).unwrap_or(default));
-    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        // The theme's 10 pt button padding and 40 pt minimum widget width overflow the column.
-        let spacing = ui.spacing_mut();
-        spacing.item_spacing.x = 4.0;
-        spacing.button_padding = egui::vec2(3.0, 1.0);
-        spacing.interact_size.x = 0.0;
-        ui.add(egui::Checkbox::without_text(&mut on));
-        if on {
-            ui.add_sized(
-                [ui.available_width(), 18.0],
-                egui::DragValue::new(&mut port)
-                    .range(1..=u16::MAX)
-                    .speed(1.0),
+    if ui.small_button("+ Add Probe").clicked() {
+        let mut n = 1;
+        let url = loop {
+            let u: Probe = format!(
+                "icmp://example{}.com",
+                if n == 1 { String::new() } else { n.to_string() }
             )
-            .on_hover_text("Port. Click to type, or drag.");
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(remembered, port));
-    *value = probe_port(on, port);
-}
-
-fn probe_port(on: bool, port: u16) -> Option<u16> {
-    (on && port > 0).then_some(port)
+            .parse()
+            .expect("a valid URL");
+            if !g.probes.iter().any(|r| r.url == u) {
+                break u;
+            }
+            n += 1;
+        };
+        g.probes.push(Row::new(url));
+    }
 }
 
 /// A Theme at a glance: its background, accent, then the CPU, MEM, NET and latency colors.
@@ -862,53 +888,49 @@ mod tests {
         assert_eq!(version(), format!("blinkengraphs {want}"));
     }
 
-    #[test]
-    fn an_unticked_port_measures_nothing() {
-        assert_eq!(probe_port(false, 443), None);
-        assert_eq!(probe_port(true, 443), Some(443));
-        assert_eq!(probe_port(true, 0), None);
-    }
-
-    use egui::accesskit::Role;
+    use egui::accesskit::Role as A11y;
     use egui_kittest::{Harness, kittest::Queryable};
 
     #[test]
-    fn typing_gate_offers_gateway_and_picking_it_saves_gateway() {
+    fn typing_gate_offers_gateway_and_picking_it_saves_its_url() {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(320.0, 240.0))
             .allow_missing_glyphs()
             .with_accessibility_check(false)
             .build_ui_state(
-                |ui, target: &mut Target| {
-                    let mut text = target.to_string();
-                    let edit = ui.add(egui::TextEdit::singleline(&mut text));
-                    if edit.changed() {
-                        *target = Target::from(text.clone());
-                    }
-                    if let Some(t) = preset_popup(&edit, &text) {
-                        *target = t;
-                    }
-                },
-                Target::from(String::new()),
+                |ui, url: &mut Probe| url_field(ui, url, &|_| None),
+                "icmp://1.1.1.1".parse::<Probe>().unwrap(),
             );
         harness.run();
         assert!(
             harness.query_by_label_contains("Gateway").is_none(),
             "closed until focused"
         );
-        let field = harness.get_by_role(Role::TextInput);
+        let field = harness.get_by_role(A11y::TextInput);
         field.focus();
-        field.type_text("gate");
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        harness.get_by_role(A11y::TextInput).type_text("gate");
         harness.run();
         assert!(harness.query_by_label_contains("System DNS").is_none());
         harness.get_by_label_contains("Gateway").click();
         harness.run();
-        assert_eq!(*harness.state(), Target::Gateway);
-        assert_eq!(harness.state().to_string(), "gateway");
-        assert!(
-            harness.query_by_label_contains("Gateway").is_none(),
-            "closes once picked"
+        assert_eq!(harness.state().to_string(), "icmp://gateway");
+    }
+
+    #[test]
+    fn a_member_keeps_its_role_s_scheme_and_family() {
+        let p = |u: &str| u.parse::<Probe>().unwrap();
+        assert_eq!(
+            member_error(Role::IcmpIp4, "icmp", &p("icmp://9.9.9.9")),
+            None
         );
+        assert_eq!(
+            member_error(Role::IcmpIp4, "icmp", &p("icmp://example.com")),
+            None,
+            "a name takes the role's family on load"
+        );
+        assert!(member_error(Role::IcmpIp4, "icmp", &p("icmp://[::1]")).is_some());
+        assert!(member_error(Role::IcmpIp4, "icmp", &p("tcp://9.9.9.9:53")).is_some());
     }
 
     #[test]

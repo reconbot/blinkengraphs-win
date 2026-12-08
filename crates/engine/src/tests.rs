@@ -50,6 +50,10 @@ impl Sensors for Fake {
     fn refresh_public(&mut self) {
         self.public_refreshes.fetch_add(1, Ordering::Relaxed);
     }
+    fn set_public_every(&mut self, _: [Option<Duration>; 2]) {}
+    fn public_results(&mut self) -> Vec<model::ProbeResult> {
+        vec![]
+    }
 }
 
 const AT: u64 = 1_800_000_000;
@@ -66,6 +70,7 @@ fn monitor_with(fake: Fake, idle: IdleCheck) -> Monitor<Fake> {
         // Launched at 0, so the first-launch Pause sits far before the tests' WALL.
         history: History::open_at(None, config.history_limits(), 0.0),
         findings: vec![],
+        diagnostics_off: false,
         processes: vec![],
         adapters: vec![],
         links: vec![],
@@ -172,14 +177,18 @@ fn round(start: f64, end: f64) -> probe::Round {
         end,
         link: None,
         probes: vec![model::ProbeResult {
-            probe: Config::default().primary,
+            probe: icmp_1111(),
             at,
             rtt_ms: Some(12.0),
         }],
         hops: vec![],
         denied: vec![],
-        failed: vec![],
+        http: vec![],
     }
+}
+
+fn icmp_1111() -> model::Probe {
+    "icmp://1.1.1.1".parse().unwrap()
 }
 
 #[test]
@@ -228,7 +237,7 @@ fn a_round_a_pause_cut_records_nothing() {
     m.command(Command::Resume(WALL + 10.0));
     m.round(round(WALL + 20.1, WALL + 20.2));
     let h = &m.shared.lock().unwrap().history;
-    let key = history::Key::Probe(Some(wired.id), Config::default().primary);
+    let key = history::Key::Probe(Some(wired.id), icmp_1111());
     assert_eq!(h.recent(&key, 10), [Some(12.0)]);
 }
 
@@ -369,10 +378,10 @@ fn probe_groups_run_on_the_followed_link_alone() {
         luids.dedup();
         luids
     };
-    assert_eq!(groups_on(&c, &links).len(), groups(&c).len());
     assert_eq!(on(&c), [Some(1)]);
-    c.adapter = config::Adapter::Pinned("Wi-Fi".into());
+    c.diagnostics.via = "Wi-Fi".into();
     assert_eq!(on(&c), [Some(2)]);
+    c.diagnostics.via = "auto".into();
     assert!(groups_on(&c, &[]).iter().all(|g| g.link.is_none()));
 }
 
@@ -381,9 +390,17 @@ fn the_followed_link_is_the_pinned_adapter_s_else_the_default_route_s() {
     let links = [link(1, "Ethernet", false), link(2, "Wi-Fi", true)];
     let mut c = Config::default();
     assert_eq!(followed(&c, &links), Some(links[1].id.clone()));
-    c.adapter = config::Adapter::Pinned("Ethernet".into());
+    c.diagnostics.via = "Ethernet".into();
     assert_eq!(followed(&c, &links), Some(links[0].id.clone()));
     assert_eq!(followed(&c, &[]), None);
+    assert_eq!(via_missing(&c, &links), None);
+    c.diagnostics.via = "Wi-Fi 2".into();
+    assert_eq!(
+        followed(&c, &links),
+        None,
+        "a missing pinned adapter is not replaced"
+    );
+    assert_eq!(via_missing(&c, &links).as_deref(), Some("Wi-Fi 2"));
 }
 
 #[test]
@@ -443,11 +460,8 @@ fn a_link_that_appears_waits_its_settle_and_the_others_go_on() {
     ));
     let h = &m.shared.lock().unwrap().history;
     let on = |l: &model::Link| {
-        h.recent(
-            &history::Key::Probe(Some(l.id.clone()), Config::default().primary),
-            10,
-        )
-        .len()
+        h.recent(&history::Key::Probe(Some(l.id.clone()), icmp_1111()), 10)
+            .len()
     };
     assert_eq!((on(&wired), on(&wifi)), (1, 1));
     assert!(
@@ -463,14 +477,8 @@ fn under_a_vpn_the_gateway_probes_are_the_carrying_link_s() {
     vpn.id.gateway = None;
     let wifi = link(2, "Wi-Fi", false);
     let mut h = History::open_at(None, Config::default().history_limits(), 0.0);
-    let gw = model::Probe {
-        target: model::Target::Gateway,
-        protocol: model::Protocol::Icmp,
-    };
-    let one = model::Probe {
-        target: model::Target::Addr("1.1.1.1".parse().unwrap()),
-        protocol: model::Protocol::Icmp,
-    };
+    let gw: model::Probe = "icmp://gateway".parse().unwrap();
+    let one = icmp_1111();
     for t in AT - 20..AT {
         let r = |p: &model::Probe, rtt| model::ProbeResult {
             probe: p.clone(),
@@ -485,15 +493,19 @@ fn under_a_vpn_the_gateway_probes_are_the_carrying_link_s() {
         );
     }
     h.set_followed(Some(vpn.id.clone()), AT);
-    let (probes, via_vpn) = verdict_probes(&h, &[vpn, wifi], AT, &[]);
+    let (members, via_vpn) = verdict_members(&h, &Config::default(), &[vpn, wifi], AT);
     assert!(via_vpn);
-    let gateway: Vec<_> = probes.iter().filter(|(p, _)| *p == gw).collect();
+    let gateway: Vec<_> = members.iter().filter(|m| m.probe == gw).collect();
     assert_eq!(gateway.len(), 1);
     assert_eq!(
-        gateway[0].1.loss, 1.0,
+        gateway[0].stat.loss, 1.0,
         "the Wi-Fi Gateway's, not the tunnel's"
     );
-    assert!(probes.iter().any(|(p, _)| *p == one));
+    assert!(
+        members
+            .iter()
+            .any(|m| m.probe == one && m.role == Role::IcmpIp4)
+    );
 }
 
 #[test]
@@ -543,7 +555,7 @@ fn each_link_s_throughput_is_recorded_under_that_link() {
 fn a_probe_the_os_refused_is_denied_on_its_link_not_lost() {
     let wifi = link(2, "Wi-Fi", false);
     let mut m = monitor(Fake::default(), false);
-    let primary = Config::default().primary;
+    let primary = icmp_1111();
     m.round(probe::Round {
         probes: vec![],
         denied: vec![primary.clone()],

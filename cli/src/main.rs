@@ -2,7 +2,7 @@
 //! and asks it over a pipe what it measures (ADR 0024).
 
 mod data;
-mod ping;
+mod probing;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
@@ -34,16 +34,16 @@ usage: blinkengraphs [command]
                               --appearance.theme.dark=dracula --updates.prereleases=true; the running
                               tray applies and saves them, else config.toml changes
   get [KEY ...] [--json]      every setting, or the ones named
-  ping [TARGET ...] [--tcp PORT | --dns] [--view graph|hops|both] [--columns LIST]
-       [--interval 1s] [--window 60s] [--memory 24h] [--log FILE] [--log-format csv|jsonl]
-       [--count N] [--plain | --json]
-                              round trips graphed live, and the hops to each target. A target
-                              is a host, gateway, tcp://host:port, dns://host or an http(s)://
-                              URL. With none, [cli.ping] targets in config.toml, else the Probe
-                              Groups'. Keys: a add, d remove, Tab view, g graph, h hops,
-                              c columns, p pause, q quit. --log appends every reply and
-                              hop, after replaying the file's last --memory. Piped, the same
-                              records go to stdout; --plain prints lines and a report
+  probe [URL ...] [--view graph|hops|both] [--columns LIST] [--interval 1s] [--window 60s]
+        [--memory 24h] [--log FILE] [--log-format csv|jsonl] [--count N] [--plain | --json]
+                              round trips graphed live, and the hops to each. A Probe is a URL:
+                              icmp://host, tcp://host:port, dns://host, dns://system or an
+                              http(s):// URL; a bare host is icmp://host. With none, [cli.probe]
+                              probes in config.toml, else Diagnostics' and the Probe Groups'.
+                              Keys: a add, d remove, Tab view, g graph, h hops, c columns,
+                              p pause, q quit. --log appends every reply and hop, after
+                              replaying the file's last --memory. Piped, the same records go
+                              to stdout; --plain prints lines and a report
   version                     this command line's version, and the running tray's
   update [--check] [--yes] [--prerelease]
                               install a newer release from GitHub after asking; --check only
@@ -78,7 +78,7 @@ enum Cmd {
         keys: Vec<String>,
         json: bool,
     },
-    Ping(ping::Options),
+    Probe(probing::Options),
     Version,
     Update {
         check: bool,
@@ -194,7 +194,7 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
             }
             Cmd::Get { keys, json }
         }
-        "ping" => Cmd::Ping(ping::parse(&rest).map_err(|e| format!("{e}\n\n{USAGE}"))?),
+        "probe" => Cmd::Probe(probing::parse(&rest).map_err(|e| format!("{e}\n\n{USAGE}"))?),
         "update" => {
             let (mut check, mut yes, mut prerelease) = (false, false, false);
             for a in &rest {
@@ -352,7 +352,7 @@ fn notice_is_noise(cmd: &Cmd) -> bool {
             | Cmd::Update { .. }
             | Cmd::Series { json: true, .. }
             | Cmd::Get { json: true, .. }
-            | Cmd::Ping(_)
+            | Cmd::Probe(_)
     ) || matches!(cmd, Cmd::Export(e) if e.path.as_deref() == Some("-"))
 }
 
@@ -384,7 +384,7 @@ fn run(cmd: Cmd) -> i32 {
             prerelease,
         } => updating::run(check, yes, prerelease),
         Cmd::Export(e) => tray::same_version_if_running().and_then(|()| data::export(&e)),
-        Cmd::Ping(o) => ping::run(o),
+        Cmd::Probe(o) => probing::run(o),
         Cmd::Series { query, json } => {
             tray::same_version_if_running().and_then(|()| data::series(&query, json))
         }
@@ -406,9 +406,9 @@ fn run(cmd: Cmd) -> i32 {
             println!("blinkengraphs {}", model::VERSION);
             return 0;
         }
-        // History reads and ping need no tray.
+        // History reads and probe need no tray.
         Cmd::Export(e) => data::export(&e),
-        Cmd::Ping(o) => ping::run(o),
+        Cmd::Probe(o) => probing::run(o),
         Cmd::Series { query, json } => data::series(&query, json),
         _ => Err("the tray runs only on Windows".to_string()),
     };
@@ -489,13 +489,13 @@ mod tests {
         );
         assert!(args("get --all").is_err());
         assert_eq!(
-            args("export - --format jsonl --since 7d --series probe:* --series metric:*"),
+            args("export - --format jsonl --since 7d --series icmp://* --series cpu://*"),
             Ok(Cmd::Export(data::Export {
                 path: Some("-".into()),
                 format: Some(history::Format::Jsonl),
                 query: data::Query {
                     since: Some("7d".into()),
-                    series: vec!["probe:*".into(), "metric:*".into()],
+                    series: vec!["icmp://*".into(), "cpu://*".into()],
                     ..Default::default()
                 },
             }))
