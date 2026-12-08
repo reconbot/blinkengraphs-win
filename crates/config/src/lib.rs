@@ -725,6 +725,34 @@ impl Config {
             .unwrap_or_else(|| Row::new(p.clone()).label())
     }
 
+    /// The Probes that draw a latency line, in config order, as Diagnostics runs its members.
+    pub fn line_probes(&self) -> Vec<Probe> {
+        self.rows()
+            .filter(|(_, r)| {
+                !r.url.is_local() && !matches!(r.url.scheme, Scheme::Dns { .. } | Scheme::Public)
+            })
+            .map(|(role, r)| match role {
+                Some(_) => r.url.with_via(self.diagnostics.via()),
+                None => r.url.clone(),
+            })
+            .collect()
+    }
+
+    /// `p`'s place in `line_probes`, which picks its default color, so a line keeps the color
+    /// Settings shows for it whichever other lines are drawn. A Probe not configured goes last.
+    pub fn line_slot(&self, p: &Probe) -> usize {
+        let probes = self.line_probes();
+        probes
+            .iter()
+            .position(|q| q == p)
+            .or_else(|| {
+                probes
+                    .iter()
+                    .position(|q| q.with_via(None) == p.with_via(None))
+            })
+            .unwrap_or(probes.len())
+    }
+
     pub fn probe_view(&self, p: &Probe) -> ProbeView {
         self.probe_views
             .get(&p.to_string())
@@ -836,6 +864,26 @@ pub fn dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_line_s_color_slot_follows_config_order_not_what_is_drawn() {
+        let c = Config::default();
+        let probes = c.line_probes();
+        let gateway: Probe = "icmp://gateway".parse().unwrap();
+        let v6: Probe = "icmp://[2606:4700:4700::1111]".parse().unwrap();
+        assert_eq!(probes[0], gateway);
+        assert_eq!(c.line_slot(&gateway), 0);
+        let slot = c.line_slot(&v6);
+        assert_eq!(probes[slot], v6);
+        assert!(slot > 0);
+        assert!(
+            !probes
+                .iter()
+                .any(|p| matches!(p.scheme, Scheme::Dns { .. } | Scheme::Public))
+        );
+        let other: Probe = "icmp://example.com".parse().unwrap();
+        assert_eq!(c.line_slot(&other), probes.len());
+    }
+
     use super::*;
 
     fn url(s: &str) -> Probe {

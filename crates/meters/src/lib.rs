@@ -181,14 +181,17 @@ fn value_text(section: Section, h: &History, config: &Config, shown: &Shown, now
     }
     let metrics = metrics(shown);
     if metrics.contains(&Metric::NetDown) && metrics.contains(&Metric::NetUp) {
-        return verdict::bytes(get(Metric::NetDown) + get(Metric::NetUp));
+        return format!(
+            "{}/s",
+            verdict::bytes(get(Metric::NetDown) + get(Metric::NetUp))
+        );
     }
     let Some(&m) = metrics.first() else {
         return String::new();
     };
     match m.unit() {
         Unit::Percent => format!("{:.0}%", get(m)),
-        Unit::BytesPerSec => verdict::bytes(get(m)),
+        Unit::BytesPerSec => format!("{}/s", verdict::bytes(get(m))),
         Unit::Millis => format!("{:.0} ms", get(m)),
         _ => format!("{:.0}", get(m)),
     }

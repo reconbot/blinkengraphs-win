@@ -379,7 +379,7 @@ impl Panel {
             })
             .collect();
         let fmt = move |v: f64| match primary.unit() {
-            Unit::BytesPerSec => bytes(v),
+            Unit::BytesPerSec => format!("{}/s", bytes(v)),
             Unit::Percent => format!("{v:.0}%"),
             _ => format!("{v:.0}"),
         };
@@ -446,11 +446,10 @@ impl Panel {
         });
         let series: Vec<(String, Color32, Vec<Point>)> = lines
             .iter()
-            .enumerate()
-            .map(|(i, l)| {
+            .map(|l| {
                 (
                     line_name(config, &l.probe, l.named.as_ref(), view.links),
-                    theme::probe(&l.probe, i),
+                    theme::probe(&l.probe, config.line_slot(&l.probe)),
                     l.points.clone(),
                 )
             })
@@ -465,7 +464,7 @@ impl Panel {
             self.window(view),
         );
         ui.horizontal_wrapped(|ui| {
-            for (i, line) in lines.iter().enumerate() {
+            for line in &lines {
                 let (l, p) = (&line.link, &line.probe);
                 let name = line_name(config, p, line.named.as_ref(), view.links);
                 let v = config.probe_view(p);
@@ -476,7 +475,7 @@ impl Panel {
                 // Refused by the OS, as a VPN's firewall refuses other adapters: not a loss.
                 if view.history.denied_on(l.as_ref(), p, view.now) {
                     let text = format!("{name}  not sent");
-                    dot(ui, theme::probe(p, i), 3.5);
+                    dot(ui, theme::probe(p, config.line_slot(p)), 3.5);
                     ui.label(RichText::new(text).small().color(theme::text_weak()))
                         .on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
                     continue;
@@ -497,8 +496,8 @@ impl Panel {
                         .map(|j| format!("  ±{j:.0}"))
                         .unwrap_or_default(),
                 );
-                dot(ui, theme::probe(p, i), 3.5);
-                ui.label(RichText::new(text).small().color(theme::probe(p, i)));
+                dot(ui, theme::probe(p, config.line_slot(p)), 3.5);
+                ui.label(RichText::new(text).small().color(theme::probe(p, config.line_slot(p))));
             }
         });
         let dns: Vec<Probe> = probes
