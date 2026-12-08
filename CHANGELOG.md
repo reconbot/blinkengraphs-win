@@ -1,5 +1,20 @@
 # Changelog
 
+## [7.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v6.0.0...v7.0.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* config.toml starts over at schema 10, the old file kept as config.pre-10.toml, and History starts again in history-10.db (ADR 0037). `blinkengraphs ping` is replaced by `blinkengraphs probe`, which takes Probe URLs; `--tcp`, `--dns` and `[cli.ping]` are gone (ADR 0040). An explicit timeout_ms is capped at max_timeout_ms (ADR 0038).
+* adopt spec 9.0.0: HTTPS Probe, failed share, labels ([#109](https://github.com/reconbot/blinkengraphs-win/issues/109))
+
+### Features
+
+* adopt spec 10.0.0, Probes as URLs ([#110](https://github.com/reconbot/blinkengraphs-win/issues/110)) ([c231bed](https://github.com/reconbot/blinkengraphs-win/commit/c231bed75866eef1c967ce4773fc86abf9875c8b))
+* adopt spec 9.0.0: HTTPS Probe, failed share, labels ([#109](https://github.com/reconbot/blinkengraphs-win/issues/109)) ([fb93b76](https://github.com/reconbot/blinkengraphs-win/commit/fb93b762e4d51b7ed38d768a33d0787a4c1a1668))
+* fold runs of silent hops into one row ([#106](https://github.com/reconbot/blinkengraphs-win/issues/106)) ([85433cd](https://github.com/reconbot/blinkengraphs-win/commit/85433cd1071a4b476557f24da595f56a93d9da08))
+* **panel:** Overview, System and Network tabs ([#107](https://github.com/reconbot/blinkengraphs-win/issues/107)) ([5fde5cd](https://github.com/reconbot/blinkengraphs-win/commit/5fde5cd6639095058033671e876368d742a395f1))
+
 ## [6.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v5.2.0...v6.0.0) (2026-12-05)
 
 
