@@ -48,6 +48,8 @@ pub enum Action {
     InstallUpdate,
     /// Open the offered release's page.
     ReleaseNotes,
+    /// Open Windows Settings' Startup apps page.
+    StartupApps,
     Quit,
 }
 
@@ -199,6 +201,9 @@ impl Panel {
                         }
                         if asked.clear_history {
                             actions.push(Action::ClearHistory);
+                        }
+                        if asked.startup_apps {
+                            actions.push(Action::StartupApps);
                         }
                         if asked.quit {
                             actions.push(Action::Quit);

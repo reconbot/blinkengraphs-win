@@ -12,7 +12,17 @@ pub struct Asked {
     pub export: bool,
     /// Forget all history; already confirmed.
     pub clear_history: bool,
+    /// Open Windows Settings' Startup apps page.
+    pub startup_apps: bool,
     pub quit: bool,
+}
+
+/// Starting at sign-in is Windows' own switch over the installer's Run value (ADR 0041).
+fn startup(ui: &mut Ui, asked: &mut Asked) {
+    ui.label("Whether blinkengraphs starts when you sign in is set in Windows Settings › Apps › Startup.");
+    if ui.button("Open Startup apps").clicked() {
+        asked.startup_apps = true;
+    }
 }
 
 /// Returns true when `config` changed.
@@ -209,6 +219,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
             }
         });
     });
+    group(ui, "Startup", |ui| startup(ui, asked));
     group(ui, "Updates", |ui| {
         ui.add_enabled_ui(!view.updates_managed, |ui| {
             let mut check = config.updates.check && !view.updates_managed;
@@ -931,6 +942,20 @@ mod tests {
         );
         assert!(member_error(Role::IcmpIp4, "icmp", &p("icmp://[::1]")).is_some());
         assert!(member_error(Role::IcmpIp4, "icmp", &p("tcp://9.9.9.9:53")).is_some());
+    }
+
+    #[test]
+    fn startup_is_switched_in_windows_settings() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(420.0, 200.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, asked: &mut Asked| startup(ui, asked), Asked::default());
+        harness.run();
+        assert!(!harness.state().startup_apps);
+        harness.get_by_label("Open Startup apps").click();
+        harness.run();
+        assert!(harness.state().startup_apps);
     }
 
     #[test]

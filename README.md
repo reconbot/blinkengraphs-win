@@ -39,6 +39,8 @@ Download the MSI for your PC's processor from the [latest release](https://githu
 | Per-user | `msiexec /i blinkengraphs-<version>-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` | `msiexec /x blinkengraphs-<version>-x64.msi /qn /norestart MSIINSTALLPERUSER=1 ALLUSERS=2` |
 | Per-machine | `msiexec /i blinkengraphs-<version>-x64.msi /qn /norestart ALLUSERS=1` | `msiexec /x blinkengraphs-<version>-x64.msi /qn /norestart ALLUSERS=1` |
 
+**Start at sign-in:** on unless the installer's Startup page is unchecked or `AUTOSTART=0` is passed. Switch it later in Windows Settings → Apps → Startup ([ADR 0041](docs/adr/0041-start-at-sign-in-is-an-install-option.md)).
+
 **Managed installs:** add `UPDATES=0` to a per-machine install to turn updates off: no check, no offer, and Settings → Updates locked. It sets `DisableUpdates=1` (DWORD) under `HKLM\SOFTWARE\Policies\blinkengraphs`, which later upgrades keep; Intune or Group Policy can set that value, or the same under HKCU, directly ([ADR 0029](docs/adr/0029-managed-updates.md)).
 
 </details>
