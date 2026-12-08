@@ -66,6 +66,32 @@ jobs:
         timeout-minutes: 8
         shell: bash
         run: installer/build.sh x64 target/release dist-upgrade
+      - name: AUTOSTART=0 writes no Run value, and an upgrade keeps that choice (ADR 0041)
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path dist/blinkengraphs-x64.msi).Path
+          $next = (Resolve-Path dist-upgrade/blinkengraphs-x64.msi).Path
+          function Msi([string]$a) {
+            $p = Start-Process msiexec -ArgumentList "$a /qn /norestart /l*v msi.log" -PassThru
+            $null = $p.Handle
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { Get-Content msi.log -Tail 60; throw "msiexec $a exited $($p.ExitCode)" }
+          }
+          $scope = 'MSIINSTALLPERUSER=1 ALLUSERS=2'
+          function Run { Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name blinkengraphs -ErrorAction SilentlyContinue }
+          Msi "/i `"$msi`" $scope AUTOSTART=0"
+          if (Run) { throw 'AUTOSTART=0 wrote a Run value' }
+          Msi "/i `"$next`" $scope"
+          if (Run) { throw 'an upgrade without AUTOSTART turned starting at sign-in back on' }
+          Msi "/x `"$next`" $scope"
+          Msi "/i `"$msi`" $scope"
+          if (-not (Run)) { throw 'a fresh install wrote no Run value' }
+          Msi "/i `"$next`" $scope"
+          if (-not (Run)) { throw 'an upgrade without AUTOSTART dropped the Run value' }
+          Msi "/x `"$next`" $scope"
+          if (Run) { throw 'uninstall left the Run value' }
+          'AUTOSTART=0: no Run value, kept off on upgrade; default on, kept on upgrade, removed on uninstall' | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
       - name: UPDATES=0 turns updates off by policy, needs Everyone, and survives an upgrade (ADR 0029)
         timeout-minutes: 5
         shell: pwsh

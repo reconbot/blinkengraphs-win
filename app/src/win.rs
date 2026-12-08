@@ -683,6 +683,11 @@ impl App {
                         let _ = std::process::Command::new("explorer").arg(&o.page).spawn();
                     }
                 }
+                Action::StartupApps => {
+                    let _ = std::process::Command::new("explorer")
+                        .arg("ms-settings:startupapps")
+                        .spawn();
+                }
                 Action::ClearHistory => {
                     self.engine.send(Command::ClearHistory);
                     self.drawn_samples = u64::MAX;

@@ -6,7 +6,7 @@ One MSI with `Scope="perUserOrMachine"` ([research 05](../research/05-signing-an
 |---|---|---|
 | Admin | Not needed | Needed |
 | Location | `%LOCALAPPDATA%` | Program Files |
-| Autostart | `Run` key in HKCU | `Run` key in HKLM |
+| Autostart | `Run` key in HKCU, unless `AUTOSTART=0` ([ADR 0041](0041-start-at-sign-in-is-an-install-option.md)) | `Run` key in HKLM, unless `AUTOSTART=0` |
 | Companion service (M4, ADR 0008) | Not installed | Installed and started |
 | Interactive | Setup asks "Just me" or "Everyone" | |
 | Command line | `msiexec /i blinkengraphs.msi MSIINSTALLPERUSER=1 /qn` | `msiexec /i blinkengraphs.msi ALLUSERS=1 /qn` |

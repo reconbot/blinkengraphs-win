@@ -68,7 +68,8 @@ foreach ($i in 1..120) {
     if ($win.Current.BoundingRectangle.Width -lt 1) { continue }
     $n++
     $label = if ($finish) { 'finish' } elseif (Find $win 'Install just for you*') { 'scope' }
-             elseif (Find $win 'I accept the terms*') { 'welcome' } elseif (Enabled (Find $win 'Install')) { 'ready' }
+             elseif (Find $win 'I accept the terms*') { 'welcome' }
+             elseif (Find $win 'Start blinkengraphs at sign-in') { 'startup' } elseif (Enabled (Find $win 'Install')) { 'ready' }
              else { 'progress' }
     Shot $win ('installer-{0:d2}-{1}' -f $n, $label)
     Dump $win
@@ -94,4 +95,6 @@ if (-not $proc.WaitForExit(120000)) { Get-Content gui.log -Tail 40 -ErrorAction 
 if ($proc.ExitCode -ne 0) { Get-Content gui.log -Tail 60; throw "msiexec exited $($proc.ExitCode)" }
 $exe = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs-tray.exe"
 if (-not (Test-Path $exe)) { throw "GUI install did not create $exe" }
+$run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name blinkengraphs -ErrorAction SilentlyContinue
+if (-not $run) { throw 'the Startup page, left checked, wrote no Run value' }
 Write-Host "GUI install OK: $exe"
