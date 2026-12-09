@@ -178,6 +178,15 @@ impl Checked {
         self.at == 0 || now < self.at || now - self.at >= EVERY_SECS
     }
 
+    /// Takes in a check made at `at`. A failed one keeps the previous offer and says why.
+    pub fn record(&mut self, at: u64, result: Result<Option<Offer>, String>) {
+        self.at = at;
+        match result {
+            Ok(offer) => (self.offer, self.error) = (offer, None),
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// The offer, while it is still newer than `current`: after an update the old file
     /// names a version already installed.
     pub fn newer_than(&self, current: &str) -> Option<&Offer> {
@@ -213,6 +222,45 @@ pub fn dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn offer(version: &str) -> Offer {
+        Offer {
+            version: version.into(),
+            prerelease: false,
+            page: String::new(),
+            msi: format!("blinkengraphs-{version}-x64.msi"),
+            url: String::new(),
+            sha256: String::new(),
+            size: 0,
+        }
+    }
+
+    #[test]
+    fn a_check_just_made_replaces_the_offer_and_a_failed_one_keeps_it() {
+        let mut c = Checked {
+            at: 1,
+            offer: Some(offer("7.0.0")),
+            error: None,
+        };
+        c.record(2, Ok(Some(offer("7.1.0"))));
+        assert_eq!(
+            (c.at, c.offer.clone(), c.error.clone()),
+            (2, Some(offer("7.1.0")), None)
+        );
+        c.record(3, Err("offline".into()));
+        assert_eq!(
+            c.offer,
+            Some(offer("7.1.0")),
+            "a failed check keeps what was found"
+        );
+        assert_eq!(c.error.as_deref(), Some("offline"));
+        c.record(4, Ok(None));
+        assert_eq!(
+            (c.offer.clone(), c.error.clone()),
+            (None, None),
+            "nothing newer clears it"
+        );
+    }
 
     fn release(tag: &str, pre: bool, draft: bool, assets: &str) -> String {
         format!(
