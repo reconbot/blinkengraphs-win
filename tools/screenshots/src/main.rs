@@ -136,7 +136,15 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
     for (name, tab, range) in targets {
         // Settings fits whole under the GPU's 8192 px texture limit at 2x.
         let height = if tab == Tab::Settings { 3800.0 } else { 1080.0 };
-        let img = panel_image(name, tab, range, config::Config::default(), height, 2.0);
+        let img = panel_image(
+            name,
+            tab,
+            range,
+            config::Config::default(),
+            height,
+            2.0,
+            false,
+        );
         let suffix = if range == Range::Min1 {
             String::new()
         } else {
@@ -151,6 +159,22 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
             .caption;
         shots.push((file, format!("{tab:?} · {caption} · {range:?}")));
     }
+    let file = "panel-isp-loss-rules.png".to_string();
+    let config = config::Config::default();
+    let img = panel_image(
+        "isp-loss",
+        Tab::Overview,
+        Range::Min1,
+        config,
+        1400.0,
+        2.0,
+        true,
+    );
+    img.save(out.join(&file)).unwrap();
+    shots.push((
+        file,
+        "Overview · the Verdict unfolded into the rules it checked".into(),
+    ));
     for mode in [config::Mode::Dark, config::Mode::Light] {
         shots.push(themes(out, mode));
     }
@@ -185,6 +209,7 @@ fn themes(out: &std::path::Path, mode: config::Mode) -> (String, String) {
             config,
             h as f32,
             1.0,
+            false,
         );
         let (x, y) = (i as u32 % cols * w, i as u32 / cols * (label + h));
         image::imageops::overlay(
@@ -236,6 +261,7 @@ fn panel_image(
     mut config: config::Config,
     height: f32,
     pixels_per_point: f32,
+    walk_open: bool,
 ) -> image::RgbaImage {
     use panel::{Panel, View};
     let s = fixtures::all()
@@ -249,7 +275,7 @@ fn panel_image(
         links: &[],
         captive: None,
     };
-    let findings = engine::diagnose(&h, &config, &seen, NOW).unwrap_or_default();
+    let verdict = engine::diagnose(&h, &config, &seen, NOW).unwrap_or_default();
     let processes = fixtures::processes();
     // Documentation addresses (RFC 5737, RFC 3849), as the screenshots show no real network.
     let public = [
@@ -263,6 +289,7 @@ fn panel_image(
     let mut panel = Panel::default();
     panel.tab = tab;
     panel.range = range;
+    panel.walk_open = walk_open;
     let mut themed = false;
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(460.0, height))
@@ -277,7 +304,8 @@ fn panel_image(
             }
             let view = View {
                 history: &h,
-                findings: &findings,
+                findings: &verdict.findings,
+                walk: &verdict.walk,
                 diagnostics_off: false,
                 processes: &processes,
                 adapters: &adapters,

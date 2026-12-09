@@ -616,6 +616,7 @@ impl App {
         let view = View {
             history: &s.history,
             findings: &s.findings,
+            walk: &s.walk,
             diagnostics_off: s.diagnostics_off,
             processes: &s.processes,
             adapters: &s.adapters,
