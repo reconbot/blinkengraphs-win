@@ -42,6 +42,17 @@ impl Url {
             path: if path.is_empty() { "/" } else { path }.to_string(),
         })
     }
+
+    /// The host as a URL writes it: an IPv6 literal in brackets. WinHTTP fails to connect to
+    /// an unbracketed one, so .NET's WinHttpHandler brackets it too:
+    /// https://github.com/dotnet/runtime/blob/main/src/libraries/System.Net.Http.WinHttpHandler/src/System/Net/Http/WinHttpHandler.cs
+    pub fn server_name(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -64,6 +75,11 @@ mod tests {
         assert_eq!(u("http://example.com:8080/a?b").path, "/a?b");
         assert_eq!(u("https://[2606:4700::1111]:8443/").host, "2606:4700::1111");
         assert_eq!(u("https://[2606:4700::1111]:8443/").port, 8443);
+        assert_eq!(
+            u("https://[2606:4700::1111]/").server_name(),
+            "[2606:4700::1111]"
+        );
+        assert_eq!(u("https://1.1.1.1/").server_name(), "1.1.1.1");
         assert_eq!(Url::parse("ftp://x"), None);
         assert_eq!(Url::parse("https://"), None);
         assert_eq!(Url::parse("https://x:0"), None);

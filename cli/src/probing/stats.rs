@@ -317,10 +317,13 @@ impl Host {
         self.stats.add(r.rtt_ms);
         let path = r.path.as_deref().unwrap_or_default();
         // The path ends at the first TTL the host itself answered; later TTLs only repeat it.
-        let len = path
-            .iter()
-            .position(|h| h.is_some_and(|h| h.reached))
-            .map_or(path.len(), |i| i + 1);
+        let reached = path.iter().position(|h| h.is_some_and(|h| h.reached));
+        let len = reached.map_or(path.len(), |i| i + 1);
+        // A round whose nearer replies were lost reaches the host further out; once it answers
+        // nearer again, the rows past it are gone (spec `rules/hop-trace.md`).
+        if reached.is_some() {
+            self.hops.truncate(len);
+        }
         // Trailing silence past the last router that answered is no path at all.
         let len = path[..len]
             .iter()
@@ -450,6 +453,23 @@ mod tests {
         assert_eq!(h.hops[1].stats.lost, 1);
         assert_eq!(h.hops[2].stats.last, Some(9.0));
         assert_eq!(h.stats.sent, 1);
+    }
+
+    #[test]
+    fn hops_past_the_host_go_once_it_answers_nearer() {
+        let mut h = Host::new("x", Kind::Icmp);
+        let mut far = vec![hop(1, 1.0, false), None, None, None];
+        far.push(hop(5, 9.0, true));
+        let near = vec![hop(1, 1.0, false), hop(2, 9.0, true)];
+        for path in [far, near] {
+            let r = Reply {
+                rtt_ms: Some(9.0),
+                path: Some(path),
+                ..Default::default()
+            };
+            h.record(0.0, 60.0, &r);
+        }
+        assert_eq!(h.hops.len(), 2);
     }
 
     #[test]

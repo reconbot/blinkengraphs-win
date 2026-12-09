@@ -897,7 +897,7 @@ pub fn http(url: &crate::http::Url, timeout: Duration) -> Sent<crate::transport:
     let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (agent, host, verb, path) = (
         w(concat!("blinkengraphs/", env!("CARGO_PKG_VERSION"))),
-        w(&url.host),
+        w(&url.server_name()),
         w("HEAD"),
         w(&url.path),
     );

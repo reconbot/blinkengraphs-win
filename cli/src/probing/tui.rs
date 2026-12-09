@@ -501,14 +501,7 @@ pub fn run(
         }
     })();
     ratatui::restore();
-    r.map_err(|e| e.to_string())?;
-    // What was on screen stays readable after the alternate screen goes.
-    let hosts: Vec<Host> = st.hosts.into_iter().map(|(_, h)| h).collect();
-    print!(
-        "{}",
-        super::report(&hosts, &st.columns, st.view != View::Graph)
-    );
-    Ok(())
+    r.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
