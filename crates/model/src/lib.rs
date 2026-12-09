@@ -124,8 +124,6 @@ pub enum Metric {
     /// The non-idle share of all logical CPUs (spec `CONTEXT.md`, Metric).
     #[serde(alias = "CpuTotal")]
     CpuBusy,
-    CpuKernel,
-    CpuQueue,
     MemCommit,
     MemPhysical,
     /// Bytes read from disk into memory per second.
@@ -153,10 +151,8 @@ pub enum Unit {
 }
 
 impl Metric {
-    pub const ALL: [Metric; 14] = [
+    pub const ALL: [Metric; 12] = [
         Metric::CpuBusy,
-        Metric::CpuKernel,
-        Metric::CpuQueue,
         Metric::MemCommit,
         Metric::MemPhysical,
         Metric::MemPageIns,
@@ -173,7 +169,7 @@ impl Metric {
     pub fn section(self) -> Section {
         use Metric::*;
         match self {
-            CpuBusy | CpuKernel | CpuQueue => Section::Cpu,
+            CpuBusy => Section::Cpu,
             MemCommit | MemPhysical | MemPageIns => Section::Memory,
             NetDown | NetUp | NetErrors => Section::Network,
             DiskBusy | DiskRead | DiskWrite | DiskResponse | DiskQueue => Section::Disk,
@@ -184,8 +180,6 @@ impl Metric {
         use Metric::*;
         match self {
             CpuBusy => "Busy",
-            CpuKernel => "Kernel",
-            CpuQueue => "Run queue",
             MemCommit => "Commit charge",
             MemPhysical => "Physical in use",
             MemPageIns => "Paging in",
@@ -205,8 +199,6 @@ impl Metric {
         use Metric::*;
         match self {
             CpuBusy | DiskBusy => "busy",
-            CpuKernel => "kernel",
-            CpuQueue => "run_queue",
             MemCommit => "commit",
             MemPhysical => "physical",
             MemPageIns => "page_ins",
@@ -234,11 +226,11 @@ impl Metric {
     pub fn unit(self) -> Unit {
         use Metric::*;
         match self {
-            CpuBusy | CpuKernel | MemCommit | MemPhysical | DiskBusy => Unit::Percent,
+            CpuBusy | MemCommit | MemPhysical | DiskBusy => Unit::Percent,
             NetDown | NetUp | DiskRead | DiskWrite | MemPageIns => Unit::BytesPerSec,
             NetErrors => Unit::PerSec,
             DiskResponse => Unit::Millis,
-            CpuQueue | DiskQueue => Unit::Count,
+            DiskQueue => Unit::Count,
         }
     }
 }

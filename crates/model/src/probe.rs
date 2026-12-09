@@ -222,6 +222,12 @@ impl Probe {
         self.target.to_string()
     }
 
+    /// How a Verdict headline names it: its URL, without the `via` every Diagnostics member
+    /// shares (spec `rules/verdict.md`, Roles).
+    pub fn named(&self) -> String {
+        self.with_via(None).to_string()
+    }
+
     /// The port it connects to, for schemes that connect.
     pub fn port(&self) -> Option<u16> {
         match &self.scheme {

@@ -887,6 +887,13 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_series_the_probe_no_longer_yields_is_dropped() {
+        let mut r = Row::new("cpu://".parse().unwrap());
+        r.options.meter = Some(vec!["kernel".into(), "busy".into(), "run_queue".into()]);
+        assert_eq!(r.meter(), vec![Series::Metric(model::Metric::CpuBusy)]);
+    }
+
     fn url(s: &str) -> Probe {
         s.parse().unwrap()
     }

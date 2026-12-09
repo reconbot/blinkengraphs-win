@@ -11,10 +11,8 @@ use windows_sys::Win32::System::Performance::{
 };
 
 // English paths so they resolve on every display language.
-const COUNTERS: [(Metric, &str); 10] = [
+const COUNTERS: [(Metric, &str); 8] = [
     (Metric::CpuBusy, r"\Processor(_Total)\% Processor Time"),
-    (Metric::CpuKernel, r"\Processor(_Total)\% Privileged Time"),
-    (Metric::CpuQueue, r"\System\Processor Queue Length"),
     (Metric::MemCommit, r"\Memory\% Committed Bytes In Use"),
     (Metric::MemPageIns, r"\Memory\Pages Input/sec"),
     (Metric::DiskBusy, r"\PhysicalDisk(_Total)\% Idle Time"),

@@ -287,11 +287,7 @@ pub fn detail(section: Section, h: &History, config: &Config, now: u64) -> Strin
     let s = h.last_sample();
     let get = |m| s.map(|s| s.get(m)).unwrap_or(0.0);
     match section {
-        Section::Cpu => format!(
-            "CPU {:.0}%  kernel {:.0}%",
-            get(Metric::CpuBusy),
-            get(Metric::CpuKernel)
-        ),
+        Section::Cpu => format!("CPU {:.0}%", get(Metric::CpuBusy)),
         Section::Memory => format!(
             "Commit {:.0}%  RAM {:.0}%  paging in {}/s",
             get(Metric::MemCommit),
