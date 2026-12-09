@@ -157,6 +157,18 @@ pub struct Panel {
     pub pinned: bool,
     /// The Verdict's rule walk is unfolded under it.
     pub walk_open: bool,
+    /// What a rule clicked in the walk reads, flashed where its tab shows it.
+    focus: Option<Focus>,
+}
+
+/// How long the data of a rule clicked in the walk stays lit.
+const FLASH_S: f64 = 1.5;
+
+struct Focus {
+    reads: Vec<verdict::Source>,
+    at: f64,
+    /// Scrolled to the first thing lit; drawing takes `&self`, so a Cell.
+    scrolled: std::cell::Cell<bool>,
 }
 
 /// Impact ranks by CPU, memory and disk together, each as a share of the busiest process listed.
@@ -181,6 +193,7 @@ impl Default for Panel {
             held: Vec::new(),
             pinned: false,
             walk_open: false,
+            focus: None,
         }
     }
 }
@@ -293,8 +306,18 @@ impl Panel {
             let lower = hold(&mut self.held, view.findings, now);
             match verdict_banner(ui, view, &lower, self.walk_open) {
                 Some(Banner::Toggle) => self.walk_open = !self.walk_open,
-                Some(Banner::Go(tab)) => self.tab = tab,
+                Some(Banner::Go(reads)) => {
+                    self.tab = tab_of(&reads);
+                    self.focus = Some(Focus {
+                        reads,
+                        at: now,
+                        scrolled: Default::default(),
+                    });
+                }
                 None => {}
+            }
+            if self.focus.as_ref().is_some_and(|f| now - f.at >= FLASH_S) {
+                self.focus = None;
             }
         }
         if let Some(e) = view.config_error {
@@ -386,6 +409,9 @@ impl Panel {
                         self.section_card(ui, view, *section, plotted, s);
                         natural[i] = ui.cursor().top() - top;
                     });
+                    if self.focused_section(*section) {
+                        self.flash(&cols[i], r);
+                    }
                     cards.push((*section, r));
                 }
             });
@@ -546,8 +572,11 @@ impl Panel {
                 if view.history.denied_on(l.as_ref(), p, view.now) {
                     // The dot is in the text, so a line never breaks between them.
                     let text = format!("●  {name}  not sent");
-                    ui.label(RichText::new(text).small().color(theme::text_weak()))
+                    let r = ui.label(RichText::new(text).small().color(theme::text_weak()))
                         .on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
+                    if self.focused_probe(p) {
+                        self.flash(ui, r.rect);
+                    }
                     continue;
                 }
                 // A p50 readout is the plain RTT, so it goes unnamed (spec `rules/probe-stats.md`).
@@ -566,7 +595,14 @@ impl Panel {
                         .map(|j| format!("  ±{j:.0}"))
                         .unwrap_or_default(),
                 );
-                ui.label(RichText::new(text).small().color(theme::probe(p, config.line_slot(p))));
+                let r = ui.label(
+                    RichText::new(text)
+                        .small()
+                        .color(theme::probe(p, config.line_slot(p))),
+                );
+                if self.focused_probe(p) {
+                    self.flash(ui, r.rect);
+                }
             }
         });
         let dns: Vec<Probe> = probes
@@ -591,7 +627,10 @@ impl Panel {
                             .unwrap_or("—".into()),
                         sum.loss * 100.0
                     );
-                    ui.label(RichText::new(text).small().color(theme::text_weak()));
+                    let r = ui.label(RichText::new(text).small().color(theme::text_weak()));
+                    if self.focused_probe(p) {
+                        self.flash(ui, r.rect);
+                    }
                 }
             });
         }
@@ -683,9 +722,12 @@ impl Panel {
         let throughput = metrics(&config.graph(Section::Network));
         if !throughput.is_empty() {
             let s = view.history.last_sample();
-            card(ui, Section::Network, |ui| {
+            let r = card(ui, Section::Network, |ui| {
                 self.section_card(ui, view, Section::Network, &throughput, s)
             });
+            if self.focused_section(Section::Network) {
+                self.flash(ui, r);
+            }
         }
         for (trace, name) in config.traces() {
             ui.add_space(8.0);
@@ -757,6 +799,48 @@ impl Panel {
                     || view.history.denied_on(l.link.as_ref(), &l.probe, view.now)
             })
             .collect()
+    }
+
+    /// Whether the rule clicked last reads `p`.
+    fn focused_probe(&self, p: &Probe) -> bool {
+        self.focus.as_ref().is_some_and(|f| {
+            f.reads
+                .iter()
+                .any(|r| matches!(r, verdict::Source::Probe(q) if q == p))
+        })
+    }
+
+    /// Whether the rule clicked last reads a Metric of `section`.
+    fn focused_section(&self, section: Section) -> bool {
+        self.focus.as_ref().is_some_and(|f| {
+            f.reads
+                .iter()
+                .any(|r| matches!(r, verdict::Source::Metric(m) if m.section() == section))
+        })
+    }
+
+    /// Lights `rect`, fading over `FLASH_S`, and scrolls the first one lit into view.
+    fn flash(&self, ui: &Ui, rect: egui::Rect) {
+        let Some(f) = &self.focus else { return };
+        let age = ui.input(|i| i.time) - f.at;
+        if !(0.0..FLASH_S).contains(&age) {
+            return;
+        }
+        if !f.scrolled.replace(true) {
+            ui.scroll_to_rect(rect, Some(Align::Center));
+        }
+        let a = (1.0 - age / FLASH_S) as f32;
+        let c = ui.visuals().selection.bg_fill;
+        let r = rect.expand(3.0);
+        let p = ui.painter();
+        p.rect_filled(r, theme::radius(), c.gamma_multiply(0.18 * a));
+        p.rect_stroke(
+            r,
+            theme::radius(),
+            egui::Stroke::new(2.0, c.gamma_multiply(a)),
+            egui::StrokeKind::Outside,
+        );
+        ui.ctx().request_repaint();
     }
 
     fn points(&self, view: &View, keys: &[Key]) -> Vec<Point> {
@@ -1033,8 +1117,8 @@ fn hold(held: &mut Vec<Held>, findings: &[Finding], now: f64) -> Vec<(String, Se
 enum Banner {
     /// The headline: fold or unfold the rule walk.
     Toggle,
-    /// A rule: show the tab with its data.
-    Go(Tab),
+    /// A rule: show its data, which it reads from these.
+    Go(Vec<verdict::Source>),
 }
 
 /// The top Finding, the lower ones, and when `open` the rule walk.
@@ -1107,8 +1191,8 @@ fn verdict_banner(
             }
             if open {
                 ui.add_space(6.0);
-                if let Some(tab) = rule_walk(ui, view) {
-                    clicked = Some(Banner::Go(tab));
+                if let Some(reads) = rule_walk(ui, view) {
+                    clicked = Some(Banner::Go(reads));
                 }
             }
         });
@@ -1117,8 +1201,8 @@ fn verdict_banner(
 
 /// Each rule in the order the Verdict checks it, with the numbers it compared and a sparkline
 /// of what it read over the stats window. A click on a rule asks for the tab with its data.
-fn rule_walk(ui: &mut Ui, view: &View) -> Option<Tab> {
-    use verdict::{Outcome, Source};
+fn rule_walk(ui: &mut Ui, view: &View) -> Option<Vec<verdict::Source>> {
+    use verdict::Outcome;
     ui.label(
         RichText::new("The rules in the order the Verdict checks them:")
             .small()
@@ -1162,11 +1246,10 @@ fn rule_walk(ui: &mut Ui, view: &View) -> Option<Tab> {
                 );
             });
         });
-        let tab = match s.reads.first() {
-            Some(Source::Probe(_)) => Tab::Network,
-            Some(Source::Metric(_)) => Tab::System,
-            None => continue,
-        };
+        if s.reads.is_empty() {
+            continue;
+        }
+        let tab = tab_of(&s.reads);
         let r = ui
             .interact(
                 row.response.rect,
@@ -1177,10 +1260,18 @@ fn rule_walk(ui: &mut Ui, view: &View) -> Option<Tab> {
         let label = format!("{}: show on the {tab:?} tab", s.check);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &label));
         if r.clicked() {
-            go = Some(tab);
+            go = Some(s.reads.clone());
         }
     }
     go
+}
+
+/// The tab showing what a rule reads: Probes and throughput on Network, the rest on System.
+fn tab_of(reads: &[verdict::Source]) -> Tab {
+    match reads.first() {
+        Some(verdict::Source::Metric(m)) if m.section() != Section::Network => Tab::System,
+        _ => Tab::Network,
+    }
 }
 
 /// The stats window of each read series, one column a second, ending where every Round has
@@ -2058,10 +2149,13 @@ mod tests {
             harness.run();
             harness.get_by_label("Gateway reachable");
             harness.get_by_label("CPU: show on the System tab").click();
-            harness.run();
+            // The CPU card flashes, so the frames never settle.
+            harness.run_steps(2);
         }
         assert_eq!(panel.tab, Tab::System);
         assert!(panel.walk_open);
+        assert!(panel.focused_section(Section::Cpu));
+        assert!(!panel.focused_section(Section::Memory));
     }
 
     #[test]
