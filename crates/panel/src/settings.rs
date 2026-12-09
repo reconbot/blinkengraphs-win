@@ -15,6 +15,50 @@ pub struct Asked {
     /// Open Windows Settings' Startup apps page.
     pub startup_apps: bool,
     pub quit: bool,
+    /// Ask GitHub for the newest release now.
+    pub check_update: bool,
+    pub install_update: bool,
+    pub release_notes: bool,
+}
+
+/// The running version, a check-now button, and the release it found, to install.
+pub(crate) fn updates(ui: &mut Ui, view: &View, asked: &mut Asked) {
+    ui.horizontal(|ui| {
+        ui.label(version());
+        if !view.updates_managed && !view.update_busy {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("⟳ Check now")
+                    .on_hover_text("Ask GitHub for the newest release")
+                    .clicked()
+                {
+                    asked.check_update = true;
+                }
+            });
+        }
+    });
+    if let Some(offer) = view.update {
+        ui.horizontal(|ui| {
+            let what = if offer.prerelease {
+                "prerelease"
+            } else {
+                "release"
+            };
+            ui.label(format!("{} is available ({what}).", offer.version));
+            if !view.update_busy {
+                if ui.button("Update").clicked() {
+                    asked.install_update = true;
+                }
+                if ui.link("Release notes").clicked() {
+                    asked.release_notes = true;
+                }
+            }
+        });
+    }
+    if let Some(s) = view.update_status {
+        ui.label(RichText::new(s).small().weak());
+    }
+    ui.add_space(GAP);
 }
 
 /// Starting at sign-in is Windows' own switch over the installer's Run value (ADR 0041).
@@ -221,6 +265,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
     });
     group(ui, "Startup", |ui| startup(ui, asked));
     group(ui, "Updates", |ui| {
+        updates(ui, view, asked);
         ui.add_enabled_ui(!view.updates_managed, |ui| {
             let mut check = config.updates.check && !view.updates_managed;
             ui.checkbox(&mut check, "Check GitHub for a newer release daily");
@@ -269,9 +314,6 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
         {
             asked.quit = true;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(version()).small().weak());
-        });
     });
     ui.add_space(GAP * 2.0);
 

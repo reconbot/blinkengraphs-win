@@ -587,7 +587,10 @@ impl App {
         self.redraw_icons();
         if self.visible {
             let focused = ctx.input(|i| i.viewport().focused);
-            if focused == Some(false) && self.shown_at.elapsed() > Duration::from_millis(400) {
+            if focused == Some(false)
+                && !self.panel.pinned
+                && self.shown_at.elapsed() > Duration::from_millis(400)
+            {
                 self.hide(ctx);
             } else {
                 ctx.request_repaint_after(Duration::from_secs(1));
@@ -624,7 +627,8 @@ impl App {
             notice: notice.as_deref(),
             update: offer
                 .as_ref()
-                .filter(|_| self.config.updates.check && !update::managed()),
+                // A Check now finds a release with the daily check off, too.
+                .filter(|_| !update::managed()),
             updates_managed: update::managed(),
             update_status: update_status.as_deref(),
             update_busy,
@@ -643,6 +647,11 @@ impl App {
                     let _ = self.config_changed(ui.ctx(), dragged);
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
+                Action::CheckUpdate => check_update(
+                    self.config.updates.prereleases,
+                    self.updates.clone(),
+                    ui.ctx().clone(),
+                ),
                 Action::InstallUpdate => install_update(
                     self.config.updates.prereleases,
                     self.updates.clone(),
@@ -789,36 +798,65 @@ fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
 /// Asks GitHub for the newest release first, since the offer shown may be a day old and
 /// superseded, then, off the UI thread, downloads and checks it and hands it to Windows
 /// Installer, which closes this tray and starts the new one.
-fn install_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
-    let say = {
-        let state = state.clone();
-        move |status: String, busy: bool| {
-            let mut u = state.lock().unwrap();
-            (u.status, u.busy) = (Some(status), busy);
-            ctx.request_repaint();
-        }
+/// Reports progress into the Panel's update status.
+fn reporter(state: &Arc<Mutex<Updates>>, ctx: egui::Context) -> impl Fn(String, bool) + use<> {
+    let state = state.clone();
+    move |status: String, busy: bool| {
+        let mut u = state.lock().unwrap();
+        (u.status, u.busy) = (Some(status), busy);
+        ctx.request_repaint();
+    }
+}
+
+/// Asks GitHub for the newest release and records it, which offers it. `Err` is what to say.
+fn check_newest(
+    prereleases: bool,
+    state: &Arc<Mutex<Updates>>,
+) -> Result<Option<update::Offer>, String> {
+    let found = update::win::check(model::VERSION, prereleases);
+    let failed = found.as_ref().err().cloned();
+    let offer = {
+        let mut u = state.lock().unwrap();
+        u.checked.record(model::now(), found);
+        let _ = u.checked.save();
+        u.checked.offer.clone()
     };
+    match failed {
+        Some(e) => Err(format!("Couldn't check for the newest release: {e}")),
+        None => Ok(offer),
+    }
+}
+
+/// Check now: offers a newer release without installing it.
+fn check_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
+    let say = reporter(&state, ctx);
+    say("Checking for the newest release…".into(), true);
+    std::thread::spawn(move || match check_newest(prereleases, &state) {
+        Err(e) => say(e, false),
+        Ok(None) => say(
+            format!("blinkengraphs {} is the newest.", model::VERSION),
+            false,
+        ),
+        Ok(Some(_)) => {
+            let mut u = state.lock().unwrap();
+            (u.status, u.busy) = (None, false);
+        }
+    });
+}
+
+fn install_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
+    let say = reporter(&state, ctx);
     say("Checking for the newest release…".into(), true);
     std::thread::spawn(move || {
-        let found = update::win::check(model::VERSION, prereleases);
-        let failed = found.as_ref().err().cloned();
-        let offer = {
-            let mut u = state.lock().unwrap();
-            u.checked.record(model::now(), found);
-            let _ = u.checked.save();
-            u.checked.offer.clone()
-        };
-        if let Some(e) = failed {
-            return say(
-                format!("Update failed: couldn't check for the newest release: {e}"),
-                false,
-            );
-        }
-        let Some(offer) = offer else {
-            return say(
-                format!("blinkengraphs {} is the newest.", model::VERSION),
-                false,
-            );
+        let offer = match check_newest(prereleases, &state) {
+            Err(e) => return say(format!("Update failed: {e}"), false),
+            Ok(None) => {
+                return say(
+                    format!("blinkengraphs {} is the newest.", model::VERSION),
+                    false,
+                );
+            }
+            Ok(Some(offer)) => offer,
         };
         say(format!("Downloading {}…", offer.msi), true);
         let r = update::win::scope()
