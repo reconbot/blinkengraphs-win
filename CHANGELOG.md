@@ -1,5 +1,22 @@
 # Changelog
 
+## [7.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.1.0...v7.2.0) (2026-12-09)
+
+
+### Features
+
+* a rule clicked in the Verdict scrolls to its data and flashes it ([#123](https://github.com/reconbot/blinkengraphs-win/issues/123)) ([c9797fd](https://github.com/reconbot/blinkengraphs-win/commit/c9797fd4fa04e12681b757cc582b80c2e8730e80))
+* adopt spec 11.0.0: Verdict headlines name the URL; CPU reports busy only ([#121](https://github.com/reconbot/blinkengraphs-win/issues/121)) ([75cd7a6](https://github.com/reconbot/blinkengraphs-win/commit/75cd7a66b365af6323e6e3f60a60b82debac2594))
+* click the Verdict to see the rules it checked ([#122](https://github.com/reconbot/blinkengraphs-win/issues/122)) ([f0deba7](https://github.com/reconbot/blinkengraphs-win/commit/f0deba7c900626acd519cafd95e398d56a407519))
+* Panel cards line up in rows; throughput names its Link; Public Address refresh and copy; taskbar click reopens where it was ([#117](https://github.com/reconbot/blinkengraphs-win/issues/117)) ([7ad1b90](https://github.com/reconbot/blinkengraphs-win/commit/7ad1b90e4a46f18fdff3965acd5a9744c11aa693))
+* pin the Panel open; Updates live in Settings with Check now; lower Verdict lines stay readable ([#120](https://github.com/reconbot/blinkengraphs-win/issues/120)) ([2e10f8a](https://github.com/reconbot/blinkengraphs-win/commit/2e10f8a246ebc1b44fc255bfcd294f1170a5b853))
+
+
+### Bug Fixes
+
+* HTTPS Probes reach IPv6 literals; probe exits quietly; hops end at the host; tray names itself in Startup apps ([#119](https://github.com/reconbot/blinkengraphs-win/issues/119)) ([d9b6593](https://github.com/reconbot/blinkengraphs-win/commit/d9b6593fab0853e028ec11f6192368a17b5f2610))
+* the Update button checks for the newest release before installing ([#116](https://github.com/reconbot/blinkengraphs-win/issues/116)) ([7f6b12d](https://github.com/reconbot/blinkengraphs-win/commit/7f6b12d6e64219b2242bd7afeec4e3e82a6a02d1))
+
 ## [7.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.0.0...v7.1.0) (2026-12-09)
 
 
