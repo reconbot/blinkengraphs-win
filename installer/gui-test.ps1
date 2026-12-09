@@ -44,7 +44,7 @@ function Dump($win) {
 function Shot($win, [string]$name) {
   $r = $win.Current.BoundingRectangle
   # The progress page can close between finding the window and reading its size.
-  if ($r.Width -lt 1 -or $r.Height -lt 1) { Write-Host "skip screenshot $name: window gone"; return }
+  if ($r.Width -lt 1 -or $r.Height -lt 1) { Write-Host "skip screenshot ${name}: window gone"; return }
   $bmp = New-Object System.Drawing.Bitmap ([int]$r.Width), ([int]$r.Height)
   [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen([int]$r.X, [int]$r.Y, 0, 0, $bmp.Size)
   $bmp.Save((Join-Path $Out "$name.png"))
