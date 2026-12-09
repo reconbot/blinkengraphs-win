@@ -29,7 +29,7 @@ pub fn from_pdh(metric: Metric, raw: f64) -> f64 {
         Metric::DiskResponse => (raw * 1000.0).max(0.0),
         // `\Memory\Pages Input/sec` counts pages; Windows pages are 4 KiB on x64 and ARM64.
         Metric::MemPageIns => (raw * 4096.0).max(0.0),
-        Metric::CpuBusy | Metric::CpuKernel | Metric::MemCommit => raw.clamp(0.0, 100.0),
+        Metric::CpuBusy | Metric::MemCommit => raw.clamp(0.0, 100.0),
         _ => raw.max(0.0),
     }
 }
@@ -288,7 +288,7 @@ mod tests {
         assert_eq!(from_pdh(Metric::DiskResponse, 0.004), 4.0);
         assert_eq!(from_pdh(Metric::CpuBusy, 100.5), 100.0);
         assert_eq!(from_pdh(Metric::DiskRead, f64::NAN), 0.0);
-        assert_eq!(from_pdh(Metric::CpuQueue, 3.0), 3.0);
+        assert_eq!(from_pdh(Metric::DiskQueue, 3.0), 3.0);
     }
 
     #[test]

@@ -104,15 +104,21 @@ fn watch_public(
     let d = config::defaults::get().public_address;
     let t = Duration::from_secs(5);
     let mut due = [std::time::Instant::now(); 2];
+    // A refresh asked for while the path is down, as it often is just after a Link change,
+    // waits for the path rather than being dropped.
+    let mut pending = [false; 2];
     loop {
         let now = std::time::Instant::now();
-        let force = refresh.swap(false, Ordering::Relaxed);
+        if refresh.swap(false, Ordering::Relaxed) {
+            pending = [true; 2];
+        }
         let every = *every.lock().unwrap();
         for (i, v6) in [false, true].into_iter().enumerate() {
             let Some(e) = every[i] else { continue };
-            if !(force || now >= due[i]) || !probe::path_up() {
+            if !(pending[i] || now >= due[i]) || !probe::path_up() {
                 continue;
             }
+            pending[i] = false;
             due[i] = now + e;
             let url = if v6 {
                 &d.https_url_ipv6

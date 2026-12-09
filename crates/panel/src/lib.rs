@@ -25,7 +25,6 @@ pub struct View<'a> {
     pub elevated: bool,
     pub config_error: Option<&'a str>,
     /// Said once after the config was replaced, such as on an upgrade.
-    pub config_notice: Option<&'a str>,
     /// Status of the last history export.
     pub notice: Option<&'a str>,
     /// A newer release the tray found, and what installing it is doing (ADR 0028).
@@ -44,12 +43,16 @@ pub enum Action {
     ExportHistory,
     /// Forget all recorded history; the user confirmed it.
     ClearHistory,
+    /// Ask GitHub for the newest release, and offer it.
+    CheckUpdate,
     /// Download, check and install the offered release; the user clicked Update.
     InstallUpdate,
     /// Open the offered release's page.
     ReleaseNotes,
     /// Open Windows Settings' Startup apps page.
     StartupApps,
+    /// Look up the Public Address again now.
+    RefreshPublic,
     Quit,
 }
 
@@ -60,6 +63,25 @@ pub enum Tab {
     System,
     Network,
     Settings,
+}
+
+/// What a click on the Strip or a tray icon, or the hotkey, does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Click {
+    /// Show the Panel on the tab it was closed on.
+    Reopen,
+    GoToOverview,
+    Close,
+}
+
+/// Closed, the Panel reopens where it was; open elsewhere, it goes to Overview; open on
+/// Overview, it closes.
+pub fn click(visible: bool, tab: Tab) -> Click {
+    match (visible, tab) {
+        (false, _) => Click::Reopen,
+        (true, Tab::Overview) => Click::Close,
+        (true, _) => Click::GoToOverview,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,6 +149,10 @@ pub struct Panel {
     pub link: Option<LinkId>,
     /// The Theme hovered in Settings this frame, which the taskbar draws too.
     pub previewing: Option<palette::Preset>,
+    /// The Verdict's lower lines, each held until `HOLD_S` after it was last true.
+    held: Vec<Held>,
+    /// Stays open when another window takes focus; the pin in the corner toggles it.
+    pub pinned: bool,
 }
 
 /// Impact ranks by CPU, memory and disk together, each as a share of the busiest process listed.
@@ -148,6 +174,8 @@ impl Default for Panel {
             graph_aggregate: config::defaults::get().graph_aggregate,
             link: None,
             previewing: None,
+            held: Vec::new(),
+            pinned: false,
         }
     }
 }
@@ -179,8 +207,10 @@ impl Panel {
         egui::CentralPanel::default()
             .frame(theme::window_frame())
             .show(ui, |ui| {
-                self.header(ui, view, &mut actions);
+                self.header(ui, view);
                 ui.add_space(8.0);
+                // egui's default bar floats over the content's right edge, covering it.
+                ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
                 let mut scroll = egui::ScrollArea::vertical()
                     .id_salt(self.tab)
                     .auto_shrink(false);
@@ -190,7 +220,7 @@ impl Panel {
                 scroll.show(ui, |ui| match self.tab {
                     Tab::Overview => self.overview(ui, view, config),
                     Tab::System => self.system(ui, view, config),
-                    Tab::Network => self.network(ui, view, config),
+                    Tab::Network => self.network(ui, view, config, &mut actions),
                     Tab::Settings => {
                         let mut asked = settings::Asked::default();
                         if settings::show(ui, config, view, &mut asked) {
@@ -208,13 +238,22 @@ impl Panel {
                         if asked.quit {
                             actions.push(Action::Quit);
                         }
+                        if asked.check_update {
+                            actions.push(Action::CheckUpdate);
+                        }
+                        if asked.install_update {
+                            actions.push(Action::InstallUpdate);
+                        }
+                        if asked.release_notes {
+                            actions.push(Action::ReleaseNotes);
+                        }
                     }
                 });
             });
         actions
     }
 
-    fn header(&mut self, ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
+    fn header(&mut self, ui: &mut Ui, view: &View) {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("blinkengraphs")
@@ -222,6 +261,11 @@ impl Panel {
                     .size(theme::text_size(15.0)),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Room for the pin without running the tabs into the title.
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if pin(ui, self.pinned).clicked() {
+                    self.pinned = !self.pinned;
+                }
                 for (tab, label) in [
                     (Tab::Settings, "Settings"),
                     (Tab::Network, "Network"),
@@ -235,13 +279,14 @@ impl Panel {
             });
         });
         ui.add_space(6.0);
-        if view.diagnostics_off {
-            ui.label(RichText::new("Diagnostics off").color(theme::text_weak()));
-        }
-        verdict_banner(ui, view.findings);
-        update_banner(ui, view, actions);
-        if let Some(n) = view.config_notice {
-            ui.label(RichText::new(n).small().color(theme::text_weak()));
+        // Settings is for changing things, not reading them.
+        if self.tab != Tab::Settings {
+            if view.diagnostics_off {
+                ui.label(RichText::new("Diagnostics off").color(theme::text_weak()));
+            }
+            let now = ui.input(|i| i.time);
+            let lower = hold(&mut self.held, view.findings, now);
+            verdict_banner(ui, view.findings, &lower);
         }
         if let Some(e) = view.config_error {
             ui.colored_label(theme::warn(), format!("Config not loaded: {e}"));
@@ -269,11 +314,12 @@ impl Panel {
             ui,
             view,
             config,
+            // System's three first, in System's order, so they don't move between the tabs.
             &[
                 Section::Cpu,
                 Section::Memory,
-                Section::Network,
                 Section::Disk,
+                Section::Network,
             ],
         );
         let ping = drawn(&config.graph(Section::Latency));
@@ -299,8 +345,8 @@ impl Panel {
         processes(ui, view.processes, &mut self.sort);
     }
 
-    /// Section cards in two independent columns, so a short card doesn't leave a gap beside a
-    /// tall one. A Section with no Metric picked for the Panel is left out.
+    /// Section cards two to a row, each row as tall as its taller card, so cards line up across
+    /// and down. A Section with no Metric picked for the Panel is left out.
     fn section_cards(
         &self,
         ui: &mut Ui,
@@ -318,16 +364,28 @@ impl Panel {
         if shown.is_empty() {
             return cards;
         }
-        ui.columns(2, |cols| {
-            for (i, (section, plotted)) in shown.iter().enumerate() {
-                let col = &mut cols[i % 2];
-                let r = card(col, *section, |ui| {
-                    self.section_card(ui, view, *section, plotted, s)
-                });
-                cards.push((*section, r));
-                col.add_space(8.0);
+        for (row, pair) in shown.chunks(2).enumerate() {
+            // Each card's own height last frame; the row is drawn at the taller of them.
+            let id = ui.scope_id().with(("card-row", row));
+            let last: [f32; 2] = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let mut natural = [0.0; 2];
+            ui.columns(2, |cols| {
+                for (i, (section, plotted)) in pair.iter().enumerate() {
+                    let r = card(&mut cols[i], *section, |ui| {
+                        let top = ui.cursor().top();
+                        ui.set_min_height(last[0].max(last[1]));
+                        self.section_card(ui, view, *section, plotted, s);
+                        natural[i] = ui.cursor().top() - top;
+                    });
+                    cards.push((*section, r));
+                }
+            });
+            if natural != last {
+                ui.data_mut(|d| d.insert_temp(id, natural));
+                ui.ctx().request_repaint();
             }
-        });
+            ui.add_space(8.0);
+        }
         cards
     }
 
@@ -343,7 +401,7 @@ impl Panel {
         let duplex = plotted.contains(&Metric::NetDown) && plotted.contains(&Metric::NetUp);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(section.label())
+                RichText::new(card_title(view, section))
                     .color(accent(section))
                     .strong(),
             );
@@ -393,6 +451,8 @@ impl Panel {
             self.window(view),
         );
         ui.horizontal_wrapped(|ui| {
+            // An item moves whole to the next line rather than breaking inside.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for m in Metric::ALL
                 .iter()
                 .filter(|m| m.section() == section && !plotted.contains(m))
@@ -464,6 +524,7 @@ impl Panel {
             self.window(view),
         );
         ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for line in &lines {
                 let (l, p) = (&line.link, &line.probe);
                 let name = line_name(config, p, line.named.as_ref(), view.links);
@@ -474,8 +535,8 @@ impl Panel {
                 let st = view.history.now_on(l.as_ref(), p, view.now);
                 // Refused by the OS, as a VPN's firewall refuses other adapters: not a loss.
                 if view.history.denied_on(l.as_ref(), p, view.now) {
-                    let text = format!("{name}  not sent");
-                    dot(ui, theme::probe(p, config.line_slot(p)), 3.5);
+                    // The dot is in the text, so a line never breaks between them.
+                    let text = format!("●  {name}  not sent");
                     ui.label(RichText::new(text).small().color(theme::text_weak()))
                         .on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
                     continue;
@@ -486,7 +547,7 @@ impl Panel {
                     a => format!("{} ", a.label()),
                 };
                 let text = format!(
-                    "{name}  {named}{}  {:.0}%{}",
+                    "●  {name}  {named}{}  {:.0}%{}",
                     sum.value
                         .map(|r| model::rtt_text(r as f64))
                         .unwrap_or("—".into()),
@@ -496,7 +557,6 @@ impl Panel {
                         .map(|j| format!("  ±{j:.0}"))
                         .unwrap_or_default(),
                 );
-                dot(ui, theme::probe(p, config.line_slot(p)), 3.5);
                 ui.label(RichText::new(text).small().color(theme::probe(p, config.line_slot(p))));
             }
         });
@@ -507,6 +567,7 @@ impl Panel {
             .collect();
         if !dns.is_empty() {
             ui.horizontal_wrapped(|ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 for p in &dns {
                     let v = config.probe_view(p);
                     let sum = view
@@ -604,7 +665,7 @@ impl Panel {
     }
 
     /// The network: every Probe's latency, throughput, Hop Traces and the Public Address.
-    fn network(&self, ui: &mut Ui, view: &View, config: &Config) {
+    fn network(&self, ui: &mut Ui, view: &View, config: &Config, actions: &mut Vec<Action>) {
         let all = [Series::Latency, Series::Loss];
         card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
             self.latency_card(ui, view, config, true, &all)
@@ -625,7 +686,11 @@ impl Panel {
         }
         if let Some(public) = view.public {
             ui.add_space(8.0);
-            card(ui, Section::Network, |ui| public_card(ui, public));
+            card(ui, Section::Network, |ui| {
+                if public_card(ui, public) {
+                    actions.push(Action::RefreshPublic);
+                }
+            });
         }
     }
 
@@ -692,19 +757,70 @@ impl Panel {
 }
 
 /// The Public Address per IP version, shown as the spec says; it never feeds the Verdict.
-fn public_card(ui: &mut Ui, readings: &[probe::public::Reading; 2]) {
-    ui.label(
-        RichText::new("Public Address")
-            .color(accent(Section::Network))
-            .strong(),
-    );
+/// The Public Address card; true when its refresh button was clicked. Clicking an address
+/// copies it.
+fn public_card(ui: &mut Ui, readings: &[probe::public::Reading; 2]) -> bool {
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Public Address")
+                .color(accent(Section::Network))
+                .strong(),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            refresh = ui
+                .small_button("⟳")
+                .on_hover_text("Look up the Public Address again")
+                .clicked();
+        });
+    });
     for (v6, r) in [false, true].into_iter().zip(readings) {
         let (text, flagged) = public_line(v6, r);
         ui.horizontal(|ui| {
             ui.label(RichText::new(if v6 { "IPv6" } else { "IPv4" }).weak());
             let t = RichText::new(text);
-            ui.label(if flagged { t.color(theme::warn()) } else { t });
+            let t = if flagged { t.color(theme::warn()) } else { t };
+            match public_address(r) {
+                Some(addr) => {
+                    let label = ui.add(egui::Label::new(t).sense(egui::Sense::click()));
+                    let label = if public_asn(r).is_some() {
+                        label.on_hover_text(
+                            "Click to copy the address. AS is the Autonomous System: the \
+                             network, usually your ISP, that this address is routed through.",
+                        )
+                    } else {
+                        label.on_hover_text("Click to copy the address")
+                    };
+                    if label.clicked() {
+                        ui.ctx().copy_text(addr.to_string());
+                    }
+                }
+                None => {
+                    ui.label(t);
+                }
+            }
         });
+    }
+    refresh
+}
+
+/// The one address a reading names, to copy.
+fn public_address(r: &probe::public::Reading) -> Option<std::net::IpAddr> {
+    use probe::public::Reading;
+    match r {
+        Reading::Agree { address, .. } | Reading::Single { address, .. } => Some(*address),
+        Reading::Nat64(a) => Some(*a),
+        Reading::Differ { .. } | Reading::None => None,
+    }
+}
+
+fn public_asn(r: &probe::public::Reading) -> Option<&str> {
+    use probe::public::Reading;
+    match r {
+        Reading::Agree { asn, .. } | Reading::Single { asn, .. } | Reading::Differ { asn, .. } => {
+            asn.as_deref()
+        }
+        Reading::Nat64(_) | Reading::None => None,
     }
 }
 
@@ -833,7 +949,78 @@ fn metrics(shown: &[(Probe, Series)]) -> Vec<Metric> {
     all.into_iter().filter(|m| m.unit() == unit).collect()
 }
 
-fn verdict_banner(ui: &mut Ui, findings: &[Finding]) {
+/// A push-pin: upright and filled when pinned, tilted and hollow when not.
+fn pin(ui: &mut Ui, pinned: bool) -> egui::Response {
+    let size = theme::text_size(12.0);
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, pinned, "Pin open"));
+    let r = r.on_hover_text(if pinned {
+        "Pinned: stays open. Click to unpin"
+    } else {
+        "Pin open, so clicking elsewhere doesn't close it"
+    });
+    let color = if pinned {
+        // The selected tab's color: pinned reads as switched on.
+        ui.visuals().selection.bg_fill
+    } else if r.hovered() {
+        ui.visuals().strong_text_color()
+    } else {
+        theme::text_weak()
+    };
+    let c = rect.center();
+    let s = size / 18.0;
+    let tilt = if pinned {
+        0.0
+    } else {
+        -std::f32::consts::FRAC_PI_4
+    };
+    let at =
+        |x: f32, y: f32| c + egui::emath::Rot2::from_angle(tilt) * egui::Vec2::new(x * s, y * s);
+    let p = ui.painter();
+    let stroke = egui::Stroke::new((1.5 * s).max(1.0), color);
+    // Head, collar, then the needle.
+    let head = [at(-3.0, -7.0), at(3.0, -7.0), at(2.0, -1.0), at(-2.0, -1.0)];
+    if pinned {
+        p.add(egui::Shape::convex_polygon(head.to_vec(), color, stroke));
+    } else {
+        p.add(egui::Shape::closed_line(head.to_vec(), stroke));
+    }
+    p.line_segment([at(-5.0, -1.0), at(5.0, -1.0)], stroke);
+    p.line_segment([at(0.0, -1.0), at(0.0, 7.0)], stroke);
+    r
+}
+
+/// A lower Verdict line stays this long after its Finding last held, so one that flickers on
+/// and off is still readable.
+const HOLD_S: f64 = 10.0;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Held {
+    headline: String,
+    severity: Severity,
+    seen: f64,
+}
+
+/// The lines under the top Finding: those true now, in order, then those still held.
+fn hold(held: &mut Vec<Held>, findings: &[Finding], now: f64) -> Vec<(String, Severity)> {
+    let top = findings.first().map(|f| f.headline.as_str());
+    for f in findings.iter().skip(1) {
+        match held.iter_mut().find(|h| h.headline == f.headline) {
+            Some(h) => (h.severity, h.seen) = (f.severity, now),
+            None => held.push(Held {
+                headline: f.headline.clone(),
+                severity: f.severity,
+                seen: now,
+            }),
+        }
+    }
+    held.retain(|h| now - h.seen < HOLD_S && Some(h.headline.as_str()) != top);
+    held.iter()
+        .map(|h| (h.headline.clone(), h.severity))
+        .collect()
+}
+
+fn verdict_banner(ui: &mut Ui, findings: &[Finding], lower: &[(String, Severity)]) {
     let Some(top) = findings.first() else { return };
     let color = severity_color(top.severity);
     egui::Frame::new()
@@ -854,11 +1041,11 @@ fn verdict_banner(ui: &mut Ui, findings: &[Finding]) {
                     .wrap(),
                 );
             });
-            for f in &findings[1..] {
+            for (headline, severity) in lower {
                 ui.label(
-                    RichText::new(format!("   {}", f.headline))
+                    RichText::new(format!("   {headline}"))
                         .small()
-                        .color(severity_color(f.severity)),
+                        .color(severity_color(*severity)),
                 );
             }
         });
@@ -1325,6 +1512,21 @@ fn sparkplot(
 
 /// The value of every line where the pointer is, in a tooltip: what was drawn there, not the
 /// pointer's coordinates.
+/// A Section's label, except throughput, which names what it measures: the followed Link's.
+fn card_title(view: &View, section: Section) -> String {
+    if section != Section::Network {
+        return section.label().to_string();
+    }
+    let link = view
+        .history
+        .followed()
+        .and_then(|f| view.links.iter().find(|l| &l.id == f));
+    match link {
+        Some(l) => format!("Throughput · {}", l.alias),
+        None => "Throughput".into(),
+    }
+}
+
 fn hover_values(
     response: egui::Response,
     x: Option<f64>,
@@ -1509,39 +1711,6 @@ fn base_plot(id: &str, height: f32, w: Window) -> Plot<'static> {
 }
 
 /// One line offering a newer release; nothing installs without the click (ADR 0028).
-fn update_banner(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
-    let Some(offer) = view.update else {
-        // The Update button's own check can find nothing newer, which clears the offer.
-        if let Some(s) = view.update_status {
-            ui.label(RichText::new(s).weak());
-        }
-        return;
-    };
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let what = if offer.prerelease {
-            "prerelease"
-        } else {
-            "release"
-        };
-        ui.label(format!(
-            "blinkengraphs {} is available ({what}).",
-            offer.version
-        ));
-        if !view.update_busy {
-            if ui.button("Update").clicked() {
-                actions.push(Action::InstallUpdate);
-            }
-            if ui.link("Release notes").clicked() {
-                actions.push(Action::ReleaseNotes);
-            }
-        }
-    });
-    if let Some(s) = view.update_status {
-        ui.label(RichText::new(s).weak());
-    }
-}
-
 pub fn severity_dot(s: Severity) -> Color32 {
     severity_color(s)
 }
@@ -1550,6 +1719,13 @@ pub fn severity_dot(s: Severity) -> Color32 {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn a_click_reopens_where_it_was_then_goes_to_overview_then_closes() {
+        assert_eq!(click(false, Tab::Network), Click::Reopen);
+        assert_eq!(click(true, Tab::Network), Click::GoToOverview);
+        assert_eq!(click(true, Tab::Overview), Click::Close);
+    }
 
     #[test]
     fn impact_counts_disk_as_a_third_share_beside_cpu_and_memory() {
@@ -1617,7 +1793,6 @@ mod tests {
                     now,
                     elevated: false,
                     config_error: None,
-                    config_notice: None,
                     notice: None,
                     update: None,
                     update_status: None,
@@ -1637,29 +1812,48 @@ mod tests {
     }
 
     #[test]
-    fn the_update_check_s_answer_shows_once_the_offer_is_gone() {
+    fn a_lower_verdict_line_stays_long_enough_to_read() {
+        let f = |h: &str| Finding {
+            domain: verdict::FaultDomain::LocalLoad,
+            severity: Severity::Warn,
+            headline: h.into(),
+        };
+        let mut held = Vec::new();
+        assert_eq!(hold(&mut held, &[f("top"), f("brief")], 0.0).len(), 1);
+        assert_eq!(hold(&mut held, &[f("top")], 9.0).len(), 1, "still held");
+        assert!(hold(&mut held, &[f("top")], 10.0).is_empty(), "let go");
+        hold(&mut held, &[f("top"), f("brief")], 11.0);
+        assert!(
+            hold(&mut held, &[f("brief")], 12.0).is_empty(),
+            "now the top line"
+        );
+    }
+
+    #[test]
+    fn settings_shows_the_update_check_s_answer_without_an_offer() {
         let h = History::open(None, config::Config::default().history_limits());
-        let harness = egui_kittest::Harness::builder().build_ui(|ui| {
-            let view = View {
-                history: &h,
-                findings: &[],
-                diagnostics_off: false,
-                processes: &[],
-                adapters: &[],
-                links: &[],
-                public: None,
-                now: 0,
-                elevated: false,
-                config_error: None,
-                config_notice: None,
-                notice: None,
-                update: None,
-                update_status: Some("blinkengraphs 7.1.0 is the newest."),
-                update_busy: false,
-                updates_managed: false,
-            };
-            update_banner(ui, &view, &mut Vec::new());
-        });
+        let harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .build_ui(|ui| {
+                let view = View {
+                    history: &h,
+                    findings: &[],
+                    diagnostics_off: false,
+                    processes: &[],
+                    adapters: &[],
+                    links: &[],
+                    public: None,
+                    now: 0,
+                    elevated: false,
+                    config_error: None,
+                    notice: None,
+                    update: None,
+                    update_status: Some("blinkengraphs 7.1.0 is the newest."),
+                    update_busy: false,
+                    updates_managed: false,
+                };
+                settings::updates(ui, &view, &mut settings::Asked::default());
+            });
         harness.get_by_label("blinkengraphs 7.1.0 is the newest.");
     }
 
@@ -1686,7 +1880,6 @@ mod tests {
                     now,
                     elevated: false,
                     config_error: None,
-                    config_notice: None,
                     notice: None,
                     update: None,
                     update_status: None,
@@ -1704,6 +1897,46 @@ mod tests {
         harness.get_by_label("Latency").click();
         harness.run();
         assert_eq!(panel.borrow().tab, Tab::Network);
+    }
+
+    #[test]
+    fn the_pin_keeps_the_panel_open_until_clicked_again() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let now = 1_800_000_000;
+        fixtures::populate(&mut h, &fixtures::all().remove(2), now);
+        let mut config = config::Config::default();
+        let panel = std::cell::RefCell::new(Panel::default());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 1080.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                let view = View {
+                    history: &h,
+                    findings: &[],
+                    diagnostics_off: false,
+                    processes: &[],
+                    adapters: &[],
+                    links: &[],
+                    public: None,
+                    now,
+                    elevated: false,
+                    config_error: None,
+                    notice: None,
+                    update: None,
+                    update_status: None,
+                    update_busy: false,
+                    updates_managed: false,
+                };
+                panel.borrow_mut().show(ui, &view, &mut config);
+            });
+        harness.run();
+        harness.get_by_label("Pin open").click();
+        harness.run();
+        assert!(panel.borrow().pinned);
+        harness.get_by_label("Pin open").click();
+        harness.run();
+        assert!(!panel.borrow().pinned);
     }
 
     #[test]
@@ -1768,7 +2001,6 @@ mod tests {
             now,
             elevated: false,
             config_error: None,
-            config_notice: None,
             notice: None,
             update: None,
             update_status: None,
