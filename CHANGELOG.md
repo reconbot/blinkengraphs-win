@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.0.0...v7.1.0) (2026-12-09)
+
+
+### Features
+
+* adopt spec 10.2.0: Wake Delay after waking or starting at sign-in; a cellular Link has no Gateway ([#115](https://github.com/reconbot/blinkengraphs-win/issues/115)) ([90d6026](https://github.com/reconbot/blinkengraphs-win/commit/90d602627ee31e8b498b3a2fbf5cf70eb2bf2a76))
+* choose whether to start at sign-in when installing ([#111](https://github.com/reconbot/blinkengraphs-win/issues/111)) ([37c506b](https://github.com/reconbot/blinkengraphs-win/commit/37c506b17fdef98a06384718849099904ce373af))
+* Impact counts disk; screenshot review fixes for the Panel and Strip ([#113](https://github.com/reconbot/blinkengraphs-win/issues/113)) ([f15ec13](https://github.com/reconbot/blinkengraphs-win/commit/f15ec1372ab2b2ad8519fa24c08d5fc57a8c49a0))
+
 ## [7.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v6.0.0...v7.0.0) (2026-12-08)
 
 
