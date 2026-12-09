@@ -588,21 +588,23 @@ mod tests {
 
     #[test]
     fn silent_hops_in_a_row_draw_as_one_line() {
+        // A documentation address (RFC 5737) has no reverse DNS name, so the label is the
+        // address whatever the shared name cache has learned from other tests.
         let o = super::super::parse(&[]).unwrap();
-        let mut st = State::new(&o, vec![(0, Host::new("1.1.1.1", Kind::Icmp))]);
+        let mut st = State::new(&o, vec![(0, Host::new("203.0.113.1", Kind::Icmp))]);
         let hop = |a: &str, reached| Some(HopAnswer::new(a.parse().unwrap(), Some(1.0), reached));
         st.apply(Round {
             at: 0.0,
             replies: vec![(
                 0,
                 Reply {
-                    addr: Some("1.1.1.1".parse().unwrap()),
+                    addr: Some("203.0.113.1".parse().unwrap()),
                     rtt_ms: Some(10.0),
                     path: Some(vec![
                         hop("192.168.1.1", false),
                         None,
                         None,
-                        hop("1.1.1.1", true),
+                        hop("203.0.113.1", true),
                     ]),
                     ..Default::default()
                 },
@@ -611,7 +613,7 @@ mod tests {
         });
         let s = screen(&st, 110, 40);
         assert!(s.contains("2–3. no reply"), "{s}");
-        assert!(s.contains("4. 1.1.1.1"), "{s}");
+        assert!(s.contains("4. 203.0.113.1"), "{s}");
         assert!(!s.contains("???"), "{s}");
     }
 
