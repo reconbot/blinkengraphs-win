@@ -14,8 +14,51 @@ fn main() {
     let svg = std::fs::read(&svg).expect("spec/brand/icon.svg: run git submodule update --init");
     std::fs::write(out.join("app.ico"), brand::Icon::parse(&svg).ico()).unwrap();
     let rc = out.join("app.rc");
-    std::fs::write(&rc, "1 ICON \"app.ico\"\n1 24 \"app.manifest\"\n").unwrap();
+    std::fs::write(
+        &rc,
+        format!(
+            "1 ICON \"app.ico\"\n1 24 \"app.manifest\"\n{}",
+            version_info()
+        ),
+    )
+    .unwrap();
     embed_resource::compile(&rc, embed_resource::NONE)
         .manifest_required()
         .unwrap();
+}
+
+/// Startup apps and Task Manager name an exe by its FileDescription, else by its file name.
+/// https://learn.microsoft.com/windows/win32/menurc/versioninfo-resource
+fn version_info() -> String {
+    let v = env!("CARGO_PKG_VERSION");
+    let n = [
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+    ]
+    .join(",");
+    format!(
+        r#"1 VERSIONINFO
+FILEVERSION {n},0
+PRODUCTVERSION {n},0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "blinkengraphs"
+      VALUE "FileDescription", "blinkengraphs"
+      VALUE "FileVersion", "{v}"
+      VALUE "OriginalFilename", "blinkengraphs-tray.exe"
+      VALUE "ProductName", "blinkengraphs"
+      VALUE "ProductVersion", "{v}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    )
 }

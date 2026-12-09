@@ -129,14 +129,15 @@ mod tests {
 
     #[test]
     fn no_answer_is_loss() {
+        // Held, never accepted: a freed port can go to another test's listener meanwhile.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let to = l.local_addr().unwrap();
-        drop(l);
         let url = crate::http::Url::parse(&format!("http://{to}/")).unwrap();
         assert!(
             get(None, to, &url, Duration::from_millis(500))
                 .reply()
                 .is_none()
         );
+        drop(l);
     }
 }
