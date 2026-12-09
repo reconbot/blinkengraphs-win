@@ -286,7 +286,6 @@ fn panel_image(
                 now: NOW,
                 elevated: false,
                 config_error: None,
-                config_notice: None,
                 notice: None,
                 update: None,
                 update_status: None,

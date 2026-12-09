@@ -53,6 +53,8 @@ pub enum Command {
     Resume(f64),
     /// Forget all recorded history; recording goes on.
     ClearHistory,
+    /// Look up the Public Address again now; the user asked.
+    RefreshPublic,
 }
 
 pub struct Engine {
@@ -466,6 +468,7 @@ impl<S: Sensors> Monitor<S> {
             Command::PanelOpen(open) => self.panel_open = open,
             Command::Shutdown(_) => {}
             Command::ClearHistory => self.shared.lock().unwrap().history.clear(),
+            Command::RefreshPublic => self.sensors.refresh_public(),
             Command::Suspend(at) => {
                 // Also while resting or in a Wake Delay: a launch's delay has already closed
                 // its Pause, so the sleep needs one of its own.
