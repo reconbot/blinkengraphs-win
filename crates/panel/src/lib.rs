@@ -1510,7 +1510,13 @@ fn base_plot(id: &str, height: f32, w: Window) -> Plot<'static> {
 
 /// One line offering a newer release; nothing installs without the click (ADR 0028).
 fn update_banner(ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
-    let Some(offer) = view.update else { return };
+    let Some(offer) = view.update else {
+        // The Update button's own check can find nothing newer, which clears the offer.
+        if let Some(s) = view.update_status {
+            ui.label(RichText::new(s).weak());
+        }
+        return;
+    };
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let what = if offer.prerelease {
@@ -1628,6 +1634,33 @@ mod tests {
         let y = top(&ctx).expect("the latency plot drew");
         // The fixture's slowest reply is about 130 ms; 8% margin on top of that is all.
         assert!(y < 1000.0, "latency axis grew to {y}");
+    }
+
+    #[test]
+    fn the_update_check_s_answer_shows_once_the_offer_is_gone() {
+        let h = History::open(None, config::Config::default().history_limits());
+        let harness = egui_kittest::Harness::builder().build_ui(|ui| {
+            let view = View {
+                history: &h,
+                findings: &[],
+                diagnostics_off: false,
+                processes: &[],
+                adapters: &[],
+                links: &[],
+                public: None,
+                now: 0,
+                elevated: false,
+                config_error: None,
+                config_notice: None,
+                notice: None,
+                update: None,
+                update_status: Some("blinkengraphs 7.1.0 is the newest."),
+                update_busy: false,
+                updates_managed: false,
+            };
+            update_banner(ui, &view, &mut Vec::new());
+        });
+        harness.get_by_label("blinkengraphs 7.1.0 is the newest.");
     }
 
     #[test]
