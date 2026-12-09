@@ -112,7 +112,7 @@ pub struct SectionStatus {
     pub section: String,
     /// The Strip's readout, such as `18%`.
     pub value: String,
-    /// The tray icon's tooltip line, such as `CPU 18%  kernel 3%`.
+    /// The tray icon's tooltip line, such as `CPU 18%`.
     pub detail: String,
 }
 

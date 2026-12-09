@@ -296,13 +296,13 @@ fn network(input: &Input) -> Vec<Finding> {
                 let headline = if vpn {
                     format!(
                         "{} losing {} through VPN: VPN or its exit problem",
-                        bad.probe.host(),
+                        bad.probe.named(),
                         pct(bad.stat.loss)
                     )
                 } else {
                     format!(
                         "{gw}{} losing {}: ISP problem",
-                        bad.probe.host(),
+                        bad.probe.named(),
                         pct(bad.stat.loss)
                     )
                 };
@@ -321,9 +321,9 @@ fn network(input: &Input) -> Vec<Finding> {
                     FaultDomain::Remote,
                     format!(
                         "{} losing {}, {} fine: problem is on their side",
-                        bad.probe.host(),
+                        bad.probe.named(),
                         pct(bad.stat.loss),
-                        good.probe.host()
+                        good.probe.named()
                     ),
                 ));
             }
@@ -339,7 +339,7 @@ fn network(input: &Input) -> Vec<Finding> {
             _ => format!("losing {}", pct(r.stat.loss)),
         };
         let suffix = match role(Role::DirectDns).filter(|d| !dns_bad(d)) {
-            Some(d) => format!("; {} answers fine", d.probe.host()),
+            Some(d) => format!("; {} answers fine", d.probe.named()),
             None => String::new(),
         };
         out.push(warn(
