@@ -1,4 +1,4 @@
-use model::{Disk, Pressure, Probe, ProbeStat, Role};
+use model::{Disk, Metric, Pressure, Probe, ProbeStat, Role};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum FaultDomain {
@@ -86,8 +86,81 @@ const LOSS_WARN: f32 = 0.05;
 const LOSS_DOWN: f32 = 0.5;
 const INFLATED: f32 = 3.0;
 
+/// How a rule came out in the walk the Panel shows under the Verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Checked, and nothing wrong.
+    Passed,
+    /// Not checked: an earlier rule decided, or what it needs wasn't measured.
+    Skipped,
+    /// Checked, and it gave a Finding.
+    Fired,
+}
+
+/// One rule as the Verdict checked it, with the numbers it compared.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub outcome: Outcome,
+    pub check: &'static str,
+    pub detail: String,
+    /// What the rule reads, for the Panel to draw under it.
+    pub reads: Vec<Source>,
+}
+
+/// A series a rule reads.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Probe(Probe),
+    Metric(Metric),
+}
+
+/// The Findings and the rules walked to reach them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Verdict {
+    pub findings: Vec<Finding>,
+    pub walk: Vec<Step>,
+}
+
+#[derive(Default)]
+struct Walk(Vec<Step>);
+
+impl Walk {
+    fn step(&mut self, outcome: Outcome, check: &'static str, detail: impl Into<String>) {
+        self.0.push(Step {
+            outcome,
+            check,
+            detail: detail.into(),
+            reads: vec![],
+        });
+    }
+    fn passed(&mut self, check: &'static str, detail: impl Into<String>) {
+        self.step(Outcome::Passed, check, detail)
+    }
+    fn skipped(&mut self, check: &'static str, detail: impl Into<String>) {
+        self.step(Outcome::Skipped, check, detail)
+    }
+    fn fired(&mut self, check: &'static str, detail: impl Into<String>) {
+        self.step(Outcome::Fired, check, detail)
+    }
+    /// Passed or fired as `fired` says.
+    fn checked(&mut self, fired: bool, check: &'static str, detail: impl Into<String>) {
+        let o = if fired {
+            Outcome::Fired
+        } else {
+            Outcome::Passed
+        };
+        self.step(o, check, detail)
+    }
+}
+
 /// Most severe first; never empty.
 pub fn diagnose(input: &Input) -> Vec<Finding> {
+    explain(input).findings
+}
+
+/// The Findings, most severe first and never empty, with each rule as it was checked.
+pub fn explain(input: &Input) -> Verdict {
+    let mut w = Walk::default();
     let offline = |headline: String| {
         vec![Finding {
             domain: FaultDomain::Offline,
@@ -96,19 +169,26 @@ pub fn diagnose(input: &Input) -> Vec<Finding> {
         }]
     };
     let mut out = if !input.path_up {
+        w.fired(
+            "Network connection",
+            "the OS reports no usable network path",
+        );
         offline("No network connection".into())
     } else if let Some(a) = &input.via_missing {
+        w.fired("Network connection", format!("{a} is absent"));
         offline(format!("{a} not connected"))
     } else if resuming(input) {
+        w.fired("Measuring", "a Pause just ended; no Probe has results yet");
         vec![Finding {
             domain: FaultDomain::Paused,
             severity: Severity::Ok,
             headline: "Resuming measurements".into(),
         }]
     } else {
-        network(input)
+        w.passed("Network connection", "the OS reports a usable path");
+        network(input, &mut w)
     };
-    out.extend(local(input));
+    out.extend(local(input, &mut w));
     if out.is_empty() {
         out.push(Finding {
             domain: FaultDomain::Clear,
@@ -117,7 +197,41 @@ pub fn diagnose(input: &Input) -> Vec<Finding> {
         });
     }
     out.sort_by_key(|f| std::cmp::Reverse(f.severity));
-    out
+    let mut walk = w.0;
+    for s in &mut walk {
+        s.reads = reads(input, s.check);
+    }
+    Verdict {
+        findings: out,
+        walk,
+    }
+}
+
+/// The series behind a rule, whether or not it was checked.
+fn reads(input: &Input, check: &str) -> Vec<Source> {
+    let probes = |f: &dyn Fn(Role) -> bool| -> Vec<Source> {
+        input
+            .members
+            .iter()
+            .filter(|m| f(m.role))
+            .map(|m| Source::Probe(m.probe.clone()))
+            .collect()
+    };
+    match check {
+        "Gateway reachable" | "Local network steady" => probes(&|r| r == Role::Gateway),
+        "No sign-in page" => probes(&|r| r == Role::CaptivePortal),
+        "IPv4 and IPv6 both work"
+        | "Internet reachable"
+        | "Ping not filtered"
+        | "ISP not losing packets"
+        | "Every host answers" => probes(&Role::is_internet),
+        "Upload not saturated" => vec![Source::Metric(Metric::NetUp)],
+        "DNS answers" => probes(&|r| matches!(r, Role::SystemDns | Role::DirectDns)),
+        "CPU" => vec![Source::Metric(Metric::CpuBusy)],
+        "Memory" => vec![Source::Metric(Metric::MemPageIns)],
+        "Disk" => vec![Source::Metric(Metric::DiskBusy)],
+        _ => vec![],
+    }
 }
 
 /// Right after a Pause no Probe has stats yet; that is not a fault (spec `rules/verdict.md`, Resuming).
@@ -139,7 +253,7 @@ fn shown(loss: f32) -> u32 {
 
 type M<'a> = &'a Member;
 
-fn network(input: &Input) -> Vec<Finding> {
+fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
     let reach = |m: &M| m.stat.baseline_ms.is_some() || m.stat.loss > 0.0;
     let gateway: Vec<M> = input
         .members
@@ -160,13 +274,39 @@ fn network(input: &Input) -> Vec<Finding> {
     let best = |ps: &[M]| ps.iter().map(|m| m.stat.loss).fold(1.0f32, f32::min);
     let gw_loss = worst(&gateway);
     let mut net_best = best(&internet);
+    let gw_name = gateway
+        .first()
+        .map_or("gateway".to_string(), |m| m.probe.named());
+    let lost = |m: M| format!("{} {}", m.probe.named(), pct(m.stat.loss));
 
+    if gateway.is_empty() {
+        w.skipped("Gateway reachable", "no Gateway measured");
+        w.skipped("Local network steady", "no Gateway measured");
+    } else {
+        let down = gw_loss >= LOSS_DOWN && net_best >= LOSS_DOWN;
+        w.checked(
+            down,
+            "Gateway reachable",
+            format!(
+                "{gw_name} {} lost, best Internet {}; both at 50% or more is a LAN fault",
+                pct(gw_loss),
+                pct(net_best)
+            ),
+        );
+    }
     if !gateway.is_empty() && gw_loss >= LOSS_DOWN && net_best >= LOSS_DOWN {
         out.push(crit(
             FaultDomain::Lan,
             "Gateway unreachable: Wi-Fi or LAN problem".into(),
         ));
         return out;
+    }
+    if !gateway.is_empty() {
+        w.checked(
+            gw_loss >= LOSS_WARN,
+            "Local network steady",
+            format!("{gw_name} {} lost; 5% or more is unstable", pct(gw_loss)),
+        );
     }
     if gw_loss >= LOSS_WARN {
         out.push(warn(
@@ -180,6 +320,18 @@ fn network(input: &Input) -> Vec<Finding> {
         .captive
         .is_some_and(|c| c.http_status != 204 || c.body_bytes != 0);
     // A portal explains Internet loss and hijacked DNS, so nothing after this would add anything.
+    w.checked(
+        input.captive_portal || portal,
+        "No sign-in page",
+        match input.captive {
+            _ if input.captive_portal => "Windows reports a captive network".to_string(),
+            Some(c) => format!(
+                "plain HTTP answered {} with {} bytes; 204 and 0 means none",
+                c.http_status, c.body_bytes
+            ),
+            None => "not measured".to_string(),
+        },
+    );
     if input.captive_portal || portal {
         out.push(warn(
             FaultDomain::CaptivePortal,
@@ -207,6 +359,21 @@ fn network(input: &Input) -> Vec<Finding> {
     };
     let (v4, v6) = (family(model::Family::V4), family(model::Family::V6));
     let works = |ps: &[M]| ps.iter().any(|m| m.stat.loss < LOSS_WARN);
+    if v4.is_empty() || v6.is_empty() {
+        w.skipped("IPv4 and IPv6 both work", "only one family measured");
+    } else {
+        let broken =
+            (best(&v6) >= LOSS_DOWN && works(&v4)) || (best(&v4) >= LOSS_DOWN && works(&v6));
+        w.checked(
+            broken,
+            "IPv4 and IPv6 both work",
+            format!(
+                "best IPv4 {}, best IPv6 {}; a family is broken at 50% while the other works",
+                pct(best(&v4)),
+                pct(best(&v6))
+            ),
+        );
+    }
     if !v4.is_empty() && !v6.is_empty() {
         if best(&v6) >= LOSS_DOWN && works(&v4) {
             out.push(warn(
@@ -234,7 +401,34 @@ fn network(input: &Input) -> Vec<Finding> {
         net_best = best(&internet);
     }
 
+    const RULES: [&str; 5] = [
+        "Internet reachable",
+        "Ping not filtered",
+        "ISP not losing packets",
+        "Every host answers",
+        "Upload not saturated",
+    ];
+    if internet.is_empty() {
+        for r in RULES {
+            w.skipped(r, "no Internet member measured");
+        }
+    }
     if !internet.is_empty() {
+        let fired_at = |w: &mut Walk, n: usize| {
+            for r in &RULES[n + 1..] {
+                w.skipped(r, "an earlier rule decided");
+            }
+        };
+        let best_m = internet
+            .iter()
+            .copied()
+            .reduce(|a, b| if b.stat.loss < a.stat.loss { b } else { a })
+            .expect("not empty");
+        w.checked(
+            net_best >= LOSS_DOWN,
+            RULES[0],
+            format!("best Internet {}; 50% or more is unreachable", lost(best_m)),
+        );
         let icmp = |m: &&M| matches!(m.role, Role::IcmpIp4 | Role::IcmpIp6);
         let icmp_lost = internet
             .iter()
@@ -250,6 +444,19 @@ fn network(input: &Input) -> Vec<Finding> {
         } else {
             "Gateway OK, "
         };
+        let icmp_detail = format!(
+            "ICMP: {}; HTTPS: {}",
+            names(internet.iter().copied().filter(|m| icmp(&m)), &lost),
+            names(internet.iter().copied().filter(|m| !icmp(&m)), &lost)
+        );
+        if net_best >= LOSS_DOWN {
+            fired_at(w, 0);
+        } else if any_icmp && icmp_lost && tcp_ok {
+            w.fired(RULES[1], icmp_detail);
+            fired_at(w, 1);
+        } else {
+            w.passed(RULES[1], icmp_detail);
+        }
         if net_best >= LOSS_DOWN && vpn {
             out.push(crit(
                 FaultDomain::Vpn,
@@ -287,6 +494,15 @@ fn network(input: &Input) -> Vec<Finding> {
             })
         {
             let all_bad = internet.iter().all(|m| m.stat.loss >= LOSS_WARN);
+            let worst_says = format!("worst {}", lost(bad));
+            w.checked(
+                all_bad,
+                RULES[2],
+                format!("{worst_says}; every Internet member at 5% or more blames the ISP"),
+            );
+            if all_bad {
+                fired_at(w, 2);
+            }
             if all_bad {
                 let sev = if bad.stat.loss >= 0.2 {
                     Severity::Crit
@@ -317,6 +533,11 @@ fn network(input: &Input) -> Vec<Finding> {
                 // problem of its own (spec `rules/verdict.md`, rule 6).
                 .find(|m| m.stat.loss < LOSS_WARN && m.probe.target != bad.probe.target)
             {
+                w.fired(
+                    RULES[3],
+                    format!("{worst_says}; {} on another host is fine", lost(good)),
+                );
+                fired_at(w, 3);
                 out.push(warn(
                     FaultDomain::Remote,
                     format!(
@@ -326,13 +547,45 @@ fn network(input: &Input) -> Vec<Finding> {
                         good.probe.named()
                     ),
                 ));
+            } else {
+                w.passed(
+                    RULES[3],
+                    format!("{worst_says}, but no member on another host is fine"),
+                );
+                fired_at(w, 3);
             }
-        } else if let Some(s) = self_saturation(input, &internet) {
-            out.push(s);
+        } else {
+            w.passed(RULES[2], "every Internet member under 5% lost");
+            w.passed(RULES[3], "every Internet member under 5% lost");
+            match self_saturation(input, &internet) {
+                Some(s) => {
+                    w.fired(RULES[4], s.headline.clone());
+                    out.push(s);
+                }
+                None => w.passed(
+                    RULES[4],
+                    "no RTT above 3× its baseline while upload is near its peak",
+                ),
+            }
         }
     }
 
     let dns_bad = |m: M| m.stat.loss >= 0.3 || m.stat.rtt_ms.is_some_and(|r| r > 250.0);
+    match role(Role::SystemDns) {
+        None => w.skipped("DNS answers", "system DNS not measured"),
+        Some(r) => w.checked(
+            dns_bad(r),
+            "DNS answers",
+            format!(
+                "{} {} lost, {}; bad at 30% lost or over 250 ms",
+                r.probe.named(),
+                pct(r.stat.loss),
+                r.stat
+                    .rtt_ms
+                    .map_or("no reply".to_string(), |ms| format!("{ms:.0} ms"))
+            ),
+        ),
+    }
     if let Some(r) = role(Role::SystemDns).filter(|r| dns_bad(r)) {
         let what = match r.stat.rtt_ms {
             Some(ms) if r.stat.loss < 0.3 => format!("slow ({ms:.0} ms)"),
@@ -372,8 +625,40 @@ fn self_saturation(input: &Input, internet: &[M]) -> Option<Finding> {
 /// Paging this fast means the machine is short of memory: 1000 pages/s of 4 KiB.
 const PAGE_INS_HEAVY: f64 = 4_096_000.0;
 
-fn local(input: &Input) -> Vec<Finding> {
+fn local(input: &Input, w: &mut Walk) -> Vec<Finding> {
     let l = &input.local;
+    match l.cpu_busy {
+        Some(c) => w.checked(
+            c >= 90.0,
+            "CPU",
+            format!("{c:.0}% busy; 90% or more is pinned"),
+        ),
+        None => w.skipped("CPU", "not measured"),
+    }
+    match l.memory {
+        Some((p, page_ins)) => w.checked(
+            p == Pressure::Critical || page_ins >= PAGE_INS_HEAVY,
+            "Memory",
+            format!("pressure {p:?}, paging in {}/s", bytes(page_ins)),
+        ),
+        None => w.skipped("Memory", "not measured"),
+    }
+    match &l.disks {
+        Some(ds) => {
+            let busiest = ds.iter().reduce(|a, b| if b.busy > a.busy { b } else { a });
+            w.checked(
+                ds.iter().any(|d| d.busy >= 90.0 && d.response_ms >= 50.0),
+                "Disk",
+                busiest.map_or("no disks".to_string(), |d| {
+                    format!(
+                        "busiest {:.0}% busy, {:.0} ms; saturated at 90% and 50 ms",
+                        d.busy, d.response_ms
+                    )
+                }),
+            )
+        }
+        None => w.skipped("Disk", "not measured"),
+    }
     let mut out = Vec::new();
     if let Some(cpu) = l.cpu_busy.filter(|c| *c >= 90.0) {
         out.push(crit(
@@ -413,6 +698,16 @@ fn local(input: &Input) -> Vec<Finding> {
     out
 }
 
+/// Members as `url loss`, comma-separated, or "none".
+fn names<'a>(ms: impl Iterator<Item = M<'a>>, lost: &dyn Fn(M) -> String) -> String {
+    let v: Vec<String> = ms.map(lost).collect();
+    if v.is_empty() {
+        "none".into()
+    } else {
+        v.join(", ")
+    }
+}
+
 fn crit(domain: FaultDomain, headline: String) -> Finding {
     Finding {
         domain,
@@ -439,5 +734,70 @@ pub fn bytes(b: f64) -> String {
         b if b >= 1e6 => format!("{:.1} MB", b / 1e6),
         b if b >= 1e3 => format!("{:.0} KB", b / 1e3),
         b => format!("{b:.0} B"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(role: Role, url: &str, loss: f32, rtt: f32) -> Member {
+        Member {
+            role,
+            probe: url.parse().unwrap(),
+            stat: ProbeStat {
+                loss,
+                rtt_ms: (loss < 1.0).then_some(rtt),
+                baseline_ms: Some(rtt),
+                jitter_ms: None,
+            },
+        }
+    }
+
+    #[test]
+    fn the_walk_ends_at_the_rule_that_named_the_failing_https_member() {
+        let members = [
+            member(Role::Gateway, "icmp://gateway", 0.0, 2.0),
+            member(Role::IcmpIp4, "icmp://1.1.1.1", 0.0, 8.0),
+            member(Role::IcmpIp6, "icmp://[2606:4700:4700::1111]", 0.0, 8.0),
+            member(Role::HttpsIp4, "https://1.1.1.1/", 0.0, 35.0),
+            member(Role::HttpsIp6, "https://[2606:4700:4700::1111]/", 1.0, 35.0),
+            member(Role::SystemDns, "dns://system", 0.0, 20.0),
+        ];
+        let input = Input {
+            members: &members,
+            local: Local::default(),
+            captive: None,
+            upload_peak_bps: 0.0,
+            path_up: true,
+            via_missing: None,
+            via_vpn: false,
+            captive_portal: false,
+            since_pause_s: None,
+            recent_window_s: 60,
+        };
+        let v = explain(&input);
+        let fired: Vec<_> = v
+            .walk
+            .iter()
+            .filter(|s| s.outcome == Outcome::Fired)
+            .map(|s| s.check)
+            .collect();
+        assert_eq!(fired, ["Every host answers"]);
+        let at = |c| v.walk.iter().find(|s| s.check == c).unwrap();
+        assert!(
+            at("Every host answers")
+                .detail
+                .contains("https://[2606:4700:4700::1111]/ 100%")
+        );
+        assert_eq!(at("Upload not saturated").outcome, Outcome::Skipped);
+        assert_eq!(at("CPU").outcome, Outcome::Skipped);
+        assert_eq!(v.findings, diagnose(&input));
+        assert_eq!(at("Every host answers").reads.len(), 4);
+        assert_eq!(
+            at("CPU").reads,
+            [Source::Metric(Metric::CpuBusy)],
+            "a skipped rule still names what it reads"
+        );
     }
 }

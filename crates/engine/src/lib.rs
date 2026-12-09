@@ -28,6 +28,8 @@ pub struct Shared {
     pub history: History,
     /// Most severe first; empty while Diagnostics is off.
     pub findings: Vec<Finding>,
+    /// Each rule as the Verdict checked it, for the Panel's breakdown.
+    pub walk: Vec<verdict::Step>,
     /// Diagnostics is off: there is no Verdict (spec `rules/probe-group.md`, Off).
     pub diagnostics_off: bool,
     pub processes: Vec<ProcessRow>,
@@ -93,6 +95,7 @@ impl Engine {
         let shared = Arc::new(Mutex::new(Shared {
             history,
             findings: vec![],
+            walk: vec![],
             diagnostics_off: false,
             processes: vec![],
             adapters: vec![],
@@ -256,7 +259,7 @@ pub struct Seen<'a> {
 
 /// The Verdict for what History holds at `now`, reading Diagnostics' members by role; `None`
 /// while Diagnostics is off (spec `rules/probe-group.md`, Off).
-pub fn diagnose(h: &History, c: &Config, seen: &Seen, now: u64) -> Option<Vec<verdict::Finding>> {
+pub fn diagnose(h: &History, c: &Config, seen: &Seen, now: u64) -> Option<verdict::Verdict> {
     let d = &c.diagnostics;
     if !d.enabled {
         return None;
@@ -281,7 +284,7 @@ pub fn diagnose(h: &History, c: &Config, seen: &Seen, now: u64) -> Option<Vec<ve
         .into_iter()
         .flatten()
         .fold(0.0f32, f32::max) as f64;
-    Some(verdict::diagnose(&verdict::Input {
+    Some(verdict::explain(&verdict::Input {
         members: &members,
         local,
         captive: seen
@@ -691,9 +694,10 @@ impl<S: Sensors> Monitor<S> {
             links: &s.links,
             captive: self.captive,
         };
-        let findings = diagnose(&s.history, &self.config, &seen, at);
-        s.diagnostics_off = findings.is_none();
-        s.findings = findings.unwrap_or_default();
+        let v = diagnose(&s.history, &self.config, &seen, at);
+        s.diagnostics_off = v.is_none();
+        let v = v.unwrap_or_default();
+        (s.findings, s.walk) = (v.findings, v.walk);
         s.sample_count += 1;
         true
     }

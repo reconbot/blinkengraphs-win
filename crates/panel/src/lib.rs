@@ -13,6 +13,8 @@ pub struct View<'a> {
     pub history: &'a History,
     /// Most severe first; empty while Diagnostics is off.
     pub findings: &'a [Finding],
+    /// Each rule as the Verdict checked it; the banner unfolds it.
+    pub walk: &'a [verdict::Step],
     /// Diagnostics is off: there is no Verdict (spec `rules/probe-group.md`, Off).
     pub diagnostics_off: bool,
     pub processes: &'a [ProcessRow],
@@ -153,6 +155,8 @@ pub struct Panel {
     held: Vec<Held>,
     /// Stays open when another window takes focus; the pin in the corner toggles it.
     pub pinned: bool,
+    /// The Verdict's rule walk is unfolded under it.
+    pub walk_open: bool,
 }
 
 /// Impact ranks by CPU, memory and disk together, each as a share of the busiest process listed.
@@ -176,6 +180,7 @@ impl Default for Panel {
             previewing: None,
             held: Vec::new(),
             pinned: false,
+            walk_open: false,
         }
     }
 }
@@ -286,7 +291,11 @@ impl Panel {
             }
             let now = ui.input(|i| i.time);
             let lower = hold(&mut self.held, view.findings, now);
-            verdict_banner(ui, view.findings, &lower);
+            match verdict_banner(ui, view, &lower, self.walk_open) {
+                Some(Banner::Toggle) => self.walk_open = !self.walk_open,
+                Some(Banner::Go(tab)) => self.tab = tab,
+                None => {}
+            }
         }
         if let Some(e) = view.config_error {
             ui.colored_label(theme::warn(), format!("Config not loaded: {e}"));
@@ -1020,9 +1029,25 @@ fn hold(held: &mut Vec<Held>, findings: &[Finding], now: f64) -> Vec<(String, Se
         .collect()
 }
 
-fn verdict_banner(ui: &mut Ui, findings: &[Finding], lower: &[(String, Severity)]) {
-    let Some(top) = findings.first() else { return };
+/// A click on the Verdict banner.
+enum Banner {
+    /// The headline: fold or unfold the rule walk.
+    Toggle,
+    /// A rule: show the tab with its data.
+    Go(Tab),
+}
+
+/// The top Finding, the lower ones, and when `open` the rule walk.
+fn verdict_banner(
+    ui: &mut Ui,
+    view: &View,
+    lower: &[(String, Severity)],
+    open: bool,
+) -> Option<Banner> {
+    let (findings, walk) = (view.findings, view.walk);
+    let top = findings.first()?;
     let color = severity_color(top.severity);
+    let mut clicked = None;
     egui::Frame::new()
         .fill(color.gamma_multiply(0.15))
         .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.6)))
@@ -1030,25 +1055,190 @@ fn verdict_banner(ui: &mut Ui, findings: &[Finding], lower: &[(String, Severity)
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                dot(ui, color, 5.0);
-                ui.add(
-                    egui::Label::new(
+            let head = ui.vertical(|ui| {
+                ui.horizontal_top(|ui| {
+                    dot(ui, color, 5.0);
+                    let headline = egui::Label::new(
                         RichText::new(&top.headline)
                             .size(theme::text_size(15.0))
                             .strong(),
                     )
-                    .wrap(),
-                );
+                    .wrap();
+                    if walk.is_empty() {
+                        ui.add(headline);
+                    } else {
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            ui.label(RichText::new(if open { "⌃" } else { "⌄" }).weak());
+                            ui.add(headline.selectable(false));
+                        });
+                    }
+                });
+                for (headline, severity) in lower {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("   {headline}"))
+                                .small()
+                                .color(severity_color(*severity)),
+                        )
+                        .selectable(false),
+                    );
+                }
             });
-            for (headline, severity) in lower {
-                ui.label(
-                    RichText::new(format!("   {headline}"))
-                        .small()
-                        .color(severity_color(*severity)),
-                );
+            if walk.is_empty() {
+                return;
+            }
+            let r = ui
+                .interact(
+                    head.response.rect,
+                    ui.scope_id().with("verdict-head"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            r.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    true,
+                    open,
+                    "How the Verdict was reached",
+                )
+            });
+            if r.clicked() {
+                clicked = Some(Banner::Toggle);
+            }
+            if open {
+                ui.add_space(6.0);
+                if let Some(tab) = rule_walk(ui, view) {
+                    clicked = Some(Banner::Go(tab));
+                }
             }
         });
+    clicked
+}
+
+/// Each rule in the order the Verdict checks it, with the numbers it compared and a sparkline
+/// of what it read over the stats window. A click on a rule asks for the tab with its data.
+fn rule_walk(ui: &mut Ui, view: &View) -> Option<Tab> {
+    use verdict::{Outcome, Source};
+    ui.label(
+        RichText::new("The rules in the order the Verdict checks them:")
+            .small()
+            .weak(),
+    );
+    let mut go = None;
+    for (i, s) in view.walk.iter().enumerate() {
+        ui.separator();
+        let (mark, color) = match s.outcome {
+            Outcome::Passed => ("✓", severity_color(Severity::Ok)),
+            Outcome::Skipped => ("–", theme::text_weak()),
+            Outcome::Fired => ("!", severity_color(Severity::Warn)),
+        };
+        let row = ui.horizontal_top(|ui| {
+            ui.add_sized(
+                vec2(theme::text_size(14.0), 0.0),
+                egui::Label::new(RichText::new(mark).strong().color(color)),
+            );
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let check = RichText::new(s.check);
+                ui.add(
+                    egui::Label::new(match s.outcome {
+                        Outcome::Fired => check.strong().color(color),
+                        Outcome::Skipped => check.weak(),
+                        Outcome::Passed => check,
+                    })
+                    .selectable(false),
+                );
+                if !s.reads.is_empty() {
+                    let line = match s.outcome {
+                        Outcome::Fired => color,
+                        _ => theme::text_weak(),
+                    };
+                    walk_spark(ui, view, &s.reads, line);
+                }
+                ui.add(
+                    egui::Label::new(RichText::new(&s.detail).small().weak())
+                        .wrap()
+                        .selectable(false),
+                );
+            });
+        });
+        let tab = match s.reads.first() {
+            Some(Source::Probe(_)) => Tab::Network,
+            Some(Source::Metric(_)) => Tab::System,
+            None => continue,
+        };
+        let r = ui
+            .interact(
+                row.response.rect,
+                ui.scope_id().with(("rule", i)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let label = format!("{}: show on the {tab:?} tab", s.check);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &label));
+        if r.clicked() {
+            go = Some(tab);
+        }
+    }
+    go
+}
+
+/// The stats window of each read series, one column a second, ending where every Round has
+/// reported. Latency shares one scale; a loss is a full-height tick in the crit color.
+fn walk_spark(ui: &mut Ui, view: &View, reads: &[verdict::Source], line: Color32) {
+    use history::Key;
+    use verdict::Source;
+    let h = view.history;
+    let n = h.window_s().max(2) as usize;
+    let end = view.now.saturating_sub(h.grace_s());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let x = |i: usize| rect.left() + rect.width() * i as f32 / (n - 1) as f32;
+    let y = |v: f32| rect.bottom() - rect.height() * v.clamp(0.0, 1.0);
+    // A second's newest result, `Some(None)` for a loss; the Metric, `None` for a Probe.
+    type Row = (Vec<Option<Option<f32>>>, Option<Metric>);
+    let rows: Vec<Row> = reads
+        .iter()
+        .map(|r| match r {
+            Source::Probe(p) => (
+                h.by_second(&Key::Probe(h.followed().cloned(), p.clone()), end, n),
+                None,
+            ),
+            Source::Metric(m) => (h.by_second(&Key::Metric(*m), view.now, n), Some(*m)),
+        })
+        .collect();
+    let latency_top = rows
+        .iter()
+        .filter(|(_, m)| m.is_none())
+        .flat_map(|(v, _)| v.iter().flatten().flatten())
+        .fold(1.0f32, |a, b| a.max(*b));
+    for (values, metric) in &rows {
+        let top = match metric {
+            Some(m) if m.unit() == model::Unit::Percent => 100.0,
+            Some(_) => values
+                .iter()
+                .flatten()
+                .flatten()
+                .fold(1.0f32, |a, b| a.max(*b)),
+            None => latency_top,
+        };
+        let mut run: Vec<egui::Pos2> = Vec::new();
+        for (i, v) in values.iter().enumerate() {
+            match v {
+                Some(Some(v)) => run.push(egui::pos2(x(i), y(v / top))),
+                Some(None) => {
+                    painter.vline(x(i), rect.y_range(), egui::Stroke::new(1.0, theme::crit()));
+                }
+                None => {}
+            }
+            if !matches!(v, Some(Some(_))) && !run.is_empty() {
+                painter.line(std::mem::take(&mut run), egui::Stroke::new(1.0, line));
+            }
+        }
+        if !run.is_empty() {
+            painter.line(run, egui::Stroke::new(1.0, line));
+        }
+    }
 }
 
 /// The Verdict's severity for the latency card's edge: the top Finding's, else OK.
@@ -1785,6 +1975,7 @@ mod tests {
                 let view = View {
                     history: &h,
                     findings: &[],
+                    walk: &[],
                     diagnostics_off: false,
                     processes: &[],
                     adapters: &[],
@@ -1809,6 +2000,68 @@ mod tests {
         let y = top(&ctx).expect("the latency plot drew");
         // The fixture's slowest reply is about 130 ms; 8% margin on top of that is all.
         assert!(y < 1000.0, "latency axis grew to {y}");
+    }
+
+    #[test]
+    fn the_verdict_unfolds_its_rules_and_a_rule_opens_its_data() {
+        use verdict::{Outcome, Source, Step};
+        let h = History::open(None, config::Config::default().history_limits());
+        let findings = [Finding {
+            domain: verdict::FaultDomain::Clear,
+            severity: Severity::Ok,
+            headline: "All clear".into(),
+        }];
+        let step = |check, reads| Step {
+            outcome: Outcome::Passed,
+            check,
+            detail: "fine".into(),
+            reads,
+        };
+        let walk = [
+            step(
+                "Gateway reachable",
+                vec![Source::Probe("icmp://gateway".parse().unwrap())],
+            ),
+            step("CPU", vec![Source::Metric(Metric::CpuBusy)]),
+        ];
+        let mut config = config::Config::default();
+        let mut panel = Panel::default();
+        {
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(vec2(460.0, 1080.0))
+                .allow_missing_glyphs()
+                .with_accessibility_check(false)
+                .build_ui(|ui| {
+                    let view = View {
+                        history: &h,
+                        findings: &findings,
+                        walk: &walk,
+                        diagnostics_off: false,
+                        processes: &[],
+                        adapters: &[],
+                        links: &[],
+                        public: None,
+                        now: 1_800_000_000,
+                        elevated: false,
+                        config_error: None,
+                        notice: None,
+                        update: None,
+                        update_status: None,
+                        update_busy: false,
+                        updates_managed: false,
+                    };
+                    panel.show(ui, &view, &mut config);
+                });
+            harness.run();
+            assert!(harness.query_by_label("Gateway reachable").is_none());
+            harness.get_by_label("How the Verdict was reached").click();
+            harness.run();
+            harness.get_by_label("Gateway reachable");
+            harness.get_by_label("CPU: show on the System tab").click();
+            harness.run();
+        }
+        assert_eq!(panel.tab, Tab::System);
+        assert!(panel.walk_open);
     }
 
     #[test]
@@ -1838,6 +2091,7 @@ mod tests {
                 let view = View {
                     history: &h,
                     findings: &[],
+                    walk: &[],
                     diagnostics_off: false,
                     processes: &[],
                     adapters: &[],
@@ -1872,6 +2126,7 @@ mod tests {
                 let view = View {
                     history: &h,
                     findings: &[],
+                    walk: &[],
                     diagnostics_off: false,
                     processes: &[],
                     adapters: &[],
@@ -1914,6 +2169,7 @@ mod tests {
                 let view = View {
                     history: &h,
                     findings: &[],
+                    walk: &[],
                     diagnostics_off: false,
                     processes: &[],
                     adapters: &[],
@@ -1993,6 +2249,7 @@ mod tests {
         let view = View {
             history: &h,
             findings: &[],
+            walk: &[],
             diagnostics_off: false,
             processes: &[],
             adapters: &[],

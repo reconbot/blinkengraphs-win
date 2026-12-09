@@ -74,6 +74,7 @@ fn monitor_launched(fake: Fake, idle: IdleCheck, wait_until: Option<f64>) -> Mon
         // Launched at 0, so the first-launch Pause sits far before the tests' WALL.
         history: History::open_at(None, config.history_limits(), 0.0, false),
         findings: vec![],
+        walk: vec![],
         diagnostics_off: false,
         processes: vec![],
         adapters: vec![],
