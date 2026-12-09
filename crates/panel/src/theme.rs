@@ -183,6 +183,24 @@ pub fn install(ctx: &egui::Context) {
             break;
         }
     }
+    // egui's bundled fonts lack the ↓↑ arrows the NET header and sort marks use; put a symbol
+    // font last so any glyph the primary font misses still draws.
+    for path in [
+        r"C:\Windows\Fonts\seguisym.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("symbols".into(), FontData::from_owned(bytes).into());
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("symbols".into());
+            break;
+        }
+    }
     // Hacker's monospace: Cascadia Mono or Consolas, narrower than egui's bundled Hack.
     for path in [
         r"C:\Windows\Fonts\CascadiaMono.ttf",

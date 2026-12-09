@@ -592,20 +592,7 @@ const VIEW_WIDTHS: [f32; 4] = [0.0, 70.0, 64.0, 56.0];
 
 /// Color, window and aggregate for every latency Probe, as shown in the Panel and the Latency Meter.
 fn probe_views(ui: &mut Ui, config: &mut Config) {
-    let probes: Vec<Probe> = config
-        .rows()
-        .filter(|(_, r)| {
-            !r.url.is_local()
-                && !matches!(
-                    r.url.scheme,
-                    model::Scheme::Dns { .. } | model::Scheme::Public
-                )
-        })
-        .map(|(role, r)| match role {
-            Some(_) => r.url.clone().with_via(config.diagnostics.via()),
-            None => r.url.clone(),
-        })
-        .collect();
+    let probes = config.line_probes();
     let shade = if ui.visuals().dark_mode {
         Shade::Dark
     } else {

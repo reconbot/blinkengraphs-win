@@ -129,7 +129,7 @@ pub struct Panel {
     pub previewing: Option<palette::Preset>,
 }
 
-/// Impact ranks by CPU and memory together, each as a share of the busiest process listed.
+/// Impact ranks by CPU, memory and disk together, each as a share of the busiest process listed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ProcessSort {
     #[default]
@@ -379,7 +379,7 @@ impl Panel {
             })
             .collect();
         let fmt = move |v: f64| match primary.unit() {
-            Unit::BytesPerSec => bytes(v),
+            Unit::BytesPerSec => format!("{}/s", bytes(v)),
             Unit::Percent => format!("{v:.0}%"),
             _ => format!("{v:.0}"),
         };
@@ -446,11 +446,10 @@ impl Panel {
         });
         let series: Vec<(String, Color32, Vec<Point>)> = lines
             .iter()
-            .enumerate()
-            .map(|(i, l)| {
+            .map(|l| {
                 (
                     line_name(config, &l.probe, l.named.as_ref(), view.links),
-                    theme::probe(&l.probe, i),
+                    theme::probe(&l.probe, config.line_slot(&l.probe)),
                     l.points.clone(),
                 )
             })
@@ -465,7 +464,7 @@ impl Panel {
             self.window(view),
         );
         ui.horizontal_wrapped(|ui| {
-            for (i, line) in lines.iter().enumerate() {
+            for line in &lines {
                 let (l, p) = (&line.link, &line.probe);
                 let name = line_name(config, p, line.named.as_ref(), view.links);
                 let v = config.probe_view(p);
@@ -476,7 +475,7 @@ impl Panel {
                 // Refused by the OS, as a VPN's firewall refuses other adapters: not a loss.
                 if view.history.denied_on(l.as_ref(), p, view.now) {
                     let text = format!("{name}  not sent");
-                    dot(ui, theme::probe(p, i), 3.5);
+                    dot(ui, theme::probe(p, config.line_slot(p)), 3.5);
                     ui.label(RichText::new(text).small().color(theme::text_weak()))
                         .on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
                     continue;
@@ -497,8 +496,8 @@ impl Panel {
                         .map(|j| format!("  ±{j:.0}"))
                         .unwrap_or_default(),
                 );
-                dot(ui, theme::probe(p, i), 3.5);
-                ui.label(RichText::new(text).small().color(theme::probe(p, i)));
+                dot(ui, theme::probe(p, config.line_slot(p)), 3.5);
+                ui.label(RichText::new(text).small().color(theme::probe(p, config.line_slot(p))));
             }
         });
         let dns: Vec<Probe> = probes
@@ -918,15 +917,7 @@ fn processes(ui: &mut Ui, rows: &[ProcessRow], sort: &mut ProcessSort) {
                 ui.label(RichText::new("Sampling…").weak());
                 return;
             }
-            let max_cpu = rows.iter().map(|r| r.cpu_pct).fold(1.0, f32::max);
-            let max_mem = rows
-                .iter()
-                .map(|r| r.memory_bytes)
-                .max()
-                .unwrap_or(1)
-                .max(1) as f32;
-            let impact =
-                |r: &ProcessRow| (r.cpu_pct / max_cpu + r.memory_bytes as f32 / max_mem) / 2.0;
+            let impact = impact_scorer(rows);
             let mut sorted: Vec<&ProcessRow> = rows.iter().collect();
             match sort {
                 ProcessSort::Impact => sorted.sort_by(|a, b| impact(b).total_cmp(&impact(a))),
@@ -992,6 +983,23 @@ fn processes(ui: &mut Ui, rows: &[ProcessRow], sort: &mut ProcessSort) {
                 });
             }
         });
+}
+
+/// Impact is the mean of a process's CPU, memory and disk, each as a share of the busiest
+/// process listed, so a disk-heavy sync client ranks beside a CPU-heavy editor.
+fn impact_scorer(rows: &[ProcessRow]) -> impl Fn(&ProcessRow) -> f32 {
+    let max_cpu = rows.iter().map(|r| r.cpu_pct).fold(1.0, f32::max);
+    let max_mem = rows
+        .iter()
+        .map(|r| r.memory_bytes)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let max_disk = rows.iter().map(|r| r.disk_bps).fold(1.0, f64::max);
+    move |r| {
+        (r.cpu_pct / max_cpu + r.memory_bytes as f32 / max_mem + (r.disk_bps / max_disk) as f32)
+            / 3.0
+    }
 }
 
 fn impact_bar(ui: &mut Ui, score: f32) {
@@ -1536,6 +1544,25 @@ pub fn severity_dot(s: Severity) -> Color32 {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn impact_counts_disk_as_a_third_share_beside_cpu_and_memory() {
+        let row = |name: &str, cpu_pct, memory_bytes, disk_bps| ProcessRow {
+            name: name.into(),
+            pid: 0,
+            cpu_pct,
+            memory_bytes,
+            disk_bps,
+        };
+        let rows = [
+            row("code.exe", 20.0, 800 << 20, 0.0),
+            row("OneDrive.exe", 12.4, 400 << 20, 3.2e6),
+        ];
+        let impact = impact_scorer(&rows);
+        assert!((impact(&rows[0]) - (1.0 + 1.0 + 0.0) / 3.0).abs() < 1e-6);
+        assert!((impact(&rows[1]) - (0.62 + 0.5 + 1.0) / 3.0).abs() < 1e-6);
+        assert!(impact(&rows[1]) > impact(&rows[0]));
+    }
 
     #[test]
     fn previewing_a_theme_keeps_the_text_layout_so_the_list_holds_still() {
