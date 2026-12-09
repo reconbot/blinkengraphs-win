@@ -643,11 +643,11 @@ impl App {
                     let _ = self.config_changed(ui.ctx(), dragged);
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
-                Action::InstallUpdate => {
-                    if let Some(o) = &offer {
-                        install_update(o.clone(), self.updates.clone(), ui.ctx().clone())
-                    }
-                }
+                Action::InstallUpdate => install_update(
+                    self.config.updates.prereleases,
+                    self.updates.clone(),
+                    ui.ctx().clone(),
+                ),
                 Action::ReleaseNotes => {
                     if let Some(o) = offer
                         .as_ref()
@@ -772,11 +772,10 @@ fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
             let due = state.lock().unwrap().checked.due(model::now());
             if want.check && !update::managed() && (due || asked_for != Some(want.prereleases)) {
                 let mut checked = state.lock().unwrap().checked.clone();
-                checked.at = model::now();
-                match update::win::check(model::VERSION, want.prereleases) {
-                    Ok(offer) => (checked.offer, checked.error) = (offer, None),
-                    Err(e) => checked.error = Some(e),
-                }
+                checked.record(
+                    model::now(),
+                    update::win::check(model::VERSION, want.prereleases),
+                );
                 let _ = checked.save();
                 state.lock().unwrap().checked = checked;
                 asked_for = Some(want.prereleases);
@@ -787,16 +786,41 @@ fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
     updates
 }
 
-/// Downloads and checks the offer off the UI thread, then hands it to Windows Installer,
-/// which closes this tray and starts the new one.
-fn install_update(offer: update::Offer, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
-    let say = move |status: String, busy: bool| {
-        let mut u = state.lock().unwrap();
-        (u.status, u.busy) = (Some(status), busy);
-        ctx.request_repaint();
+/// Asks GitHub for the newest release first, since the offer shown may be a day old and
+/// superseded, then, off the UI thread, downloads and checks it and hands it to Windows
+/// Installer, which closes this tray and starts the new one.
+fn install_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
+    let say = {
+        let state = state.clone();
+        move |status: String, busy: bool| {
+            let mut u = state.lock().unwrap();
+            (u.status, u.busy) = (Some(status), busy);
+            ctx.request_repaint();
+        }
     };
-    say(format!("Downloading {}…", offer.msi), true);
+    say("Checking for the newest release…".into(), true);
     std::thread::spawn(move || {
+        let found = update::win::check(model::VERSION, prereleases);
+        let failed = found.as_ref().err().cloned();
+        let offer = {
+            let mut u = state.lock().unwrap();
+            u.checked.record(model::now(), found);
+            let _ = u.checked.save();
+            u.checked.offer.clone()
+        };
+        if let Some(e) = failed {
+            return say(
+                format!("Update failed: couldn't check for the newest release: {e}"),
+                false,
+            );
+        }
+        let Some(offer) = offer else {
+            return say(
+                format!("blinkengraphs {} is the newest.", model::VERSION),
+                false,
+            );
+        };
+        say(format!("Downloading {}…", offer.msi), true);
         let r = update::win::scope()
             .ok_or_else(|| {
                 "This copy isn't installed by the MSI, so it can't update itself; use Release notes to download it.".to_string()
