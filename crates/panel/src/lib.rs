@@ -1760,7 +1760,6 @@ mod tests {
                 now: 0,
                 elevated: false,
                 config_error: None,
-                config_notice: None,
                 notice: None,
                 update: None,
                 update_status: Some("blinkengraphs 7.1.0 is the newest."),
