@@ -83,6 +83,8 @@ pub struct HistoryDefaults {
     pub archives: Vec<ArchiveDefaults>,
     /// How long a Pause outlasts the resume. Windows' own, from `defaults.override.json` (ADR 0019).
     pub settle_s: f64,
+    /// Nothing is measured this long after a wake or a launch at sign-in (spec `rules/history.md`, Pauses).
+    pub wake_delay_s: f64,
 }
 
 #[derive(Debug, Deserialize)]

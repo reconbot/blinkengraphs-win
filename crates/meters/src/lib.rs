@@ -386,6 +386,7 @@ pub fn status(
                     model::LinkKind::Ethernet => "ethernet",
                     model::LinkKind::WiFi => "wifi",
                     model::LinkKind::Vpn => "vpn",
+                    model::LinkKind::Cellular => "cellular",
                     model::LinkKind::Other => "other",
                 }
                 .into(),

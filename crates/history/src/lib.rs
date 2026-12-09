@@ -9,7 +9,7 @@ pub use sketch::{Sketch, index as sketch_index, rep as sketch_rep};
 
 use archive::{Archive, written};
 use model::{Aggregate, HopResult, LinkId, Metric, Probe, ProbeResult, ProbeStat, Sample};
-use pause::{Pause, paused_s};
+use pause::{Pause, Resume, paused_s};
 use range::Sources;
 use rusqlite::Connection;
 use std::cell::RefCell;
@@ -99,6 +99,8 @@ pub struct Limits {
     /// How long after measuring resumes a Pause still lasts, while the network comes back
     /// (spec `rules/history.md`, Pauses; ADR 0019).
     pub settle_s: f64,
+    /// How long nothing is measured after a wake or a launch at sign-in.
+    pub wake_delay_s: f64,
 }
 
 #[derive(Default)]
@@ -173,13 +175,13 @@ pub fn estimate_bytes(series: usize, limits: &Limits, days: u32, measured: Optio
 impl History {
     /// `db: None` keeps everything in memory (tests, or a disk that refuses writes).
     pub fn open(db: Option<&Path>, limits: Limits) -> Self {
-        Self::open_at(db, limits, model::now_f64())
+        Self::open_at(db, limits, model::now_f64(), false)
     }
 
-    /// Opens History at `launch`. The time since measuring last stopped is a Pause that ends
-    /// the settle time after `launch`: the one a shutdown or suspend began, or after a kill,
-    /// one from the second after the newest result on disk.
-    pub fn open_at(db: Option<&Path>, limits: Limits, launch: f64) -> Self {
+    /// Opens History at `launch`. The time since measuring last stopped is a Pause: the one a
+    /// shutdown or suspend began, or after a kill, one from the second after the newest result
+    /// on disk. It ends the settle time after `launch`, or the Wake Delay after it at sign-in.
+    pub fn open_at(db: Option<&Path>, limits: Limits, launch: f64, at_sign_in: bool) -> Self {
         let store = Store::open(db);
         let now = launch as u64;
         let cursors = [0, 1, 2].map(|i| store.cursor(i));
@@ -223,13 +225,15 @@ impl History {
             }
         }
         h.link_changes = h.store.load_link_changes().into();
-        let end = launch + h.limits.settle_s;
+        let pause_s =
+            Resume::Launch { at_sign_in }.pause_s(h.limits.settle_s, h.limits.wake_delay_s);
+        let end = launch + pause_s;
         if let Some(open) = h.pauses.iter_mut().find(|p| p.end.is_infinite()) {
             open.end = end;
             h.unwritten_pauses.push(*open);
         } else {
             let newest = newest.max(h.store.alive());
-            let p = Pause::at_launch(newest, launch, h.limits.settle_s);
+            let p = Pause::at_launch(newest, launch, pause_s);
             if p.begin < p.end {
                 h.pauses.push(p);
                 h.unwritten_pauses.push(p);
@@ -1273,6 +1277,7 @@ mod tests {
             recent_window_s: 30,
             grace_s: 2,
             settle_s: 2.0,
+            wake_delay_s: 10.0,
         }
     }
 
@@ -1399,11 +1404,11 @@ mod tests {
         // Both launches at fixed times: one at the wall clock could land past Raw's two hours
         // when the test starts in an hour's last seconds.
         {
-            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64, false);
             feed(&mut h, t0, t0 + 900, |_| Some(12.0));
             // Dropped without close, as a kill or hibernate leaves it.
         }
-        let h = History::open_at(Some(&db.0), limits(), (t0 + 901) as f64);
+        let h = History::open_at(Some(&db.0), limits(), (t0 + 901) as f64, false);
         // Raw reached disk within RAW_WRITE_S of the last result.
         let kept = h.recent(&key(), usize::MAX).len() as u64;
         assert!(kept + RAW_WRITE_S >= 900, "{kept}");
@@ -1421,7 +1426,7 @@ mod tests {
         let db = TempDb::new("clear");
         let t0 = recent_start();
         {
-            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64, false);
             feed(&mut h, t0, t0 + 900, |_| Some(12.0));
             h.clear();
             assert!(h.recent(&key(), usize::MAX).is_empty());
@@ -1431,7 +1436,7 @@ mod tests {
             assert_eq!(h.recent(&key(), usize::MAX).len(), 10);
             h.close(t0 + 1010);
         }
-        let h = History::open_at(Some(&db.0), limits(), (t0 + 1011) as f64);
+        let h = History::open_at(Some(&db.0), limits(), (t0 + 1011) as f64, false);
         let kept = h.recent(&key(), usize::MAX);
         assert_eq!(kept.len(), 10, "only what came after the clear");
         assert!(kept.iter().all(|v| *v == Some(7.0)));
@@ -1447,11 +1452,11 @@ mod tests {
         let db = TempDb::new("restart");
         let t0 = recent_start();
         {
-            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64, false);
             feed(&mut h, t0, t0 + 250, |_| Some(5.0));
             h.close(t0 + 250);
         }
-        let mut h = History::open_at(Some(&db.0), limits(), (t0 + 700) as f64);
+        let mut h = History::open_at(Some(&db.0), limits(), (t0 + 700) as f64, false);
         feed(&mut h, t0 + 700, t0 + 701, |_| Some(5.0));
         let day = h.series(&key(), Range::Day, t0 + 701, Aggregate::Max);
         let first = day.first().unwrap();
@@ -1514,7 +1519,7 @@ mod tests {
     #[test]
     fn since_pause_counts_from_the_end_of_the_settle_time() {
         // A first launch is a Pause too: from the launch to the settle time after it.
-        let mut h = History::open_at(None, limits(), 0.0);
+        let mut h = History::open_at(None, limits(), 0.0, false);
         assert_eq!(h.since_pause_s(1.0), Some(0));
         assert_eq!(h.since_pause_s(50.0), Some(48));
         h.begin_pause(100.0);
@@ -1529,12 +1534,12 @@ mod tests {
         let db = TempDb::new("kill-pause");
         let t0 = recent_start();
         {
-            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64, false);
             feed(&mut h, t0, t0 + 20, |_| Some(5.0));
             // Dropped without close: only what reached disk survives.
         }
         let launch = (t0 + 400) as f64 + 0.5;
-        let h = History::open_at(Some(&db.0), limits(), launch);
+        let h = History::open_at(Some(&db.0), limits(), launch, false);
         // The first launch's Pause, then the kill's.
         let p = &h.pauses()[1..];
         assert_eq!(p.len(), 1);
@@ -1545,8 +1550,20 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_at_sign_in_pauses_for_the_wake_delay() {
+        let h = History::open_at(None, limits(), 1000.5, true);
+        assert_eq!(
+            h.pauses(),
+            [Pause {
+                begin: 1000.5,
+                end: 1010.5
+            }]
+        );
+    }
+
+    #[test]
     fn a_first_launch_begins_with_a_pause() {
-        let h = History::open_at(None, limits(), 1000.5);
+        let h = History::open_at(None, limits(), 1000.5, false);
         assert_eq!(
             h.pauses(),
             [Pause {
@@ -1561,14 +1578,14 @@ mod tests {
         let db = TempDb::new("offline-kill");
         let t0 = recent_start();
         {
-            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64, false);
             feed(&mut h, t0, t0 + 20, |_| Some(5.0));
             // Offline: nothing to record, but measuring goes on.
             for t in t0 + 20..t0 + 120 {
                 h.alive(t);
             }
         }
-        let h = History::open_at(Some(&db.0), limits(), (t0 + 400) as f64);
+        let h = History::open_at(Some(&db.0), limits(), (t0 + 400) as f64, false);
         let begin = h.pauses()[1].begin as u64;
         assert!(
             (t0 + 120 - RAW_WRITE_S..=t0 + 120).contains(&begin),
@@ -1581,13 +1598,13 @@ mod tests {
         let db = TempDb::new("shutdown-pause");
         let t0 = recent_start();
         {
-            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64, false);
             feed(&mut h, t0, t0 + 20, |_| Some(5.0));
             h.begin_pause((t0 + 20) as f64 + 0.25);
             h.close(t0 + 20);
         }
         let launch = (t0 + 600) as f64;
-        let h = History::open_at(Some(&db.0), limits(), launch);
+        let h = History::open_at(Some(&db.0), limits(), launch, false);
         assert_eq!(
             h.pauses()[1..],
             vec![Pause {
@@ -1750,14 +1767,14 @@ mod tests {
             reached: ttl == 2,
         };
         {
-            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64);
+            let mut h = History::open_at(Some(&db.0), limits(), (t0 - 10) as f64, false);
             h.set_followed(Some(wifi.clone()), t0);
             for t in t0..t0 + 20 {
                 h.record_round(Some(&wifi), &[], &[hop(t, 1, Some(1.0)), hop(t, 2, None)]);
             }
             h.close(t0 + 20);
         }
-        let mut h = History::open_at(Some(&db.0), limits(), (t0 + 30) as f64);
+        let mut h = History::open_at(Some(&db.0), limits(), (t0 + 30) as f64, false);
         assert_eq!(h.link_changes(), [(t0, Some(wifi.clone()))]);
         h.set_followed(Some(wifi), t0 + 30);
         let rows = h.hops(&probe());

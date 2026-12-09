@@ -18,11 +18,10 @@ use windows_sys::Win32::{
     NetworkManagement::IpHelper::{
         GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
         GAA_FLAG_SKIP_MULTICAST, GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, GetBestRoute2,
-        ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
-        IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
-        IP_GENERAL_FAILURE, IP_OPTION_INFORMATION, IP_REQ_TIMED_OUT, Icmp6CreateFile,
-        Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpParseReplies,
-        IcmpSendEcho2Ex, MIB_IPFORWARD_ROW2,
+        ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, IP_ADAPTER_ADDRESSES_LH, IP_GENERAL_FAILURE,
+        IP_OPTION_INFORMATION, IP_REQ_TIMED_OUT, Icmp6CreateFile, Icmp6ParseReplies,
+        Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpParseReplies, IcmpSendEcho2Ex,
+        MIB_IPFORWARD_ROW2,
     },
     NetworkManagement::Ndis::{IfOperStatusUp, NET_LUID_LH},
     Networking::WinSock::{
@@ -542,21 +541,16 @@ pub fn links() -> Vec<Link> {
             u = e.Next;
         }
         let default_route = default == Some(luid) || default_v6 == Some(luid);
+        let kind = LinkKind::from_if_type(a.IfType);
         let gateway = gateways
             .iter()
             .find(|g| g.is_ipv4())
             .or_else(|| gateways.first())
-            .copied();
+            .copied()
+            .filter(|_| kind != LinkKind::Cellular);
         if gateway.is_none() && !default_route {
             continue;
         }
-        let kind = match a.IfType {
-            IF_TYPE_ETHERNET_CSMACD => LinkKind::Ethernet,
-            IF_TYPE_IEEE80211 => LinkKind::WiFi,
-            // Wintun and WireGuard adapters report IF_TYPE_PROP_VIRTUAL (research 07 §4).
-            IF_TYPE_PPP | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL => LinkKind::Vpn,
-            _ => LinkKind::Other,
-        };
         out.push(Link {
             id: LinkId {
                 luid,
@@ -684,7 +678,12 @@ pub(crate) fn family_up(v6: bool) -> bool {
 
 /// https://learn.microsoft.com/windows/win32/api/netioapi/nf-netioapi-getbestroute2
 pub fn gateway() -> Option<IpAddr> {
-    sockaddr_inet(&default_route()?.NextHop).filter(|a| !a.is_unspecified())
+    let route = default_route()?;
+    // A cellular Link has no Gateway, whatever next hop its route names.
+    if LinkKind::from_luid(unsafe { route.InterfaceLuid.Value }) == LinkKind::Cellular {
+        return None;
+    }
+    sockaddr_inet(&route.NextHop).filter(|a| !a.is_unspecified())
 }
 
 /// First IPv4 DNS server of the adapter that carries the default route.

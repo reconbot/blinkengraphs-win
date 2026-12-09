@@ -267,9 +267,12 @@ impl App {
         let db = config::history_db();
         let wake_ctx = ctx.clone();
         watch_display();
+        // The Run value passes it (installer, ADR 0041); a launch by hand measures at once.
+        let at_sign_in = std::env::args().any(|a| a == "--at-sign-in");
         let engine = Engine::start(
             config.clone(),
             Some(db.clone()),
+            at_sign_in,
             move || wake_ctx.request_repaint(),
             Box::new(idle),
         );

@@ -180,6 +180,10 @@ impl Prober {
         self.shared.wake.notify_all();
     }
 
+    pub fn paused(&self) -> bool {
+        self.shared.control.lock().unwrap().paused
+    }
+
     fn spawn(&self, generation: u64, groups: Vec<ProbeGroup>) {
         let mut threads = self.threads.lock().unwrap();
         threads.retain(|t| !t.is_finished());
@@ -320,9 +324,10 @@ impl Ticker {
         let via = self.group.link.as_ref();
         let mut addrs: HashMap<&Probe, IpAddr> = HashMap::new();
         for p in &self.group.probes {
-            // A Link's Gateway is its own, not the default route's.
-            let addr = match (&p.target, via.and_then(|l| l.id.gateway)) {
-                (Target::Gateway, Some(g)) => Some(g),
+            // A Link's Gateway is its own, not the default route's; a Link with none, such as a
+            // cellular one, sends no Gateway Probe.
+            let addr = match (&p.target, via) {
+                (Target::Gateway, Some(l)) => l.id.gateway,
                 _ => shared.resolve(&p.target, p.family()),
             };
             // A name that doesn't resolve sends nothing and records nothing (spec

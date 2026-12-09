@@ -65,10 +65,14 @@ fn monitor(fake: Fake, idle: bool) -> Monitor<Fake> {
 }
 
 fn monitor_with(fake: Fake, idle: IdleCheck) -> Monitor<Fake> {
+    monitor_launched(fake, idle, None)
+}
+
+fn monitor_launched(fake: Fake, idle: IdleCheck, wait_until: Option<f64>) -> Monitor<Fake> {
     let config = Config::default();
     let shared = Arc::new(Mutex::new(Shared {
         // Launched at 0, so the first-launch Pause sits far before the tests' WALL.
-        history: History::open_at(None, config.history_limits(), 0.0),
+        history: History::open_at(None, config.history_limits(), 0.0, false),
         findings: vec![],
         diagnostics_off: false,
         processes: vec![],
@@ -78,7 +82,7 @@ fn monitor_with(fake: Fake, idle: IdleCheck) -> Monitor<Fake> {
         paused: false,
         sample_count: 0,
     }));
-    Monitor::new(config, shared, fake, idle)
+    Monitor::new(config, shared, fake, idle, wait_until)
 }
 
 fn domains(m: &Monitor<Fake>) -> Vec<FaultDomain> {
@@ -121,7 +125,7 @@ fn processes_are_read_only_while_the_panel_is_open() {
     m.tick(t0, WALL);
     assert_eq!(reads.load(Ordering::Relaxed), 0);
     m.command(Command::PanelOpen(true));
-    m.tick(t0 + Duration::from_secs(5), WALL + 5.0);
+    ticks(&mut m, t0, 1..=1);
     assert_eq!(reads.load(Ordering::Relaxed), 1);
 }
 
@@ -167,6 +171,21 @@ fn pauses(m: &Monitor<Fake>) -> Vec<history::pause::Pause> {
 
 fn settle() -> f64 {
     config::defaults::get().history.settle_s
+}
+
+fn wake_delay() -> f64 {
+    config::defaults::get().history.wake_delay_s
+}
+
+/// Ticks once a second at each of `secs` after `t0`: further apart, a tick reads as a sleep.
+fn ticks(m: &mut Monitor<Fake>, t0: Instant, secs: std::ops::RangeInclusive<u64>) {
+    for i in secs {
+        m.tick(t0 + Duration::from_secs(i), WALL + i as f64);
+    }
+}
+
+fn sample_count(m: &Monitor<Fake>) -> u64 {
+    m.shared.lock().unwrap().sample_count
 }
 
 fn round(start: f64, end: f64) -> probe::Round {
@@ -218,11 +237,79 @@ fn suspend_and_resume_bound_a_pause() {
     m.command(Command::Suspend(WALL + 0.5));
     assert!(m.shared.lock().unwrap().paused);
     m.command(Command::Resume(WALL + 3600.0));
+    m.tick(t0 + Duration::from_secs(3610), WALL + 3600.0 + wake_delay());
     assert!(!m.shared.lock().unwrap().paused);
     let p = pauses(&m);
     assert_eq!(
         (p[0].begin, p[0].end),
-        (WALL + 0.5, WALL + 3600.0 + settle())
+        (WALL + 0.5, WALL + 3600.0 + wake_delay())
+    );
+}
+
+#[test]
+fn a_wake_measures_nothing_for_the_wake_delay() {
+    let mut m = monitor(Fake::default(), false);
+    let t0 = Instant::now();
+    m.tick(t0, WALL);
+    m.command(Command::Suspend(WALL + 0.5));
+    m.command(Command::Resume(WALL + 3600.0));
+    let mut t = t0;
+    for i in 0..9 {
+        t = t0 + Duration::from_secs(3600 + i);
+        m.tick(t, WALL + 3600.0 + i as f64);
+    }
+    assert_eq!(sample_count(&m), 1, "sampled during the Wake Delay");
+    assert!(m.prober.paused(), "probed during the Wake Delay");
+    assert!(m.shared.lock().unwrap().paused);
+    m.tick(
+        t + Duration::from_millis(1500),
+        WALL + 3600.0 + wake_delay() + 0.5,
+    );
+    assert_eq!(sample_count(&m), 2);
+    assert!(!m.prober.paused());
+    assert_eq!(
+        pauses(&m)[0].end,
+        WALL + 3600.0 + wake_delay(),
+        "no settle time after it"
+    );
+}
+
+#[test]
+fn a_launch_at_sign_in_measures_nothing_for_the_wake_delay() {
+    let idle = Box::new(|| false);
+    let mut m = monitor_launched(Fake::default(), idle, Some(WALL + wake_delay()));
+    let t0 = Instant::now();
+    m.tick(t0, WALL + 1.0);
+    assert_eq!(sample_count(&m), 0);
+    assert!(m.prober.paused());
+    assert!(m.shared.lock().unwrap().paused);
+    m.tick(t0 + Duration::from_secs(10), WALL + wake_delay());
+    assert_eq!(sample_count(&m), 1);
+    assert!(!m.prober.paused());
+}
+
+#[test]
+fn resting_when_the_wake_delay_ends_keeps_the_pause_until_the_rest_ends() {
+    let idle = Arc::new(AtomicBool::new(false));
+    let flag = idle.clone();
+    let mut m = monitor_with(
+        Fake::default(),
+        Box::new(move || flag.load(Ordering::Relaxed)),
+    );
+    let t0 = Instant::now();
+    m.tick(t0, WALL);
+    m.command(Command::Suspend(WALL + 1.0));
+    m.command(Command::Resume(WALL + 100.0));
+    idle.store(true, Ordering::Relaxed);
+    m.tick(t0 + Duration::from_secs(1), WALL + 101.0);
+    m.tick(t0 + Duration::from_secs(20), WALL + 120.0);
+    idle.store(false, Ordering::Relaxed);
+    m.tick(t0 + Duration::from_secs(40), WALL + 140.0);
+    let p = pauses(&m);
+    assert_eq!(p.len(), 1);
+    assert_eq!(
+        (p[0].begin, p[0].end),
+        (WALL + 1.0, WALL + 140.0 + settle())
     );
 }
 
@@ -235,6 +322,7 @@ fn a_round_a_pause_cut_records_nothing() {
     m.command(Command::Suspend(WALL + 0.8));
     m.round(round(WALL + 0.1, WALL + 1.1));
     m.command(Command::Resume(WALL + 10.0));
+    m.tick(Instant::now(), WALL + 10.0 + wake_delay());
     m.round(round(WALL + 20.1, WALL + 20.2));
     let h = &m.shared.lock().unwrap().history;
     let key = history::Key::Probe(Some(wired.id), icmp_1111());
@@ -279,9 +367,11 @@ fn a_sleep_with_no_notice_is_found_and_paused() {
     m.tick(t0, WALL);
     *slept.lock().unwrap() = 600.0;
     m.tick(t0 + Duration::from_secs(1), WALL + 601.0);
+    assert!(m.prober.paused(), "probed during the Wake Delay");
+    m.tick(t0 + Duration::from_secs(11), WALL + 601.0 + wake_delay());
     let p = pauses(&m);
     assert_eq!(p.len(), 1);
-    assert_eq!((p[0].begin, p[0].end), (WALL, WALL + 601.0 + settle()));
+    assert_eq!((p[0].begin, p[0].end), (WALL, WALL + 601.0 + wake_delay()));
 }
 
 #[test]
@@ -295,9 +385,10 @@ fn a_wall_clock_gap_is_a_sleep_even_when_the_sleep_clock_barely_moves() {
     m.tick(t0, WALL);
     *slept.lock().unwrap() = 0.5;
     m.tick(t0 + Duration::from_secs(1), WALL + 30.0);
+    m.tick(t0 + Duration::from_secs(11), WALL + 30.0 + wake_delay());
     let p = pauses(&m);
     assert_eq!(p.len(), 1);
-    assert_eq!((p[0].begin, p[0].end), (WALL, WALL + 30.0 + settle()));
+    assert_eq!((p[0].begin, p[0].end), (WALL, WALL + 30.0 + wake_delay()));
 }
 
 #[test]
@@ -316,7 +407,7 @@ fn the_verdict_says_resuming_after_a_pause() {
     let t0 = Instant::now();
     m.command(Command::Suspend(WALL));
     m.command(Command::Resume(WALL + 100.0));
-    m.tick(t0, WALL + 101.0);
+    m.tick(t0, WALL + 100.0 + wake_delay());
     assert!(domains(&m).contains(&FaultDomain::Paused));
 }
 
@@ -476,7 +567,7 @@ fn under_a_vpn_the_gateway_probes_are_the_carrying_link_s() {
     vpn.kind = model::LinkKind::Vpn;
     vpn.id.gateway = None;
     let wifi = link(2, "Wi-Fi", false);
-    let mut h = History::open_at(None, Config::default().history_limits(), 0.0);
+    let mut h = History::open_at(None, Config::default().history_limits(), 0.0, false);
     let gw: model::Probe = "icmp://gateway".parse().unwrap();
     let one = icmp_1111();
     for t in AT - 20..AT {
@@ -526,7 +617,7 @@ fn the_public_address_reaches_the_panel_and_refreshes_when_the_links_change() {
     );
     assert_eq!(refreshes.load(Ordering::Relaxed), 0);
     links.lock().unwrap().push(link(2, "Wi-Fi", true));
-    m.tick(t0 + Duration::from_secs(10), WALL + 10.0);
+    ticks(&mut m, t0, 1..=10);
     assert_eq!(refreshes.load(Ordering::Relaxed), 1);
 }
 

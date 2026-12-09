@@ -292,6 +292,34 @@ fn a_link_s_probes_leave_from_it_and_its_gateway_is_its_own() {
 }
 
 #[test]
+fn a_link_with_no_gateway_sends_no_gateway_probe() {
+    // A cellular Link has none, whatever first hop the OS reports (spec `rules/probe.md`).
+    let cellular = Link {
+        id: LinkId {
+            luid: 9,
+            gateway: None,
+            gateway_mac: None,
+        },
+        alias: "Cellular".into(),
+        kind: LinkKind::Cellular,
+        ..wifi()
+    };
+    let net = Net::up();
+    let sent = net.sent.clone();
+    let (_p, rx) = start_on(
+        net,
+        Some(cellular),
+        vec![
+            Probe::tcp(Target::Addr(V4), 443),
+            Probe::icmp(Target::Gateway),
+        ],
+    );
+    let r = round(&rx);
+    assert_eq!(r.probes.len(), 1, "{:?}", r.probes);
+    assert_eq!(*sent.lock().unwrap(), [(Some(9), V4)]);
+}
+
+#[test]
 fn a_target_its_link_does_not_route_is_absent_not_lost() {
     let net = Net {
         unrouted: vec![V4],

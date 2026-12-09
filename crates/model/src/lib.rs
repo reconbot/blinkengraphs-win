@@ -529,7 +529,33 @@ pub enum LinkKind {
     Ethernet,
     WiFi,
     Vpn,
+    /// Mobile broadband. It has no Gateway: its first hop is the carrier's router, not part of
+    /// the user's network (spec `CONTEXT.md`, Gateway).
+    Cellular,
     Other,
+}
+
+impl LinkKind {
+    /// From the interface type Windows reports (`ipifcons.h`).
+    /// https://learn.microsoft.com/windows/win32/api/iptypes/ns-iptypes-ip_adapter_addresses_lh
+    pub fn from_if_type(if_type: u32) -> LinkKind {
+        match if_type {
+            6 => LinkKind::Ethernet,
+            71 => LinkKind::WiFi,
+            // PPP, tunnel, and the proprietary virtual type Wintun and WireGuard report
+            // (research 07 §4).
+            23 | 53 | 131 => LinkKind::Vpn,
+            // IF_TYPE_WWANPP and IF_TYPE_WWANPP2: mobile broadband over GSM and CDMA.
+            243 | 244 => LinkKind::Cellular,
+            _ => LinkKind::Other,
+        }
+    }
+
+    /// A NET_LUID carries the interface type in its top 16 bits.
+    /// https://learn.microsoft.com/windows/win32/api/ifdef/ns-ifdef-net_luid_lh
+    pub fn from_luid(luid: u64) -> LinkKind {
+        LinkKind::from_if_type((luid >> 48) as u32)
+    }
 }
 
 /// One adapter's current attachment to a network, and what it takes to send from it.
@@ -610,6 +636,18 @@ pub fn rtt_text(ms: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::LinkKind;
+
+    #[test]
+    fn a_wwan_interface_is_a_cellular_link_and_so_is_its_luid() {
+        assert_eq!(LinkKind::from_if_type(243), LinkKind::Cellular);
+        assert_eq!(LinkKind::from_if_type(244), LinkKind::Cellular);
+        assert_eq!(LinkKind::from_if_type(71), LinkKind::WiFi);
+        assert_eq!(LinkKind::from_if_type(6), LinkKind::Ethernet);
+        assert_eq!(LinkKind::from_if_type(53), LinkKind::Vpn);
+        assert_eq!(LinkKind::from_luid(243 << 48 | 5 << 24), LinkKind::Cellular);
+    }
+
     use super::*;
 
     #[test]

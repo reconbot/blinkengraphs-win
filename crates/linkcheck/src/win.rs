@@ -398,6 +398,7 @@ fn kind_name(k: LinkKind) -> &'static str {
         LinkKind::Ethernet => "Ethernet",
         LinkKind::WiFi => "Wi-Fi",
         LinkKind::Vpn => "VPN",
+        LinkKind::Cellular => "Cellular",
         LinkKind::Other => "Other",
     }
 }
