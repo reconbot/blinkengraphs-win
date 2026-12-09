@@ -538,6 +538,7 @@ impl Config {
             recent_window_s: d.history.recent_window_s,
             grace_s: history::archive::grace_s(d.max_timeout_ms),
             settle_s: d.history.settle_s,
+            wake_delay_s: d.history.wake_delay_s,
         }
     }
 }

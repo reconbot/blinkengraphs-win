@@ -10,7 +10,7 @@ fn main() {
     let exe = args.next();
 
     let config = config::Config::default();
-    let engine = engine::Engine::start(config.clone(), None, || {}, Box::new(|| false));
+    let engine = engine::Engine::start(config.clone(), None, false, || {}, Box::new(|| false));
     let start = Instant::now();
     let cpu0 = os::cpu_time();
     let mut drawn = 0u64;

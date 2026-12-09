@@ -10,12 +10,41 @@ pub struct Pause {
 impl Pause {
     /// The Pause a launch finds: from the second after the newest record of any kind in Raw
     /// (a result, a Sample, a mark or a Link change), or from the launch when Raw is empty, to
-    /// the settle time after launch.
-    pub fn at_launch(newest_record: Option<u64>, launch: f64, settle_s: f64) -> Pause {
+    /// `pause_s` after launch (`Resume::pause_s`).
+    pub fn at_launch(newest_record: Option<u64>, launch: f64, pause_s: f64) -> Pause {
         Pause {
             begin: newest_record.map_or(launch, |at| at as f64 + 1.0),
-            end: launch + settle_s,
+            end: launch + pause_s,
         }
+    }
+}
+
+/// What ends a stretch of not measuring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resume {
+    /// The machine woke from sleep.
+    Wake,
+    /// Resting while idle ended.
+    RestEnd,
+    Launch {
+        at_sign_in: bool,
+    },
+}
+
+impl Resume {
+    /// How long the Pause outlasts the resume. A wake or a launch at sign-in waits the Wake
+    /// Delay, measuring nothing, and the Pause ends with it; anything else ends it the settle
+    /// time after measuring resumes (spec `rules/history.md`, Pauses).
+    pub fn pause_s(self, settle_s: f64, wake_delay_s: f64) -> f64 {
+        match self {
+            Resume::Wake | Resume::Launch { at_sign_in: true } => wake_delay_s,
+            Resume::RestEnd | Resume::Launch { at_sign_in: false } => settle_s,
+        }
+    }
+
+    /// Whether nothing is measured until the Pause ends.
+    pub fn waits(self) -> bool {
+        matches!(self, Resume::Wake | Resume::Launch { at_sign_in: true })
     }
 }
 

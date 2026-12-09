@@ -54,6 +54,7 @@ jobs:
             }
             $run = Get-ItemPropertyValue "$($c.run)\Software\Microsoft\Windows\CurrentVersion\Run" -Name blinkengraphs
             if ($run -notlike '*blinkengraphs-tray.exe*') { throw "$($c.name): Run starts $run, not the tray" }
+            if ($run -notlike '* --at-sign-in') { throw "$($c.name): Run starts $run, without --at-sign-in for the Wake Delay" }
             $path = [Environment]::GetEnvironmentVariable('PATH', $c.env)
             if ($path -notlike "*$($c.dir)*") { throw "$($c.name): $($c.dir) not on the $($c.env) PATH: $path" }
             Msi "/x `"$msi`" /qn /norestart /l*v msi.log $($c.args)"

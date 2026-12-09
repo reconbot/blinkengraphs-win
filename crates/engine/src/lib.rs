@@ -64,24 +64,30 @@ pub struct Engine {
 pub type IdleCheck = Box<dyn Fn() -> bool + Send>;
 
 impl Engine {
+    /// `at_sign_in`: Windows started the app at sign-in, so it waits the Wake Delay first.
     pub fn start(
         config: Config,
         db: Option<PathBuf>,
+        at_sign_in: bool,
         wake: impl Fn() + Send + 'static,
         idle: IdleCheck,
     ) -> Self {
         let sensors = SystemSensors::new(adapter(&config), public_every(&config));
-        Self::start_with(config, db, sensors, wake, idle)
+        Self::start_with(config, db, at_sign_in, sensors, wake, idle)
     }
 
     pub fn start_with(
         config: Config,
         db: Option<PathBuf>,
+        at_sign_in: bool,
         sensors: impl Sensors + 'static,
         wake: impl Fn() + Send + 'static,
         idle: IdleCheck,
     ) -> Self {
-        let history = History::open(db.as_deref(), config.history_limits());
+        let launch = model::now_f64();
+        let limits = config.history_limits();
+        let wait_until = at_sign_in.then_some(launch + limits.wake_delay_s);
+        let history = History::open_at(db.as_deref(), limits, launch, at_sign_in);
         let shared = Arc::new(Mutex::new(Shared {
             history,
             findings: vec![],
@@ -98,7 +104,7 @@ impl Engine {
         thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                let mut m = Monitor::new(config, s, sensors, idle);
+                let mut m = Monitor::new(config, s, sensors, idle, wait_until);
                 run(&mut m, rx, wake)
             })
             .expect("spawn engine");
@@ -374,6 +380,9 @@ struct Monitor<S> {
     /// The last reading of `Sensors::slept_s`, and when it was taken.
     slept: Option<(f64, f64)>,
     settle_s: f64,
+    wake_delay_s: f64,
+    /// When the running Wake Delay ends: nothing is measured until then.
+    delayed_until: Option<f64>,
     /// Per Link, the stretches after it appeared or changed that cut its own Rounds.
     settles: HashMap<model::LinkId, Vec<history::pause::Pause>>,
     /// The Captive-portal member's last successful GET.
@@ -396,13 +405,22 @@ fn settle_s(l: &model::Link, settle_s: f64) -> f64 {
 }
 
 impl<S: Sensors> Monitor<S> {
-    fn new(config: Config, shared: Arc<Mutex<Shared>>, mut sensors: S, idle: IdleCheck) -> Self {
+    /// `wait_until`: the end of a launch's Wake Delay, when it launched at sign-in.
+    fn new(
+        config: Config,
+        shared: Arc<Mutex<Shared>>,
+        mut sensors: S,
+        idle: IdleCheck,
+        wait_until: Option<f64>,
+    ) -> Self {
         // Links first, so the first Rounds already go out on them.
         let links = sensors.links();
         sensors.set_links(links.iter().map(|l| l.id.luid).collect());
         let (prober, events) = Prober::start(groups_on(&config, &links), config.probe_limits());
+        prober.set_paused(wait_until.is_some());
         {
             let mut s = shared.lock().unwrap();
+            s.paused = wait_until.is_some();
             let f = followed(&config, &links);
             s.history.set_followed(f, model::now());
             s.history.set_intervals(intervals(&config));
@@ -421,6 +439,8 @@ impl<S: Sensors> Monitor<S> {
             suspended: false,
             slept: None,
             settle_s: config::defaults::get().history.settle_s,
+            wake_delay_s: config::defaults::get().history.wake_delay_s,
+            delayed_until: wait_until,
             settles: HashMap::new(),
             captive: None,
             next_sample: now,
@@ -447,27 +467,27 @@ impl<S: Sensors> Monitor<S> {
             Command::Shutdown(_) => {}
             Command::ClearHistory => self.shared.lock().unwrap().history.clear(),
             Command::Suspend(at) => {
-                if self.measuring() {
-                    self.stop(at);
-                }
+                // Also while resting or in a Wake Delay: a launch's delay has already closed
+                // its Pause, so the sleep needs one of its own.
+                self.stop(at);
                 self.suspended = true;
+                self.delayed_until = None;
             }
             Command::Resume(at) => {
                 // The time asleep is this Pause's, not a missed one. A resume with no suspend
-                // before it (a critical one) keeps the reading, so the next tick finds the sleep.
+                // before it (a critical one) keeps the reading, so the next tick finds the sleep
+                // and waits the Wake Delay from there.
                 if self.suspended {
                     self.slept = None;
-                }
-                self.suspended = false;
-                if self.measuring() {
-                    self.start(at);
+                    self.suspended = false;
+                    self.delayed_until = Some(at + self.wake_delay_s);
                 }
             }
         }
     }
 
     fn measuring(&self) -> bool {
-        !self.resting && !self.suspended
+        !self.resting && !self.suspended && self.delayed_until.is_none()
     }
 
     /// Measuring stops at `at`: a Pause begins and the Prober rests.
@@ -478,12 +498,12 @@ impl<S: Sensors> Monitor<S> {
         s.paused = true;
     }
 
-    /// Measuring resumes at `at`; the Pause lasts the settle time more, while the network
-    /// comes back (spec `rules/history.md`, Pauses).
-    fn start(&mut self, at: f64) {
+    /// Measuring resumes at `at`; the Pause lasts `pause_s` more (spec `rules/history.md`,
+    /// Pauses).
+    fn start(&mut self, at: f64, pause_s: f64) {
         self.prober.set_paused(false);
         let mut s = self.shared.lock().unwrap();
-        s.history.end_pause(at + self.settle_s);
+        s.history.end_pause(at + pause_s);
         s.paused = false;
     }
 
@@ -562,11 +582,24 @@ impl<S: Sensors> Monitor<S> {
             && (slept - before > 1.0 || wall - last >= 2.0)
             && self.measuring()
         {
-            let mut s = self.shared.lock().unwrap();
-            s.history.begin_pause(last);
-            s.history.end_pause(wall + self.settle_s);
+            self.stop(last);
+            self.delayed_until = Some(wall + self.wake_delay_s);
         }
         self.slept = Some((slept, wall));
+    }
+
+    /// When the Wake Delay ends, measuring resumes and the Pause ends with it, or, resting by
+    /// then, the Pause runs on until the rest ends.
+    fn end_wake_delay(&mut self, wall: f64) {
+        let Some(until) = self.delayed_until.filter(|&t| wall >= t) else {
+            return;
+        };
+        self.delayed_until = None;
+        if self.measuring() {
+            self.start(until, 0.0);
+        } else {
+            self.stop(until);
+        }
     }
 
     /// Records Probe results, then, when a Sample is due, takes it and updates the Verdict.
@@ -574,6 +607,7 @@ impl<S: Sensors> Monitor<S> {
     fn tick(&mut self, now: Instant, wall: f64) -> bool {
         let at = wall as u64;
         self.catch_missed_sleep(wall);
+        self.end_wake_delay(wall);
         let events: Vec<Event> = self.events.try_iter().collect();
         for e in events {
             if let Event::Round(r) = e {
@@ -592,7 +626,7 @@ impl<S: Sensors> Monitor<S> {
             self.resting = rest;
             match (was, self.measuring()) {
                 (true, false) => self.stop(wall),
-                (false, true) => self.start(wall),
+                (false, true) => self.start(wall, self.settle_s),
                 _ => {}
             }
         }

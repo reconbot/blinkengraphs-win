@@ -100,7 +100,7 @@
              Apps > Startup switches it off by its name, so the Name must not change (ADR 0041). -->
         <Component Id="Autostart" Condition="AUTOSTART = &quot;1&quot;">
           <RegistryValue Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\Run"
-                         Name="blinkengraphs" Type="string" Value="&quot;[#tray]&quot;" KeyPath="yes" />
+                         Name="blinkengraphs" Type="string" Value="&quot;[#tray]&quot; --at-sign-in" KeyPath="yes" />
         </Component>
         <Component Id="Cli">
           <File Id="cli" Source="$(Bin)\blinkengraphs.exe" KeyPath="yes">

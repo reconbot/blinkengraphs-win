@@ -1,6 +1,6 @@
 use history::Row;
 use history::archive::Archive;
-use history::pause::Pause;
+use history::pause::{Pause, Resume};
 use history::range::{GraphPoint, Range, Source, Sources, State};
 use model::{Probe, ProbeStat};
 use serde_json::{Value, json};
@@ -715,6 +715,48 @@ fn history_launch() {
             json!({"begin": p.begin, "end": p.end}),
             c["expected"],
             "history/launch {}",
+            c["name"]
+        );
+    }
+}
+
+#[test]
+fn history_wake() {
+    for c in load("vectors/history/wake.json")["cases"]
+        .as_array()
+        .unwrap()
+    {
+        let (at, settle_s) = (c["at"].as_f64().unwrap(), c["settle_s"].as_f64().unwrap());
+        let wake_delay_s = c["wake_delay_s"].as_f64().unwrap();
+        let resume = match c["event"].as_str().unwrap() {
+            "wake" => Resume::Wake,
+            "rest_end" => Resume::RestEnd,
+            "launch" => Resume::Launch {
+                at_sign_in: c["at_sign_in"].as_bool().unwrap(),
+            },
+            e => panic!("history/wake: unknown event {e}"),
+        };
+        let lasts_s = resume.pause_s(settle_s, wake_delay_s);
+        let p = match resume {
+            Resume::Launch { .. } => Pause::at_launch(
+                c["records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["at"].as_u64().unwrap())
+                    .max(),
+                at,
+                lasts_s,
+            ),
+            _ => Pause {
+                begin: c["begin"].as_f64().unwrap(),
+                end: at + lasts_s,
+            },
+        };
+        assert_eq!(
+            json!({"begin": p.begin, "end": p.end}),
+            c["expected"],
+            "history/wake {}",
             c["name"]
         );
     }
