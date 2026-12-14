@@ -1,5 +1,7 @@
 # `blinkengraphs ping` logs every reply and hop in one record format
 
+Superseded in part by [ADR 0043](0043-cli-output-is-the-spec-s-records.md): the records are the spec's. When the log is written and replayed still holds.
+
 `ping` keeps the last 24 h in memory (`--memory`) and writes nothing to disk unless asked. `--log PATH` appends each record as a line of JSON Lines or CSV. The format comes from `--log-format`, else from the extension (`.csv`, or `.jsonl`, `.ndjson`, `.json`). When `PATH` already exists, its records for this run's targets within the memory window are replayed into the graphs first. When stdout isn't a console, it gets the same records, as JSONL unless `--log-format` says otherwise. `--plain` keeps the human lines and the final report.
 
 ## Records

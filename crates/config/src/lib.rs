@@ -527,6 +527,12 @@ impl Config {
         }
     }
 
+    /// A1, A2 and A3's steps.
+    pub fn archive_steps() -> [u64; 3] {
+        let d = defaults::get();
+        std::array::from_fn(|i| d.history.archives[i].step_s)
+    }
+
     /// What History keeps: the user's retention, the spec's windows.
     pub fn history_limits(&self) -> history::Limits {
         let d = defaults::get();

@@ -474,10 +474,10 @@ dependencies = [
  "model",
  "probe",
  "ratatui",
+ "records",
  "serde",
  "serde_json",
  "update",
- "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -498,7 +498,7 @@ dependencies = [
  "ipc",
  "meters",
  "model",
- "palette 7.2.0",
+ "palette 7.3.0",
  "panel",
  "render",
  "softbuffer",
@@ -777,7 +777,7 @@ version = "7.3.0"
 dependencies = [
  "history",
  "model",
- "palette 7.2.0",
+ "palette 7.3.0",
  "probe",
  "serde",
  "serde_json",
@@ -793,8 +793,9 @@ dependencies = [
  "history",
  "meters",
  "model",
- "palette 7.2.0",
+ "palette 7.3.0",
  "probe",
+ "records",
  "render",
  "serde_json",
  "verdict",
@@ -2101,6 +2102,7 @@ name = "history"
 version = "7.3.0"
 dependencies = [
  "model",
+ "records",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2552,6 +2554,7 @@ dependencies = [
  "ipc",
  "model",
  "render",
+ "serde",
  "serde_json",
  "verdict",
 ]
@@ -3169,7 +3172,7 @@ dependencies = [
  "fixtures",
  "history",
  "model",
- "palette 7.2.0",
+ "palette 7.3.0",
  "probe",
  "update",
  "verdict",
@@ -3683,6 +3686,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "records"
+version = "7.3.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3725,7 +3735,7 @@ version = "7.3.0"
 dependencies = [
  "ab_glyph",
  "model",
- "palette 7.2.0",
+ "palette 7.3.0",
  "tiny-skia 0.11.4",
 ]
 
@@ -3894,7 +3904,7 @@ dependencies = [
  "image",
  "meters",
  "model",
- "palette 7.2.0",
+ "palette 7.3.0",
  "panel",
  "probe",
  "render",
@@ -4802,7 +4812,6 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
- "getrandom 0.4.3",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

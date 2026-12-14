@@ -1,5 +1,7 @@
 # `blinkengraphs probe` replaces `ping`
 
+Its log bullets are superseded by [ADR 0043](0043-cli-output-is-the-spec-s-records.md): a failure is `status` `failure` with its `reason`, and `probe` is the canonical URL.
+
 Spec 10.0.0 writes every Probe as a URL, so the command line takes the same URLs the Probe Groups hold. `blinkengraphs probe [URL ...]` replaces `blinkengraphs ping`, with no alias: an alias would keep the old Target syntax alive beside the URL one. It supersedes the Targets and Settings sections of [ADR 0031](0031-ping-settings-and-targets.md); ADRs 0032 and 0033 carry over with `probe` for `ping`.
 
 - An argument is a spec Probe URL. A bare host or `gateway` is `icmp://`. `--tcp` and `--dns` are gone, since `tcp://host:port` and `dns://host` say it.

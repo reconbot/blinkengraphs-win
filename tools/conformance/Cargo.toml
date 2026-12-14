@@ -9,6 +9,7 @@ publish = false
 model.workspace = true
 history.workspace = true
 verdict.workspace = true
+records.workspace = true
 render.workspace = true
 fixtures.workspace = true
 config.workspace = true

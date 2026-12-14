@@ -180,9 +180,18 @@ pub fn export(e: &Export) -> Result<(), String> {
         _ => Format::Csv,
     });
     let db = db()?;
+    let aliases: std::collections::HashMap<u64, String> = probe::links()
+        .into_iter()
+        .map(|l| (l.id.luid, l.alias))
+        .collect();
+    let names = history::ExportNames {
+        steps: config::Config::archive_steps(),
+        interface: &|luid| aliases.get(&luid).cloned(),
+    };
     if e.path.as_deref() == Some("-") {
         let stdout = std::io::stdout();
-        let n = history::export(&db, &f, format, &mut stdout.lock()).map_err(|e| e.to_string())?;
+        let n = history::export(&db, &f, format, &names, &mut stdout.lock())
+            .map_err(|e| e.to_string())?;
         eprintln!("{n} rows");
         return Ok(());
     }
@@ -198,7 +207,7 @@ pub fn export(e: &Export) -> Result<(), String> {
     }
     .map_err(|err| format!("{}: {err}", path.display()))?;
     let mut w = std::io::BufWriter::new(file);
-    let n = history::export(&db, &f, format, &mut w).map_err(|e| e.to_string())?;
+    let n = history::export(&db, &f, format, &names, &mut w).map_err(|e| e.to_string())?;
     w.flush().map_err(|e| e.to_string())?;
     println!("Wrote {n} rows to {}", path.display());
     Ok(())

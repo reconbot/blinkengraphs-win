@@ -28,6 +28,11 @@ pub struct Settler {
 }
 
 impl Settler {
+    /// Ends every run and drops every held Finding: after a Pause, or with Diagnostics off.
+    pub fn reset(&mut self) {
+        self.tracks.clear();
+    }
+
     /// The Verdict shown at `at` (seconds) for the rules' `findings` then.
     pub fn settle(&mut self, at: f64, findings: &[Finding], t: Timing) -> Vec<Finding> {
         let firing: BTreeMap<Rule, &Finding> =
@@ -54,16 +59,20 @@ impl Settler {
         self.tracks.retain(|rule, track| {
             firing.contains_key(rule) || (track.shown && at - track.last < t.hold_s)
         });
-        // A showing Finding that stops other rules drops what they hold.
-        let showing: Vec<Rule> = self
+        // A held blocker yields once a rule it stops fires: that network is back.
+        self.tracks.retain(|rule, _| {
+            firing.contains_key(rule) || !stops(*rule).iter().any(|r| firing.contains_key(r))
+        });
+        // A blocker showing and firing drops what the rules it stops still hold.
+        let blocking: Vec<Rule> = self
             .tracks
             .iter()
-            .filter(|(_, tr)| tr.shown)
+            .filter(|(r, tr)| tr.shown && firing.contains_key(r))
             .map(|(r, _)| *r)
             .collect();
-        for rule in &showing {
+        for rule in blocking {
             self.tracks
-                .retain(|r, _| firing.contains_key(r) || !stops(*rule).contains(r));
+                .retain(|r, _| firing.contains_key(r) || !stops(rule).contains(r));
         }
         let mut out: Vec<Finding> = self
             .tracks
@@ -122,6 +131,7 @@ fn stops(rule: Rule) -> &'static [Rule] {
             IspLoss,
             RemoteLoss,
             UploadSaturated,
+            Dns,
         ],
         _ => &[],
     }

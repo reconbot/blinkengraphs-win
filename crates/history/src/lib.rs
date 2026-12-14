@@ -1015,16 +1015,25 @@ impl Filter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Csv,
-    /// One JSON object per line, the CSV's columns as keys; empty cells are `null`.
     Jsonl,
 }
 
-/// Every stored Row `filter` admits, oldest first per series, read through its own read-only
-/// connection so it never waits on the writer (WAL). Returns how many Rows it wrote.
+/// What an export needs beyond the database to write each Row's record.
+pub struct ExportNames<'a> {
+    /// A1, A2 and A3's steps.
+    pub steps: [u64; 3],
+    /// A Link's interface name by its NET_LUID, while the adapter still exists.
+    pub interface: &'a dyn Fn(u64) -> Option<String>,
+}
+
+/// Every stored Row `filter` admits as an Export Row (spec `rules/records.md`), in key,
+/// interface, gateway, archive and start order. Reads through its own read-only connection
+/// so it never waits on the writer (WAL). Returns how many Rows it wrote.
 pub fn export(
     db: &Path,
     filter: &Filter,
     format: Format,
+    names: &ExportNames,
     out: &mut dyn std::io::Write,
 ) -> std::io::Result<u64> {
     use std::io::Write;
@@ -1035,8 +1044,7 @@ pub fn export(
         .prepare(
             "SELECT k.name, r.archive, r.m, r.n, r.lost, r.sum, r.min, r.max, r.sk FROM row r
              JOIN key k ON k.id = r.key
-             WHERE r.m >= ?1 AND r.m <= ?2 AND (?3 < 0 OR r.archive = ?3)
-             ORDER BY k.name, r.archive, r.m",
+             WHERE r.m >= ?1 AND r.m <= ?2 AND (?3 < 0 OR r.archive = ?3)",
         )
         .map_err(err)?;
     let mut rows = stmt
@@ -1046,106 +1054,67 @@ pub fn export(
             filter.archive.map_or(-1, |a| a as i64),
         ])
         .map_err(err)?;
-    let mut w = std::io::BufWriter::new(out);
-    if format == Format::Csv {
-        writeln!(w, "{}", EXPORT_COLUMNS.join(","))?;
-    }
-    let mut count = 0;
+    let mut out_rows = Vec::new();
     while let Some(r) = rows.next().map_err(err)? {
         let name: String = r.get(0).map_err(err)?;
-        if !filter.names(&name) {
+        // Rows written before a key's naming changed can't be named; they are left out.
+        let Some(key) = Key::from_id(&name) else {
+            continue;
+        };
+        let (series, link, network) = match &key {
+            Key::Metric(m) => (format!("{}#{}", m.url(), m.series()), None, false),
+            Key::Probe(l, p) => (format!("{p}#latency"), l.as_ref(), true),
+            Key::LinkMetric(l, m) => (format!("{}#{}", m.url(), m.series()), Some(l), false),
+        };
+        if !filter.names(&series) {
             continue;
         }
         let m = store::row(r, 3).map_err(err)?;
-        let archive = archive_name(r.get::<_, i64>(1).map_err(err)? as usize);
-        let at = r.get::<_, i64>(2).map_err(err)? as u64;
-        let v = |a| m.value(a);
-        let bound = |v: f64| (m.n > 0).then_some(v);
-        let cells: [Cell; 13] = [
-            Cell::Text(name),
-            Cell::Text(archive.into()),
-            Cell::Text(utc(at)),
-            Cell::Int(at),
-            Cell::Int(m.n as u64),
-            Cell::Int(m.lost as u64),
-            Cell::Num(Some(m.loss() as f64)),
-            Cell::Num(v(Aggregate::Avg)),
-            Cell::Num(bound(m.min)),
-            Cell::Num(bound(m.max)),
-            Cell::Num(v(Aggregate::P50)),
-            Cell::Num(v(Aggregate::P95)),
-            Cell::Num(v(Aggregate::P99)),
-        ];
+        let archive = r.get::<_, i64>(1).map_err(err)? as usize;
+        out_rows.push(records::Row {
+            key: series,
+            interface: link
+                .map(|l| (names.interface)(l.luid).unwrap_or_else(|| format!("{:016x}", l.luid))),
+            gateway: link.and_then(|l| l.gateway).map(|g| g.to_string()),
+            archive: archive_name(archive).into(),
+            start: r.get::<_, i64>(2).map_err(err)? as u64,
+            step_s: names.steps.get(archive).copied().unwrap_or(0),
+            n: m.n,
+            lost: network.then_some(m.lost),
+            sum: m.sum,
+            min: m.min,
+            max: m.max,
+            avg: m.value(Aggregate::Avg),
+            p50: m.value(Aggregate::P50),
+            p95: m.value(Aggregate::P95),
+            p99: m.value(Aggregate::P99),
+        });
+    }
+    out_rows.sort_by(|a, b| {
+        (&a.key, &a.interface, &a.gateway, &a.archive, a.start).cmp(&(
+            &b.key,
+            &b.interface,
+            &b.gateway,
+            &b.archive,
+            b.start,
+        ))
+    });
+    let mut w = std::io::BufWriter::new(out);
+    if format == Format::Csv {
+        writeln!(w, "{}", records::ROW_COLUMNS.join(","))?;
+    }
+    for r in &out_rows {
         match format {
-            Format::Csv => {
-                let line: Vec<String> = cells.iter().map(Cell::csv).collect();
-                writeln!(w, "{}", line.join(","))?;
-            }
-            Format::Jsonl => {
-                let obj: serde_json::Map<String, serde_json::Value> = EXPORT_COLUMNS
-                    .iter()
-                    .zip(cells.iter())
-                    .map(|(k, c)| (k.to_string(), c.json()))
-                    .collect();
-                writeln!(w, "{}", serde_json::Value::Object(obj))?;
-            }
+            Format::Csv => w.write_all(r.csv().as_bytes())?,
+            Format::Jsonl => writeln!(w, "{}", r.json())?,
         }
-        count += 1;
     }
     w.flush()?;
-    Ok(count)
-}
-
-const EXPORT_COLUMNS: [&str; 13] = [
-    "series",
-    "archive",
-    "start_utc",
-    "unix",
-    "samples",
-    "lost",
-    "loss",
-    "avg",
-    "min",
-    "max",
-    "p50",
-    "p95",
-    "p99",
-];
-
-enum Cell {
-    Text(String),
-    Int(u64),
-    Num(Option<f64>),
-}
-
-impl Cell {
-    fn csv(&self) -> String {
-        match self {
-            Cell::Text(s) => csv_field(s),
-            Cell::Int(n) => n.to_string(),
-            Cell::Num(v) => v.map(|v| format!("{v}")).unwrap_or_default(),
-        }
-    }
-
-    fn json(&self) -> serde_json::Value {
-        match self {
-            Cell::Text(s) => s.clone().into(),
-            Cell::Int(n) => (*n).into(),
-            Cell::Num(v) => v
-                .and_then(serde_json::Number::from_f64)
-                .map_or(serde_json::Value::Null, Into::into),
-        }
-    }
+    Ok(out_rows.len() as u64)
 }
 
 fn archive_name(i: usize) -> &'static str {
     ["A1", "A2", "A3"].get(i).copied().unwrap_or("?")
-}
-
-/// Every stored Row as CSV, into a new file.
-pub fn export_csv(db: &Path, out: &Path) -> std::io::Result<u64> {
-    let mut f = std::fs::File::create(out)?;
-    export(db, &Filter::default(), Format::Csv, &mut f)
 }
 
 /// One series' stored Rows in one archive.
@@ -1225,14 +1194,6 @@ pub fn glob(pattern: &str, s: &str) -> bool {
 /// `secs` as ISO 8601 UTC, to the minute.
 pub fn utc_string(secs: u64) -> String {
     utc(secs)
-}
-
-fn csv_field(s: &str) -> String {
-    if s.contains([',', '"', '\n']) {
-        format!("\"{}\"", s.replace('"', "\"\""))
-    } else {
-        s.to_string()
-    }
 }
 
 /// ISO 8601 UTC, from Howard Hinnant's days-to-civil algorithm (https://howardhinnant.github.io/date_algorithms.html).
@@ -1828,21 +1789,77 @@ mod tests {
         assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
     }
 
+    fn names() -> ExportNames<'static> {
+        ExportNames {
+            steps: [300, 3600, 86_400],
+            interface: &|luid| (luid == 7).then(|| "Wi-Fi".to_string()),
+        }
+    }
+
+    fn exported(db: &Path, f: &Filter, format: Format) -> (u64, String) {
+        let mut out = Vec::new();
+        let n = export(db, f, format, &names(), &mut out).unwrap();
+        (n, String::from_utf8(out).unwrap())
+    }
+
     #[test]
     fn export_writes_every_row() {
         let db = TempDb::new("export");
-        let out = db.0.with_extension("csv");
         let mut h = History::open(Some(&db.0), limits());
         let t0 = recent_start();
         feed(&mut h, t0, t0 + 610, |t| {
             (t % 30 != 0).then_some((t % 7) as f32)
         });
-        assert_eq!(export_csv(&db.0, &out).unwrap(), 2);
-        let csv = std::fs::read_to_string(&out).unwrap();
+        let (n, csv) = exported(&db.0, &Filter::default(), Format::Csv);
+        assert_eq!(n, 2);
+        assert_eq!(csv.lines().next().unwrap(), records::ROW_COLUMNS.join(","));
         let first = csv.lines().nth(1).unwrap();
-        assert!(first.starts_with("icmp://1.1.1.1#latency,A1,"), "{first}");
-        assert!(first.contains(",290,10,"), "{first}");
-        let _ = std::fs::remove_file(&out);
+        assert!(
+            first.starts_with("row,icmp://1.1.1.1#latency,,,A1,"),
+            "{first}"
+        );
+        assert!(first.contains(",300,290,10,"), "{first}");
+    }
+
+    #[test]
+    fn an_exported_row_names_its_link() {
+        let db = TempDb::new("export-link");
+        let mut h = History::open(Some(&db.0), limits());
+        let t0 = recent_start();
+        for t in t0..t0 + 310 {
+            let r = ProbeResult {
+                probe: probe(),
+                at: t,
+                rtt_ms: Some(12.0),
+            };
+            h.record_round(Some(&link(7)), &[r], &[]);
+        }
+        drop(h);
+        let (_, jsonl) = exported(&db.0, &Filter::default(), Format::Jsonl);
+        let row: serde_json::Value = serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
+        assert_eq!(row["record"], "row");
+        assert_eq!(row["key"], "icmp://1.1.1.1#latency");
+        assert_eq!(row["interface"], "Wi-Fi");
+        assert_eq!(row["gateway"], "192.168.1.1");
+        assert_eq!(row["step_s"], 300);
+        assert_eq!(row["lost"], 0);
+        // An adapter that is gone is named by its NET_LUID.
+        let gone = ExportNames {
+            steps: [300, 3600, 86_400],
+            interface: &|_| None,
+        };
+        let mut out = Vec::new();
+        export(&db.0, &Filter::default(), Format::Csv, &gone, &mut out).unwrap();
+        let line = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .nth(1)
+            .unwrap()
+            .to_string();
+        assert!(
+            line.starts_with("row,icmp://1.1.1.1#latency,0000000000000007,192.168.1.1,A1,"),
+            "{line}"
+        );
     }
 
     #[test]
@@ -1852,16 +1869,14 @@ mod tests {
         let t0 = recent_start();
         feed(&mut h, t0, t0 + 610, |t| Some((t % 7) as f32));
         drop(h);
-        let mut out = Vec::new();
         let all = Filter::default();
-        assert_eq!(export(&db.0, &all, Format::Jsonl, &mut out).unwrap(), 2);
-        let first: serde_json::Value =
-            serde_json::from_str(std::str::from_utf8(&out).unwrap().lines().next().unwrap())
-                .unwrap();
-        assert_eq!(first["series"], "icmp://1.1.1.1#latency");
+        let (n, out) = exported(&db.0, &all, Format::Jsonl);
+        assert_eq!(n, 2);
+        let first: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(first["key"], "icmp://1.1.1.1#latency");
         assert_eq!(first["archive"], "A1");
-        assert_eq!(first["unix"], t0);
-        let none = |f: Filter| export(&db.0, &f, Format::Csv, &mut Vec::new()).unwrap();
+        assert_eq!(first["start"], utc(t0));
+        let none = |f: Filter| exported(&db.0, &f, Format::Csv).0;
         let since = Filter {
             since: Some(t0 + 1),
             ..Filter::default()

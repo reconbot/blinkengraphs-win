@@ -336,7 +336,13 @@ pub fn status(
     paused: bool,
     now: u64,
 ) -> ipc::Status {
-    let lower = |d: &dyn std::fmt::Debug| format!("{d:?}").to_lowercase();
+    // As serde writes it, which is how the spec's vectors spell it.
+    fn spelled<T: serde::Serialize>(v: &T) -> String {
+        serde_json::to_value(v)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default()
+    }
     let probes_on = |id: Option<&model::LinkId>| -> Vec<ipc::ProbeStatus> {
         let mut probes: Vec<model::Probe> = h
             .series_keys()
@@ -397,8 +403,9 @@ pub fn status(
         findings: findings
             .iter()
             .map(|f| ipc::Finding {
-                severity: lower(&f.severity),
-                domain: lower(&f.domain),
+                rule: f.rule.map(|r| spelled(&r)),
+                severity: spelled(&f.severity),
+                domain: spelled(&f.domain),
                 headline: f.headline.clone(),
             })
             .collect(),
@@ -468,15 +475,17 @@ mod tests {
         fixtures::populate(&mut h, &fixtures::all().remove(2), at);
         let c = Config::default();
         let findings = vec![verdict::Finding {
-            rule: None,
+            rule: Some(verdict::Rule::IspLoss),
             domain: verdict::FaultDomain::Isp,
             severity: verdict::Severity::Crit,
             headline: "ISP dropping packets".into(),
         }];
         let s = status(&h, &c, &findings, &[], vec![], false, at);
         assert_eq!(s.at, at);
-        assert_eq!(s.findings[0].severity, "crit");
-        assert_eq!(s.findings[0].domain, "isp");
+        // The spec's spellings, as the Verdict record writes them.
+        assert_eq!(s.findings[0].rule.as_deref(), Some("isp-loss"));
+        assert_eq!(s.findings[0].severity, "Crit");
+        assert_eq!(s.findings[0].domain, "Isp");
         let labels: Vec<&str> = s.sections.iter().map(|x| x.section.as_str()).collect();
         assert_eq!(labels, ["CPU", "MEM", "NET", "HD", "PING"]);
         assert!(s.sections.iter().all(|x| !x.detail.is_empty()));

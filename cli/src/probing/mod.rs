@@ -446,17 +446,17 @@ pub fn start(
                         .iter()
                         .filter_map(|(id, r)| {
                             let (_, name, kind) = list.iter().find(|(i, _, _)| i == id)?;
-                            Some(log::records(at_ms, name, *kind, r, &cx, || {
-                                uuid::Uuid::now_v7().to_string()
-                            }))
+                            log::record(at_ms, name, *kind, r, &cx)
                         })
-                        .flatten()
                         .collect()
                 } else {
                     Vec::new()
                 };
                 if let Some(s) = &mut sink {
-                    let text: String = records.iter().map(|r| r.line(s.format) + "\n").collect();
+                    let text: String = records
+                        .iter()
+                        .map(|r| log::line(r, s.format) + "\n")
+                        .collect();
                     // One write per round, so a crash leaves whole lines.
                     if let Err(e) = s.file.write_all(text.as_bytes()) {
                         eprintln!("blinkengraphs: the log stopped: {e}");
@@ -514,9 +514,17 @@ fn open_log(o: &Options, hosts: &mut [(u64, Host)]) -> Result<Option<Sink>, Stri
             .map(|(_, h)| log::target_url(&h.name, h.kind))
             .collect();
         // Only this run's targets within --memory are held; a long log is never read whole.
-        let records = log::read(std::io::BufReader::new(f), format, |r| {
-            targets.contains(&r.target) && log::parse_utc_ms(&r.at).is_some_and(|t| t >= since)
+        let read = log::read(std::io::BufReader::new(f), format, |r| {
+            targets.iter().any(|t| t == r.probe()) && r.at().ms >= since
         });
+        if read.old_lines > 0 {
+            eprintln!(
+                "{}: {} lines in the log format before 8.0 aren't replayed",
+                path.display(),
+                read.old_lines
+            );
+        }
+        let records = read.records;
         for ((_, h), target) in hosts.iter_mut().zip(&targets) {
             for (at, reply) in log::replay(&records, target, since) {
                 h.record(at as f64 / 1000.0, o.memory, &reply);
@@ -583,13 +591,13 @@ pub fn run(o: Options) -> Result<(), String> {
 /// Each round's records, as the log has them; a CSV header first.
 fn records(o: &Options, rounds: mpsc::Receiver<Round>, format: log::Format) -> Result<(), String> {
     let mut out = std::io::stdout().lock();
-    if format == log::Format::Csv && writeln!(out, "{}", log::COLUMNS.join(",")).is_err() {
+    if format == log::Format::Csv && writeln!(out, "{}", log::header()).is_err() {
         return Ok(());
     }
     let mut n = 0;
     while let Ok(round) = rounds.recv() {
         for r in &round.records {
-            if writeln!(out, "{}", r.line(format)).is_err() {
+            if writeln!(out, "{}", log::line(r, format)).is_err() {
                 return Ok(()); // The reader went away, as `| head` does.
             }
         }

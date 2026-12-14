@@ -395,6 +395,9 @@ struct Monitor<S> {
     /// Turns each run of the rules into the Verdict shown (spec `rules/verdict.md`, Settling).
     settler: verdict::Settler,
     timing: verdict::Timing,
+    /// Settling's clock starts here: it only moves forward, so a wall-clock change can't
+    /// stretch or cut a hold.
+    epoch: Instant,
     next_sample: Instant,
     next_procs: Instant,
     next_adapters: Instant,
@@ -459,6 +462,7 @@ impl<S: Sensors> Monitor<S> {
                     hold_s: v.hold_s,
                 }
             },
+            epoch: now,
             next_sample: now,
             next_procs: now,
             next_adapters: now,
@@ -510,6 +514,7 @@ impl<S: Sensors> Monitor<S> {
     /// Measuring stops at `at`: a Pause begins and the Prober rests.
     fn stop(&mut self, at: f64) {
         self.prober.set_paused(true);
+        self.settler.reset();
         let mut s = self.shared.lock().unwrap();
         s.history.begin_pause(at);
         s.paused = true;
@@ -709,11 +714,15 @@ impl<S: Sensors> Monitor<S> {
         s.diagnostics_off = v.is_none();
         (s.findings, s.walk) = match v {
             Some(v) => (
-                self.settler.settle(at as f64, &v.findings, self.timing),
+                self.settler.settle(
+                    now.duration_since(self.epoch).as_secs_f64(),
+                    &v.findings,
+                    self.timing,
+                ),
                 v.walk,
             ),
             None => {
-                self.settler = verdict::Settler::default();
+                self.settler.reset();
                 (vec![], vec![])
             }
         };
