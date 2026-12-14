@@ -144,6 +144,7 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
             height,
             2.0,
             false,
+            None,
         );
         let suffix = if range == Range::Min1 {
             String::new()
@@ -169,11 +170,28 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         1400.0,
         2.0,
         true,
+        None,
     );
     img.save(out.join(&file)).unwrap();
     shots.push((
         file,
         "Overview · the Verdict unfolded into the rules it checked".into(),
+    ));
+    let file = "panel-isp-loss-hover.png".to_string();
+    let img = panel_image(
+        "isp-loss",
+        Tab::Overview,
+        Range::Min1,
+        config::Config::default(),
+        1080.0,
+        2.0,
+        false,
+        Some(egui::pos2(HOVER_X, HOVER_Y)),
+    );
+    img.save(out.join(&file)).unwrap();
+    shots.push((
+        file,
+        "Overview · hovering a graph marks the values its tooltip reads".into(),
     ));
     for mode in [config::Mode::Dark, config::Mode::Light] {
         shots.push(themes(out, mode));
@@ -210,6 +228,7 @@ fn themes(out: &std::path::Path, mode: config::Mode) -> (String, String) {
             h as f32,
             1.0,
             false,
+            None,
         );
         let (x, y) = (i as u32 % cols * w, i as u32 / cols * (label + h));
         image::imageops::overlay(
@@ -254,6 +273,10 @@ fn name_image(name: &str, w: u32, h: u32) -> image::RgbaImage {
     harness.render().expect("wgpu render")
 }
 
+/// A point over the Latency graph in the 460-wide Overview, in points.
+const HOVER_X: f32 = 270.0;
+const HOVER_Y: f32 = 625.0;
+
 fn panel_image(
     name: &str,
     tab: panel::Tab,
@@ -262,6 +285,7 @@ fn panel_image(
     height: f32,
     pixels_per_point: f32,
     walk_open: bool,
+    hover: Option<egui::Pos2>,
 ) -> image::RgbaImage {
     use panel::{Panel, View};
     let s = fixtures::all()
@@ -323,6 +347,10 @@ fn panel_image(
             panel.show(ui, &view, &mut config);
         });
     harness.run_steps(4);
+    if let Some(pos) = hover {
+        harness.hover_at(pos);
+        harness.run_steps(2);
+    }
     harness.render().expect("wgpu render")
 }
 
