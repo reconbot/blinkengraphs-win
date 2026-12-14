@@ -154,6 +154,9 @@ fn verdict_settling() {
         };
         let mut settler = verdict::Settler::default();
         for step in v["steps"].as_array().unwrap() {
+            if step["after_pause"].as_bool() == Some(true) {
+                settler.reset();
+            }
             let firing: Vec<verdict::Finding> = step["firing"]
                 .as_array()
                 .unwrap()
