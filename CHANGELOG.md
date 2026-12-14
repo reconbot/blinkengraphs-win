@@ -1,5 +1,16 @@
 # Changelog
 
+## [8.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.3.0...v8.0.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* export columns, status --json's at and Finding spellings, and the probe log format change; logs from before 8.0 aren't replayed.
+
+### Features
+
+* adopt spec 13: Settling fixes and the spec's records for CLI output ([#128](https://github.com/reconbot/blinkengraphs-win/issues/128)) ([029f9a6](https://github.com/reconbot/blinkengraphs-win/commit/029f9a6756a18cec69037b201e5528e4e6d3d035))
+
 ## [7.3.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.2.0...v7.3.0) (2026-12-14)
 
 
