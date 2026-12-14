@@ -1782,6 +1782,7 @@ fn sparkplot(
                 pu.line(l);
             }
         }
+        hover_marker(pu, w, series.iter().map(|s| (s.1, s.3.as_slice())));
         pu.pointer_coordinate().map(|p| p.x)
     });
     let lines: Vec<_> = series
@@ -1838,6 +1839,71 @@ fn hover_values(
             ui.label(RichText::new(format!("{name}  {text}")).color(color));
         }
     });
+}
+
+/// Marks where the hover tooltip reads: a guide line at the hovered bucket and a dot on each
+/// line at the value it reports.
+fn hover_marker<'a>(
+    pu: &mut egui_plot::PlotUi,
+    w: Window,
+    lines: impl Iterator<Item = (Color32, &'a [Point])>,
+) {
+    let Some(x) = pu
+        .pointer_coordinate()
+        .filter(|_| pu.response().hovered())
+        .map(|p| p.x)
+    else {
+        return;
+    };
+    let lines: Vec<_> = lines.collect();
+    let Some(Marker { at, dots }) = marker_at(&lines, x, w.now) else {
+        return;
+    };
+    pu.vline(
+        egui_plot::VLine::new("", at)
+            .color(theme::text_weak())
+            .width(1.0)
+            .allow_hover(false),
+    );
+    for (color, [x, y]) in dots {
+        pu.points(
+            egui_plot::Points::new("", vec![[x, y]])
+                .color(color)
+                .filled(true)
+                .radius(3.5)
+                .allow_hover(false),
+        );
+    }
+}
+
+/// Where the hover marker goes: the hovered bucket's start, which is where its vertex is drawn,
+/// and a dot per line with a value there.
+#[derive(Debug, PartialEq)]
+struct Marker {
+    at: f64,
+    dots: Vec<(Color32, [f64; 2])>,
+}
+
+/// The [`Marker`] for pointer `x`, seconds relative to `now`; `None` off the data.
+fn marker_at(lines: &[(Color32, &[Point])], x: f64, now: f64) -> Option<Marker> {
+    let mut at = None;
+    let mut dots = Vec::new();
+    for (color, pts) in lines {
+        let Some(p) = pts.iter().find(|p| {
+            let from = p.at as f64 - now;
+            from <= x && x < from + p.w as f64
+        }) else {
+            continue;
+        };
+        let from = p.at as f64 - now;
+        at.get_or_insert(from);
+        if p.state != State::Paused
+            && let Some(v) = p.value
+        {
+            dots.push((*color, [from, v]));
+        }
+    }
+    at.map(|at| Marker { at, dots })
 }
 
 /// What one line shows in the bucket under `x` (seconds before now).
@@ -1930,6 +1996,7 @@ fn multiplot(
                     );
                 }
             }
+            hover_marker(pu, w, series.iter().map(|s| (s.1, s.2.as_slice())));
             pu.pointer_coordinate().map(|p| p.x)
         });
     let lines: Vec<_> = series
@@ -2316,6 +2383,22 @@ mod tests {
         };
         assert_eq!(at(-25.0), [Some(Shown::Value(12.0)), Some(Shown::Lost)]);
         assert_eq!(at(-10.0), [Some(Shown::Paused), None]);
+        let marks = [(Color32::RED, &a[..]), (Color32::BLUE, &b[..])];
+        assert_eq!(
+            marker_at(&marks, -25.0, 1000.0),
+            Some(Marker {
+                at: -30.0,
+                dots: vec![(Color32::RED, [-30.0, 12.0])]
+            })
+        );
+        assert_eq!(
+            marker_at(&marks, -10.0, 1000.0),
+            Some(Marker {
+                at: -15.0,
+                dots: vec![]
+            })
+        );
+        assert_eq!(marker_at(&marks, -50.0, 1000.0), None);
         assert_eq!(ago(25.4), "25 s ago");
         assert_eq!(ago(3600.0), "60 min ago");
     }
