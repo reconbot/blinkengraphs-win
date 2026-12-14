@@ -1074,3 +1074,69 @@ fn hop_display() {
         assert_eq!(json!(got), v["expected"], "hop-display/{name}");
     }
 }
+
+#[test]
+fn records() {
+    for (name, v) in vectors("records") {
+        for case in v["cases"].as_array().unwrap() {
+            let j = &case["json"];
+            let label = format!("records/{name} {}", case["name"]);
+            let (got, csv) = match j["record"].as_str().unwrap() {
+                "result" | "skipped" => {
+                    let r = records::Result::from_json(j).expect(&label);
+                    (r.json(), Some(r.csv()))
+                }
+                "verdict" => {
+                    let findings: Vec<records::Finding> = j["findings"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|f| records::Finding {
+                            rule: f["rule"].as_str().map(Into::into),
+                            domain: f["domain"].as_str().unwrap().into(),
+                            severity: f["severity"].as_str().unwrap().into(),
+                            headline: f["headline"].as_str().unwrap().into(),
+                        })
+                        .collect();
+                    let at = records::At::parse(j["at"].as_str().unwrap()).unwrap();
+                    (Value::Object(records::verdict(at, &findings)), None)
+                }
+                "row" => {
+                    let s = |k: &str| j[k].as_str().map(String::from);
+                    let f = |k: &str| j[k].as_f64();
+                    let r = records::Row {
+                        key: s("key").unwrap(),
+                        interface: s("interface"),
+                        gateway: s("gateway"),
+                        archive: s("archive").unwrap(),
+                        start: records::At::parse(j["start"].as_str().unwrap()).unwrap().ms / 1000,
+                        step_s: j["step_s"].as_u64().unwrap(),
+                        n: j["n"].as_u64().unwrap(),
+                        lost: j["lost"].as_u64(),
+                        sum: f("sum").unwrap(),
+                        min: f("min").unwrap_or(0.0),
+                        max: f("max").unwrap_or(0.0),
+                        avg: f("avg"),
+                        p50: f("p50"),
+                        p95: f("p95"),
+                        p99: f("p99"),
+                    };
+                    (r.json(), Some(r.csv()))
+                }
+                other => panic!("{label}: unknown record {other}"),
+            };
+            assert_eq!(got, records::normalized(j), "{label}");
+            if let Some(want) = case["csv"].as_str() {
+                assert_eq!(csv.as_deref(), Some(want), "{label}");
+            }
+        }
+        if let Some(h) = v["header"].as_str() {
+            let cols = if name.starts_with("row") {
+                records::ROW_COLUMNS.join(",")
+            } else {
+                records::RESULT_COLUMNS.join(",")
+            };
+            assert_eq!(cols + "\n", h, "records/{name} header");
+        }
+    }
+}

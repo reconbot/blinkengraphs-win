@@ -344,6 +344,7 @@ impl App {
     /// read-only connection; the result lands in the Panel's notice.
     fn export_history(&self, ctx: egui::Context) {
         let (db, status) = (self.db.clone(), self.export.clone());
+        let aliases = link_aliases(&self.engine.shared.lock().unwrap().links);
         std::thread::spawn(move || {
             let Some(out) = save_dialog(&format!(
                 "blinkengraphs-history-{}.csv",
@@ -363,7 +364,11 @@ impl App {
                 history::Format::Csv
             };
             let written = std::fs::File::create(&out).and_then(|mut f| {
-                history::export(&db, &history::Filter::default(), format, &mut f)
+                let names = history::ExportNames {
+                    steps: config::Config::archive_steps(),
+                    interface: &|luid| aliases.get(&luid).cloned(),
+                };
+                history::export(&db, &history::Filter::default(), format, &names, &mut f)
             });
             let msg = match written {
                 Ok(rows) => {
@@ -1275,4 +1280,9 @@ pub(crate) fn crash_log(msg: &str) {
     {
         let _ = writeln!(f, "{} v{} {msg}", model::now(), model::VERSION);
     }
+}
+
+/// Each Link's interface name by NET_LUID, for an export's records.
+fn link_aliases(links: &[model::Link]) -> std::collections::HashMap<u64, String> {
+    links.iter().map(|l| (l.id.luid, l.alias.clone())).collect()
 }

@@ -14,6 +14,7 @@ palette = { path = "crates/palette" }
 fixtures = { path = "crates/fixtures" }
 config = { path = "crates/config" }
 history = { path = "crates/history" }
+records = { path = "crates/records" }
 verdict = { path = "crates/verdict" }
 collect = { path = "crates/collect" }
 probe = { path = "crates/probe" }

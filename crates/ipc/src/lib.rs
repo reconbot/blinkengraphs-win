@@ -99,8 +99,12 @@ pub struct Status {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Finding {
-    /// `ok`, `warn` or `crit`.
+    /// The rule's id, such as `isp-loss`; none for All clear.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// `Ok`, `Warn` or `Crit`.
     pub severity: String,
+    /// The Fault Domain, such as `LocalLoad`.
     pub domain: String,
     pub headline: String,
 }

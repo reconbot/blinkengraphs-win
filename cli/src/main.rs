@@ -259,6 +259,18 @@ fn banner() -> String {
     format!("blinkengraphs {}\n\n{USAGE}\n", model::VERSION)
 }
 
+/// `status --json`: the spec's Verdict record, with the rest of the Status beside it
+/// (spec `rules/records.md`, Verdict).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn status_json(s: &Status) -> String {
+    let mut v = serde_json::to_value(s).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("record".into(), "verdict".into());
+        o.insert("at".into(), records::At::secs(s.at).rfc3339().into());
+    }
+    v.to_string()
+}
+
 /// `status` as text: the Verdict, each Section, then each Link's Probes.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn render(s: &Status) -> String {
@@ -556,13 +568,47 @@ mod tests {
     }
 
     #[test]
+    fn status_json_is_the_verdict_record_and_more() {
+        let s = Status {
+            at: 1_800_000_000,
+            findings: vec![ipc::Finding {
+                rule: Some("dns".into()),
+                severity: "Warn".into(),
+                domain: "Dns".into(),
+                headline: "DNS is slow".into(),
+            }],
+            ..Default::default()
+        };
+        let v: serde_json::Value = serde_json::from_str(&status_json(&s)).unwrap();
+        assert_eq!(v["record"], "verdict");
+        assert_eq!(v["at"], "2027-01-15T08:00:00Z");
+        assert_eq!(
+            v["findings"],
+            serde_json::json!([{"rule": "dns", "domain": "Dns", "severity": "Warn", "headline": "DNS is slow"}])
+        );
+        assert_eq!(v["paused"], false);
+        let clear = Status {
+            findings: vec![ipc::Finding {
+                severity: "Ok".into(),
+                domain: "Clear".into(),
+                headline: "All clear".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let v: serde_json::Value = serde_json::from_str(&status_json(&clear)).unwrap();
+        assert!(v["findings"][0].get("rule").is_none());
+    }
+
+    #[test]
     fn renders_status_as_text() {
         let s = Status {
             at: 1,
             paused: false,
             findings: vec![ipc::Finding {
-                severity: "warn".into(),
-                domain: "dns".into(),
+                rule: Some("dns".into()),
+                severity: "Warn".into(),
+                domain: "Dns".into(),
                 headline: "DNS is slow".into(),
             }],
             sections: vec![ipc::SectionStatus {

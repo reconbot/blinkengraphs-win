@@ -11,6 +11,7 @@ ipc.workspace = true
 config.workspace = true
 history.workspace = true
 probe.workspace = true
+records.workspace = true
 update.workspace = true
 linkcheck.workspace = true
 serde_json.workspace = true

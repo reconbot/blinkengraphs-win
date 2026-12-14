@@ -216,7 +216,7 @@ fn stop(mut s: Session) -> Result<(), String> {
 
 fn print_status(s: &ipc::Status, json: bool) {
     if json {
-        println!("{}", serde_json::to_string(s).unwrap_or_default());
+        println!("{}", crate::status_json(s));
     } else {
         print!("{}", render(s));
     }
