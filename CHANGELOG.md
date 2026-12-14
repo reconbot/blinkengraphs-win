@@ -1,5 +1,17 @@
 # Changelog
 
+## [7.3.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.2.0...v7.3.0) (2026-12-14)
+
+
+### Features
+
+* adopt spec 12.0.0: the Verdict settles, Findings sustain 5 s and hold 15 s ([#126](https://github.com/reconbot/blinkengraphs-win/issues/126)) ([1b253bc](https://github.com/reconbot/blinkengraphs-win/commit/1b253bc10bd4b2f6523fafaf2ff2db28f63306e7))
+
+
+### Bug Fixes
+
+* **panel:** the open Verdict rules scroll with the page ([#125](https://github.com/reconbot/blinkengraphs-win/issues/125)) ([8d190bc](https://github.com/reconbot/blinkengraphs-win/commit/8d190bca7840ba5e2787fa6e9509bc9e164dcb96))
+
 ## [7.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.1.0...v7.2.0) (2026-12-14)
 
 
