@@ -1,6 +1,9 @@
 use model::{Disk, Metric, Pressure, Probe, ProbeStat, Role};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+mod settle;
+pub use settle::{Settler, Timing};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FaultDomain {
     Clear,
     LocalLoad,
@@ -20,7 +23,9 @@ pub enum FaultDomain {
     Paused,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Severity {
     Ok,
     Warn,
@@ -29,6 +34,9 @@ pub enum Severity {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Finding {
+    /// The rule that gave it, which Settling tracks; `None` for All clear. Not in the vectors.
+    #[serde(skip)]
+    pub rule: Option<Rule>,
     pub domain: FaultDomain,
     pub severity: Severity,
     pub headline: String,
@@ -80,6 +88,32 @@ pub struct Input<'a> {
     pub since_pause_s: Option<u64>,
     /// `defaults.json` `history.recent_window_s`.
     pub recent_window_s: u64,
+}
+
+/// Each rule's id, in the spec's order, which breaks severity ties (spec `rules/verdict.md`,
+/// Settling). A VPN headline keeps the id of the rule it replaces.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Rule {
+    Offline,
+    Resuming,
+    GatewayUnreachable,
+    LanUnstable,
+    CaptivePortal,
+    Ipv6Broken,
+    Ipv4Broken,
+    InternetUnreachable,
+    IcmpFiltered,
+    IspLoss,
+    RemoteLoss,
+    UploadSaturated,
+    Dns,
+    CpuPinned,
+    MemoryExhausted,
+    Paging,
+    DiskSaturated,
 }
 
 const LOSS_WARN: f32 = 0.05;
@@ -163,6 +197,7 @@ pub fn explain(input: &Input) -> Verdict {
     let mut w = Walk::default();
     let offline = |headline: String| {
         vec![Finding {
+            rule: Some(Rule::Offline),
             domain: FaultDomain::Offline,
             severity: Severity::Crit,
             headline,
@@ -180,6 +215,7 @@ pub fn explain(input: &Input) -> Verdict {
     } else if resuming(input) {
         w.fired("Measuring", "a Pause just ended; no Probe has results yet");
         vec![Finding {
+            rule: Some(Rule::Resuming),
             domain: FaultDomain::Paused,
             severity: Severity::Ok,
             headline: "Resuming measurements".into(),
@@ -191,6 +227,7 @@ pub fn explain(input: &Input) -> Verdict {
     out.extend(local(input, &mut w));
     if out.is_empty() {
         out.push(Finding {
+            rule: None,
             domain: FaultDomain::Clear,
             severity: Severity::Ok,
             headline: "All clear".into(),
@@ -296,6 +333,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
     }
     if !gateway.is_empty() && gw_loss >= LOSS_DOWN && net_best >= LOSS_DOWN {
         out.push(crit(
+            Rule::GatewayUnreachable,
             FaultDomain::Lan,
             "Gateway unreachable: Wi-Fi or LAN problem".into(),
         ));
@@ -310,6 +348,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
     }
     if gw_loss >= LOSS_WARN {
         out.push(warn(
+            Rule::LanUnstable,
             FaultDomain::Lan,
             format!("Local network unstable: gateway losing {}", pct(gw_loss)),
         ));
@@ -334,6 +373,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
     );
     if input.captive_portal || portal {
         out.push(warn(
+            Rule::CaptivePortal,
             FaultDomain::CaptivePortal,
             "Sign-in page is blocking the internet".into(),
         ));
@@ -377,6 +417,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
     if !v4.is_empty() && !v6.is_empty() {
         if best(&v6) >= LOSS_DOWN && works(&v4) {
             out.push(warn(
+                Rule::Ipv6Broken,
                 blame,
                 if vpn {
                     "IPv6 broken; IPv4 works: VPN has no IPv6 route"
@@ -388,6 +429,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
             internet = v4;
         } else if best(&v4) >= LOSS_DOWN && works(&v6) {
             out.push(crit(
+                Rule::Ipv4Broken,
                 blame,
                 if vpn {
                     "IPv4 broken; IPv6 works: VPN has no IPv4 route"
@@ -459,6 +501,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
         }
         if net_best >= LOSS_DOWN && vpn {
             out.push(crit(
+                Rule::InternetUnreachable,
                 FaultDomain::Vpn,
                 "Internet unreachable through VPN: VPN or its exit problem".into(),
             ));
@@ -468,15 +511,17 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
             } else {
                 "Gateway OK, internet unreachable: ISP or WAN problem".into()
             };
-            out.push(crit(FaultDomain::Isp, headline));
+            out.push(crit(Rule::InternetUnreachable, FaultDomain::Isp, headline));
         } else if any_icmp && icmp_lost && tcp_ok {
             out.push(if vpn {
                 warn(
+                    Rule::IcmpFiltered,
                     FaultDomain::Vpn,
                     "ICMP blocked; TCP gets through: VPN filters ping".into(),
                 )
             } else {
                 warn(
+                    Rule::IcmpFiltered,
                     FaultDomain::IcmpFiltering,
                     "ICMP blocked; TCP gets through: something filters ping".into(),
                 )
@@ -523,6 +568,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
                     )
                 };
                 out.push(Finding {
+                    rule: Some(Rule::IspLoss),
                     domain: blame,
                     severity: sev,
                     headline,
@@ -539,6 +585,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
                 );
                 fired_at(w, 3);
                 out.push(warn(
+                    Rule::RemoteLoss,
                     FaultDomain::Remote,
                     format!(
                         "{} losing {}, {} fine: problem is on their side",
@@ -596,6 +643,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
             None => String::new(),
         };
         out.push(warn(
+            Rule::Dns,
             FaultDomain::Dns,
             format!("Your DNS server is {what}{suffix}"),
         ));
@@ -611,6 +659,7 @@ fn self_saturation(input: &Input, internet: &[M]) -> Option<Finding> {
         .find(|(r, b)| *r > b * INFLATED && *r - *b > 30.0)?;
     (up > 1e6 && up >= input.upload_peak_bps * 0.8).then(|| {
         warn(
+            Rule::UploadSaturated,
             FaultDomain::SelfSaturation,
             format!(
                 "Upload saturated ({}/s): {:.0} ms vs {:.0} ms normal",
@@ -662,6 +711,7 @@ fn local(input: &Input, w: &mut Walk) -> Vec<Finding> {
     let mut out = Vec::new();
     if let Some(cpu) = l.cpu_busy.filter(|c| *c >= 90.0) {
         out.push(crit(
+            Rule::CpuPinned,
             FaultDomain::LocalLoad,
             format!("CPU pinned at {cpu:.0}%"),
         ));
@@ -669,11 +719,13 @@ fn local(input: &Input, w: &mut Walk) -> Vec<Finding> {
     if let Some((pressure, page_ins)) = l.memory {
         if pressure == Pressure::Critical {
             out.push(crit(
+                Rule::MemoryExhausted,
                 FaultDomain::LocalLoad,
                 "Memory nearly exhausted".into(),
             ));
         } else if page_ins >= PAGE_INS_HEAVY {
             out.push(warn(
+                Rule::Paging,
                 FaultDomain::LocalLoad,
                 format!("Paging heavily: {}/s from disk", bytes(page_ins)),
             ));
@@ -688,6 +740,7 @@ fn local(input: &Input, w: &mut Walk) -> Vec<Finding> {
         .reduce(|a, b| if b.busy > a.busy { b } else { a })
     {
         out.push(warn(
+            Rule::DiskSaturated,
             FaultDomain::LocalLoad,
             format!(
                 "Disk saturated: {:.0}% busy, {:.0} ms response",
@@ -708,16 +761,18 @@ fn names<'a>(ms: impl Iterator<Item = M<'a>>, lost: &dyn Fn(M) -> String) -> Str
     }
 }
 
-fn crit(domain: FaultDomain, headline: String) -> Finding {
+fn crit(rule: Rule, domain: FaultDomain, headline: String) -> Finding {
     Finding {
+        rule: Some(rule),
         domain,
         severity: Severity::Crit,
         headline,
     }
 }
 
-fn warn(domain: FaultDomain, headline: String) -> Finding {
+fn warn(rule: Rule, domain: FaultDomain, headline: String) -> Finding {
     Finding {
+        rule: Some(rule),
         domain,
         severity: Severity::Warn,
         headline,

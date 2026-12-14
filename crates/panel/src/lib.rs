@@ -151,8 +151,6 @@ pub struct Panel {
     pub link: Option<LinkId>,
     /// The Theme hovered in Settings this frame, which the taskbar draws too.
     pub previewing: Option<palette::Preset>,
-    /// The Verdict's lower lines, each held until `HOLD_S` after it was last true.
-    held: Vec<Held>,
     /// Stays open when another window takes focus; the pin in the corner toggles it.
     pub pinned: bool,
     /// The Verdict's rule walk is unfolded under it.
@@ -190,7 +188,6 @@ impl Default for Panel {
             graph_aggregate: config::defaults::get().graph_aggregate,
             link: None,
             previewing: None,
-            held: Vec::new(),
             pinned: false,
             walk_open: false,
             focus: None,
@@ -347,7 +344,13 @@ impl Panel {
                 ui.label(RichText::new("Diagnostics off").color(theme::text_weak()));
             }
             let now = ui.input(|i| i.time);
-            let lower = hold(&mut self.held, view.findings, now);
+            // Settling already holds a line that flickers (spec `rules/verdict.md`).
+            let lower: Vec<(String, Severity)> = view
+                .findings
+                .iter()
+                .skip(1)
+                .map(|f| (f.headline.clone(), f.severity))
+                .collect();
             if verdict_banner(ui, view, &lower, self.walk_open) {
                 self.walk_open = !self.walk_open;
             }
@@ -1116,36 +1119,6 @@ fn pin(ui: &mut Ui, pinned: bool) -> egui::Response {
     p.line_segment([at(-5.0, -1.0), at(5.0, -1.0)], stroke);
     p.line_segment([at(0.0, -1.0), at(0.0, 7.0)], stroke);
     r
-}
-
-/// A lower Verdict line stays this long after its Finding last held, so one that flickers on
-/// and off is still readable.
-const HOLD_S: f64 = 10.0;
-
-#[derive(Clone, Debug, PartialEq)]
-struct Held {
-    headline: String,
-    severity: Severity,
-    seen: f64,
-}
-
-/// The lines under the top Finding: those true now, in order, then those still held.
-fn hold(held: &mut Vec<Held>, findings: &[Finding], now: f64) -> Vec<(String, Severity)> {
-    let top = findings.first().map(|f| f.headline.as_str());
-    for f in findings.iter().skip(1) {
-        match held.iter_mut().find(|h| h.headline == f.headline) {
-            Some(h) => (h.severity, h.seen) = (f.severity, now),
-            None => held.push(Held {
-                headline: f.headline.clone(),
-                severity: f.severity,
-                seen: now,
-            }),
-        }
-    }
-    held.retain(|h| now - h.seen < HOLD_S && Some(h.headline.as_str()) != top);
-    held.iter()
-        .map(|h| (h.headline.clone(), h.severity))
-        .collect()
 }
 
 /// The top Finding and the lower ones; true when clicked, to fold or unfold the rule walk
@@ -2188,6 +2161,7 @@ mod tests {
         use verdict::{Outcome, Source, Step};
         let h = History::open(None, config::Config::default().history_limits());
         let findings = [Finding {
+            rule: None,
             domain: verdict::FaultDomain::Clear,
             severity: Severity::Ok,
             headline: "All clear".into(),
@@ -2250,24 +2224,6 @@ mod tests {
         assert!(panel.walk_open);
         assert!(panel.focused_section(Section::Cpu));
         assert!(!panel.focused_section(Section::Memory));
-    }
-
-    #[test]
-    fn a_lower_verdict_line_stays_long_enough_to_read() {
-        let f = |h: &str| Finding {
-            domain: verdict::FaultDomain::LocalLoad,
-            severity: Severity::Warn,
-            headline: h.into(),
-        };
-        let mut held = Vec::new();
-        assert_eq!(hold(&mut held, &[f("top"), f("brief")], 0.0).len(), 1);
-        assert_eq!(hold(&mut held, &[f("top")], 9.0).len(), 1, "still held");
-        assert!(hold(&mut held, &[f("top")], 10.0).is_empty(), "let go");
-        hold(&mut held, &[f("top"), f("brief")], 11.0);
-        assert!(
-            hold(&mut held, &[f("brief")], 12.0).is_empty(),
-            "now the top line"
-        );
     }
 
     #[test]

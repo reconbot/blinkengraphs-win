@@ -392,6 +392,9 @@ struct Monitor<S> {
     settles: HashMap<model::LinkId, Vec<history::pause::Pause>>,
     /// The Captive-portal member's last successful GET.
     captive: Option<HttpGet>,
+    /// Turns each run of the rules into the Verdict shown (spec `rules/verdict.md`, Settling).
+    settler: verdict::Settler,
+    timing: verdict::Timing,
     next_sample: Instant,
     next_procs: Instant,
     next_adapters: Instant,
@@ -448,6 +451,14 @@ impl<S: Sensors> Monitor<S> {
             delayed_until: wait_until,
             settles: HashMap::new(),
             captive: None,
+            settler: verdict::Settler::default(),
+            timing: {
+                let v = config::defaults::get().verdict;
+                verdict::Timing {
+                    sustain_s: v.sustain_s,
+                    hold_s: v.hold_s,
+                }
+            },
             next_sample: now,
             next_procs: now,
             next_adapters: now,
@@ -696,8 +707,16 @@ impl<S: Sensors> Monitor<S> {
         };
         let v = diagnose(&s.history, &self.config, &seen, at);
         s.diagnostics_off = v.is_none();
-        let v = v.unwrap_or_default();
-        (s.findings, s.walk) = (v.findings, v.walk);
+        (s.findings, s.walk) = match v {
+            Some(v) => (
+                self.settler.settle(at as f64, &v.findings, self.timing),
+                v.walk,
+            ),
+            None => {
+                self.settler = verdict::Settler::default();
+                (vec![], vec![])
+            }
+        };
         s.sample_count += 1;
         true
     }

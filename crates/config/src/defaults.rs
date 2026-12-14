@@ -53,6 +53,14 @@ pub struct Defaults {
     pub graph_aggregate: model::Aggregate,
     pub readout_aggregate: model::Aggregate,
     pub public_address: PublicAddressDefaults,
+    pub verdict: VerdictDefaults,
+}
+
+/// Spec `rules/verdict.md`, Settling.
+#[derive(Debug, Deserialize)]
+pub struct VerdictDefaults {
+    pub sustain_s: f64,
+    pub hold_s: f64,
 }
 
 /// Spec `rules/public-address.md`.
