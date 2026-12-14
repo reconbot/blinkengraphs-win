@@ -143,8 +143,7 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
             config::Config::default(),
             height,
             2.0,
-            false,
-            None,
+            Pose::Still,
         );
         let suffix = if range == Range::Min1 {
             String::new()
@@ -169,8 +168,7 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         config,
         1400.0,
         2.0,
-        true,
-        None,
+        Pose::RulesOpen,
     );
     img.save(out.join(&file)).unwrap();
     shots.push((
@@ -185,8 +183,7 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         config::Config::default(),
         1080.0,
         2.0,
-        false,
-        Some(egui::pos2(HOVER_X, HOVER_Y)),
+        Pose::Hover(egui::pos2(HOVER_X, HOVER_Y)),
     );
     img.save(out.join(&file)).unwrap();
     shots.push((
@@ -227,8 +224,7 @@ fn themes(out: &std::path::Path, mode: config::Mode) -> (String, String) {
             config,
             h as f32,
             1.0,
-            false,
-            None,
+            Pose::Still,
         );
         let (x, y) = (i as u32 % cols * w, i as u32 / cols * (label + h));
         image::imageops::overlay(
@@ -273,6 +269,16 @@ fn name_image(name: &str, w: u32, h: u32) -> image::RgbaImage {
     harness.render().expect("wgpu render")
 }
 
+/// What a Panel screenshot shows beyond its data.
+#[derive(Clone, Copy, PartialEq)]
+enum Pose {
+    Still,
+    /// The Verdict unfolded into the rules it checked.
+    RulesOpen,
+    /// The pointer resting here, in points.
+    Hover(egui::Pos2),
+}
+
 /// A point over the Latency graph in the 460-wide Overview, in points.
 const HOVER_X: f32 = 270.0;
 const HOVER_Y: f32 = 625.0;
@@ -284,8 +290,7 @@ fn panel_image(
     mut config: config::Config,
     height: f32,
     pixels_per_point: f32,
-    walk_open: bool,
-    hover: Option<egui::Pos2>,
+    pose: Pose,
 ) -> image::RgbaImage {
     use panel::{Panel, View};
     let s = fixtures::all()
@@ -313,7 +318,7 @@ fn panel_image(
     let mut panel = Panel::default();
     panel.tab = tab;
     panel.range = range;
-    panel.walk_open = walk_open;
+    panel.walk_open = pose == Pose::RulesOpen;
     let mut themed = false;
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(460.0, height))
@@ -347,7 +352,7 @@ fn panel_image(
             panel.show(ui, &view, &mut config);
         });
     harness.run_steps(4);
-    if let Some(pos) = hover {
+    if let Pose::Hover(pos) = pose {
         harness.hover_at(pos);
         harness.run_steps(2);
     }
