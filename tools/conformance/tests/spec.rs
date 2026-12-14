@@ -133,6 +133,46 @@ fn verdict() {
             recent_window_s: limits().recent_window_s,
         });
         assert_eq!(json!(got), v["expected"], "verdict/{name}");
+        // Settling tracks Findings by rule; only All clear has none.
+        for f in &got {
+            assert_eq!(
+                f.rule.is_none(),
+                f.domain == verdict::FaultDomain::Clear,
+                "verdict/{name}: {}",
+                f.headline
+            );
+        }
+    }
+}
+
+#[test]
+fn verdict_settling() {
+    for (name, v) in vectors("verdict-settling") {
+        let t = verdict::Timing {
+            sustain_s: v["sustain_s"].as_f64().unwrap(),
+            hold_s: v["hold_s"].as_f64().unwrap(),
+        };
+        let mut settler = verdict::Settler::default();
+        for step in v["steps"].as_array().unwrap() {
+            let firing: Vec<verdict::Finding> = step["firing"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| verdict::Finding {
+                    rule: Some(serde_json::from_value(f["rule"].clone()).unwrap()),
+                    domain: serde_json::from_value(f["domain"].clone()).unwrap(),
+                    severity: serde_json::from_value(f["severity"].clone()).unwrap(),
+                    headline: f["headline"].as_str().unwrap().into(),
+                })
+                .collect();
+            let at = step["at"].as_f64().unwrap();
+            let got = settler.settle(at, &firing, t);
+            assert_eq!(
+                json!(got),
+                step["expected"],
+                "verdict-settling/{name} at {at}"
+            );
+        }
     }
 }
 

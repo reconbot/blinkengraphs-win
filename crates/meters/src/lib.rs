@@ -468,6 +468,7 @@ mod tests {
         fixtures::populate(&mut h, &fixtures::all().remove(2), at);
         let c = Config::default();
         let findings = vec![verdict::Finding {
+            rule: None,
             domain: verdict::FaultDomain::Isp,
             severity: verdict::Severity::Crit,
             headline: "ISP dropping packets".into(),
@@ -517,6 +518,7 @@ mod tests {
         let mut h = History::open(None, Config::default().history_limits());
         fixtures::populate(&mut h, &fixtures::all().remove(1), 1_800_000_000);
         let long = vec![verdict::Finding {
+            rule: None,
             domain: verdict::FaultDomain::Isp,
             severity: verdict::Severity::Crit,
             headline: "x".repeat(300),
