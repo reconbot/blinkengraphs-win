@@ -232,40 +232,84 @@ impl Panel {
                 if std::mem::take(&mut self.scroll_to_top) {
                     scroll = scroll.vertical_scroll_offset(0.0);
                 }
-                scroll.show(ui, |ui| match self.tab {
-                    Tab::Overview => self.overview(ui, view, config),
-                    Tab::System => self.system(ui, view, config),
-                    Tab::Network => self.network(ui, view, config, &mut actions),
-                    Tab::Settings => {
-                        let mut asked = settings::Asked::default();
-                        if settings::show(ui, config, view, &mut asked) {
-                            actions.push(Action::ConfigChanged);
-                        }
-                        if asked.export {
-                            actions.push(Action::ExportHistory);
-                        }
-                        if asked.clear_history {
-                            actions.push(Action::ClearHistory);
-                        }
-                        if asked.startup_apps {
-                            actions.push(Action::StartupApps);
-                        }
-                        if asked.quit {
-                            actions.push(Action::Quit);
-                        }
-                        if asked.check_update {
-                            actions.push(Action::CheckUpdate);
-                        }
-                        if asked.install_update {
-                            actions.push(Action::InstallUpdate);
-                        }
-                        if asked.release_notes {
-                            actions.push(Action::ReleaseNotes);
-                        }
-                    }
+                scroll.show(ui, |ui| {
+                    self.walk(ui, view);
+                    self.tab_content(ui, view, config, &mut actions)
                 });
             });
         actions
+    }
+
+    fn tab_content(
+        &mut self,
+        ui: &mut Ui,
+        view: &View,
+        config: &mut Config,
+        actions: &mut Vec<Action>,
+    ) {
+        match self.tab {
+            Tab::Overview => self.overview(ui, view, config),
+            Tab::System => self.system(ui, view, config),
+            Tab::Network => self.network(ui, view, config, actions),
+            Tab::Settings => {
+                let mut asked = settings::Asked::default();
+                if settings::show(ui, config, view, &mut asked) {
+                    actions.push(Action::ConfigChanged);
+                }
+                if asked.export {
+                    actions.push(Action::ExportHistory);
+                }
+                if asked.clear_history {
+                    actions.push(Action::ClearHistory);
+                }
+                if asked.startup_apps {
+                    actions.push(Action::StartupApps);
+                }
+                if asked.quit {
+                    actions.push(Action::Quit);
+                }
+                if asked.check_update {
+                    actions.push(Action::CheckUpdate);
+                }
+                if asked.install_update {
+                    actions.push(Action::InstallUpdate);
+                }
+                if asked.release_notes {
+                    actions.push(Action::ReleaseNotes);
+                }
+            }
+        }
+    }
+
+    /// Shows the tab with what a rule reads, and flashes it.
+    fn go(&mut self, reads: Vec<verdict::Source>, now: f64) {
+        self.tab = tab_of(&reads);
+        self.focus = Some(Focus {
+            reads,
+            at: now,
+            scrolled: Default::default(),
+        });
+    }
+
+    /// The open rule walk, at the top of the scrolled content so a long one scrolls with the
+    /// page while the headline stays put.
+    fn walk(&mut self, ui: &mut Ui, view: &View) {
+        if !self.walk_open || self.tab == Tab::Settings || view.walk.is_empty() {
+            return;
+        }
+        let Some(top) = view.findings.first() else {
+            return;
+        };
+        let go = banner_frame(severity_color(top.severity))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                rule_walk(ui, view)
+            })
+            .inner;
+        ui.add_space(8.0);
+        if let Some(reads) = go {
+            self.go(reads, ui.input(|i| i.time));
+        }
     }
 
     fn header(&mut self, ui: &mut Ui, view: &View) {
@@ -307,17 +351,8 @@ impl Panel {
                 .skip(1)
                 .map(|f| (f.headline.clone(), f.severity))
                 .collect();
-            match verdict_banner(ui, view, &lower, self.walk_open) {
-                Some(Banner::Toggle) => self.walk_open = !self.walk_open,
-                Some(Banner::Go(reads)) => {
-                    self.tab = tab_of(&reads);
-                    self.focus = Some(Focus {
-                        reads,
-                        at: now,
-                        scrolled: Default::default(),
-                    });
-                }
-                None => {}
+            if verdict_banner(ui, view, &lower, self.walk_open) {
+                self.walk_open = !self.walk_open;
             }
             if self.focus.as_ref().is_some_and(|f| now - f.at >= FLASH_S) {
                 self.focus = None;
@@ -1086,90 +1121,78 @@ fn pin(ui: &mut Ui, pinned: bool) -> egui::Response {
     r
 }
 
-/// A click on the Verdict banner.
-enum Banner {
-    /// The headline: fold or unfold the rule walk.
-    Toggle,
-    /// A rule: show its data, which it reads from these.
-    Go(Vec<verdict::Source>),
+/// The top Finding and the lower ones; true when clicked, to fold or unfold the rule walk
+/// (`open` turns the chevron).
+fn verdict_banner(ui: &mut Ui, view: &View, lower: &[(String, Severity)], open: bool) -> bool {
+    let (findings, walk) = (view.findings, view.walk);
+    let Some(top) = findings.first() else {
+        return false;
+    };
+    let color = severity_color(top.severity);
+    let mut clicked = false;
+    banner_frame(color).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let head = ui.vertical(|ui| {
+            ui.horizontal_top(|ui| {
+                dot(ui, color, 5.0);
+                let headline = egui::Label::new(
+                    RichText::new(&top.headline)
+                        .size(theme::text_size(15.0))
+                        .strong(),
+                )
+                .wrap();
+                if walk.is_empty() {
+                    ui.add(headline);
+                } else {
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        ui.label(RichText::new(if open { "⌃" } else { "⌄" }).weak());
+                        ui.add(headline.selectable(false));
+                    });
+                }
+            });
+            for (headline, severity) in lower {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("   {headline}"))
+                            .small()
+                            .color(severity_color(*severity)),
+                    )
+                    .selectable(false),
+                );
+            }
+        });
+        if walk.is_empty() {
+            return;
+        }
+        let r = ui
+            .interact(
+                head.response.rect,
+                ui.scope_id().with("verdict-head"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        r.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                true,
+                open,
+                "How the Verdict was reached",
+            )
+        });
+        if r.clicked() {
+            clicked = true;
+        }
+    });
+    clicked
 }
 
-/// The top Finding, the lower ones, and when `open` the rule walk.
-fn verdict_banner(
-    ui: &mut Ui,
-    view: &View,
-    lower: &[(String, Severity)],
-    open: bool,
-) -> Option<Banner> {
-    let (findings, walk) = (view.findings, view.walk);
-    let top = findings.first()?;
-    let color = severity_color(top.severity);
-    let mut clicked = None;
+/// The Verdict's box, in its severity's color; the open rule walk below it takes the same.
+fn banner_frame(color: Color32) -> egui::Frame {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.15))
         .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.6)))
         .corner_radius(theme::radius())
         .inner_margin(10.0)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let head = ui.vertical(|ui| {
-                ui.horizontal_top(|ui| {
-                    dot(ui, color, 5.0);
-                    let headline = egui::Label::new(
-                        RichText::new(&top.headline)
-                            .size(theme::text_size(15.0))
-                            .strong(),
-                    )
-                    .wrap();
-                    if walk.is_empty() {
-                        ui.add(headline);
-                    } else {
-                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            ui.label(RichText::new(if open { "⌃" } else { "⌄" }).weak());
-                            ui.add(headline.selectable(false));
-                        });
-                    }
-                });
-                for (headline, severity) in lower {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("   {headline}"))
-                                .small()
-                                .color(severity_color(*severity)),
-                        )
-                        .selectable(false),
-                    );
-                }
-            });
-            if walk.is_empty() {
-                return;
-            }
-            let r = ui
-                .interact(
-                    head.response.rect,
-                    ui.scope_id().with("verdict-head"),
-                    egui::Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            r.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::Role::Button,
-                    true,
-                    open,
-                    "How the Verdict was reached",
-                )
-            });
-            if r.clicked() {
-                clicked = Some(Banner::Toggle);
-            }
-            if open {
-                ui.add_space(6.0);
-                if let Some(reads) = rule_walk(ui, view) {
-                    clicked = Some(Banner::Go(reads));
-                }
-            }
-        });
-    clicked
 }
 
 /// Each rule in the order the Verdict checks it, with the numbers it compared and a sparkline
@@ -2160,7 +2183,7 @@ mod tests {
         let mut panel = Panel::default();
         {
             let mut harness = egui_kittest::Harness::builder()
-                .with_size(vec2(460.0, 1080.0))
+                .with_size(vec2(460.0, 400.0))
                 .allow_missing_glyphs()
                 .with_accessibility_check(false)
                 .build_ui(|ui| {
@@ -2188,7 +2211,11 @@ mod tests {
             assert!(harness.query_by_label("Gateway reachable").is_none());
             harness.get_by_label("How the Verdict was reached").click();
             harness.run();
-            harness.get_by_label("Gateway reachable");
+            // The open walk scrolls with the page, so a long one can be read to its end.
+            let top = harness.get_by_label("Gateway reachable").rect().top();
+            harness.get_by_label("Gateway reachable").scroll_down();
+            harness.run();
+            assert!(harness.get_by_label("Gateway reachable").rect().top() < top);
             harness.get_by_label("CPU: show on the System tab").click();
             // The CPU card flashes, so the frames never settle.
             harness.run_steps(2);
