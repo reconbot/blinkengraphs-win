@@ -191,6 +191,9 @@ pub(crate) struct App {
     anchor: Option<Rect>,
     /// The height the Panel was last given, in points; a different one is the user's drag.
     height: f32,
+    /// The user is dragging an edge, or has since the Panel opened: the Panel no longer fits
+    /// its height to the tab, and the height it is left at is kept.
+    resized: bool,
     updates: Arc<Mutex<Updates>>,
 }
 
@@ -319,6 +322,7 @@ impl App {
             served,
             anchor: None,
             height: config::PANEL_HEIGHT,
+            resized: false,
         };
         app.apply_visibility();
         app.register_hotkey();
@@ -470,17 +474,45 @@ impl App {
         if let Some(t) = tab {
             self.panel.tab = t;
         }
+        self.anchor = anchor;
+        self.resized = false;
+        self.place(ctx, self.fitted(ctx));
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.visible = true;
+        self.shown_at = Instant::now();
+        self.engine.send(Command::PanelOpen(true));
+    }
+
+    /// The work area's height in points, less the 12-point gaps either side of the Panel.
+    fn room(&self, ctx: &egui::Context) -> f32 {
         let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
         let monitor = ctx
             .input(|i| i.viewport().monitor_size)
             .unwrap_or(egui::vec2(1920.0, 1080.0));
-        // The work area excludes the taskbar; less the 12-point gaps either side of the Panel.
-        let at = anchor.map(|r| (r.position.x as i32, r.position.y as i32));
-        let room = work_height(at).map_or(monitor.y - 88.0, |h| h / scale - 24.0);
-        let panel = egui::vec2(config::PANEL_WIDTH, self.config.panel_height(room));
+        let at = self
+            .anchor
+            .map(|r| (r.position.x as i32, r.position.y as i32));
+        work_height(at).map_or(monitor.y - 88.0, |h| h / scale - 24.0)
+    }
+
+    /// The Panel's height: the dragged or default one, but no taller than the open tab needs.
+    fn fitted(&self, ctx: &egui::Context) -> f32 {
+        let h = self.config.panel_height(self.room(ctx));
+        self.panel.fit_height().map_or(h, |fit| h.min(fit))
+    }
+
+    /// Sizes the Panel to `height` and places it by its anchor, keeping the edge nearest the
+    /// taskbar where it is, so a change of height grows or shrinks it away from the taskbar.
+    fn place(&mut self, ctx: &egui::Context, height: f32) {
+        let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+        let monitor = ctx
+            .input(|i| i.viewport().monitor_size)
+            .unwrap_or(egui::vec2(1920.0, 1080.0));
+        let anchor = self.anchor;
+        let panel = egui::vec2(config::PANEL_WIDTH, height);
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(panel));
         self.height = panel.y;
-        self.anchor = anchor;
         let (x, y) = match anchor {
             Some(r) => {
                 let cx = (r.position.x as f32 + r.size.width as f32 / 2.0) / scale;
@@ -501,11 +533,6 @@ impl App {
             y.max(8.0),
         );
         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
-        self.visible = true;
-        self.shown_at = Instant::now();
-        self.engine.send(Command::PanelOpen(true));
     }
 
     fn hide(&mut self, ctx: &egui::Context) {
@@ -646,7 +673,16 @@ impl App {
             self.previewing = self.panel.previewing;
             self.drawn_samples = u64::MAX;
         }
-        resize_handles(ui);
+        if resize_handles(ui) {
+            self.resized = true;
+        }
+        if !self.resized {
+            // Follows the tab's content: a tab switch, a Finding or an open rule walk.
+            let h = self.fitted(ui.ctx());
+            if (h - self.height).abs() >= 1.0 {
+                self.place(ui.ctx(), h);
+            }
+        }
         for a in actions {
             match a {
                 Action::ConfigChanged => {
@@ -714,7 +750,7 @@ impl App {
 
     /// Saves the height the user dragged the Panel to, if it differs from the one it was given.
     fn keep_dragged_height(&mut self, ctx: &egui::Context) {
-        if !self.visible {
+        if !self.visible || !self.resized {
             return;
         }
         let Some(h) = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height())) else {
@@ -901,11 +937,13 @@ fn work_height(at: Option<(i32, i32)>) -> Option<f32> {
 }
 
 /// Thin bands along the Panel's top and bottom edges that start a resize, as a window frame's
-/// edges would. The Panel has no frame, so Windows offers none of its own.
-fn resize_handles(ui: &mut egui::Ui) {
+/// edges would. The Panel has no frame, so Windows offers none of its own. True when a drag
+/// starts.
+fn resize_handles(ui: &mut egui::Ui) -> bool {
     use egui::{CursorIcon, ResizeDirection, Sense};
     let r = ui.ctx().content_rect();
     let band = 5.0;
+    let mut started = false;
     for (edge, dir) in [
         (
             egui::Rect::from_min_max(r.min, egui::pos2(r.max.x, r.min.y + band)),
@@ -924,8 +962,10 @@ fn resize_handles(ui: &mut egui::Ui) {
         if resp.drag_started() {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::BeginResize(dir));
+            started = true;
         }
     }
+    started
 }
 
 /// Win11 rounded corners, dark frame and a hairline border on the borderless Panel window.

@@ -67,6 +67,12 @@ pub enum Tab {
     Settings,
 }
 
+impl Tab {
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// What a click on the Strip or a tray icon, or the hotkey, does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Click {
@@ -157,6 +163,8 @@ pub struct Panel {
     pub walk_open: bool,
     /// What a rule clicked in the walk reads, flashed where its tab shows it.
     focus: Option<Focus>,
+    /// Each tab's whole height in points as last drawn, by [`Tab::index`]; 0 until drawn.
+    fit: [f32; 4],
 }
 
 /// How long the data of a rule clicked in the walk stays lit.
@@ -191,6 +199,7 @@ impl Default for Panel {
             pinned: false,
             walk_open: false,
             focus: None,
+            fit: [0.0; 4],
         }
     }
 }
@@ -200,6 +209,13 @@ impl Panel {
     pub fn select(&mut self, tab: Tab) {
         self.scroll_to_top = self.tab == tab;
         self.tab = tab;
+    }
+
+    /// The height the open tab needs to show all of itself, header and margins included, as
+    /// last drawn; `None` before it is drawn. The window is no taller than this, so a short
+    /// tab doesn't end in empty space.
+    pub fn fit_height(&self) -> Option<f32> {
+        Some(self.fit[self.tab.index()]).filter(|h| *h > 0.0)
     }
 
     pub fn show(&mut self, ui: &mut Ui, view: &View, config: &mut Config) -> Vec<Action> {
@@ -232,10 +248,17 @@ impl Panel {
                 if std::mem::take(&mut self.scroll_to_top) {
                     scroll = scroll.vertical_scroll_offset(0.0);
                 }
-                scroll.show(ui, |ui| {
+                let tab = self.tab;
+                let out = scroll.show(ui, |ui| {
                     self.walk(ui, view);
                     self.tab_content(ui, view, config, &mut actions)
                 });
+                // A click on a card switches the tab mid-frame; that height belongs to the old one.
+                if tab == self.tab {
+                    let above = out.inner_rect.top() - ui.ctx().content_rect().top();
+                    let below = theme::window_frame().total_margin().bottom;
+                    self.fit[tab.index()] = (above + out.content_size.y + below).ceil();
+                }
             });
         actions
     }
@@ -472,25 +495,29 @@ impl Panel {
     ) {
         let primary = plotted[0];
         let duplex = plotted.contains(&Metric::NetDown) && plotted.contains(&Metric::NetUp);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(card_title(view, section))
-                    .color(accent(section))
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let v = s.map(|s| s.get(primary)).unwrap_or(0.0);
-                let text = if duplex {
-                    let down = s.map(|s| s.get(Metric::NetDown)).unwrap_or(0.0);
-                    let up = s.map(|s| s.get(Metric::NetUp)).unwrap_or(0.0);
-                    format!("↓{}/s ↑{}/s", bytes(down), bytes(up))
-                } else {
-                    format_value(primary, v)
-                };
-                let size = if duplex { 14.0 } else { 18.0 };
-                ui.label(RichText::new(text).size(theme::text_size(size)).strong());
+        let title = RichText::new(card_title(view, section))
+            .color(accent(section))
+            .strong();
+        let navigable = self.tab == Tab::Overview;
+        if duplex {
+            // Two rates and a Link's name don't fit one row of a half-width card: the rates
+            // go under the title rather than over it.
+            let down = s.map(|s| s.get(Metric::NetDown)).unwrap_or(0.0);
+            let up = s.map(|s| s.get(Metric::NetUp)).unwrap_or(0.0);
+            let text = format!("↓{}/s ↑{}/s", bytes(down), bytes(up));
+            card_header(ui, title, None, navigable);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(text).size(theme::text_size(16.0)).strong());
+                });
             });
-        });
+        } else {
+            let v = s.map(|s| s.get(primary)).unwrap_or(0.0);
+            let value = RichText::new(format_value(primary, v))
+                .size(theme::text_size(18.0))
+                .strong();
+            card_header(ui, title, Some(value), navigable);
+        }
         let series: Vec<_> = plotted
             .iter()
             .enumerate()
@@ -552,31 +579,30 @@ impl Panel {
         );
         let probes = latency_probes(view.history, config, all);
         let lines = self.drawn_latency_lines(view, config, all);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Latency")
-                    .color(accent(Section::Latency))
-                    .strong(),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(p) = probes.first() {
-                    let v = config.probe_view(p);
-                    let st = view
-                        .history
-                        .aggregate(p, view.now, v.window_secs, v.aggregate);
-                    let rtt = st
-                        .value
-                        .map(|r| model::rtt_text(r as f64))
-                        .unwrap_or("—".into());
-                    let text = match (latency, loss) {
-                        (true, true) => format!("{rtt}  {:.0}% loss", st.loss * 100.0),
-                        (true, false) => rtt,
-                        _ => format!("{:.0}% loss", st.loss * 100.0),
-                    };
-                    ui.label(RichText::new(text).size(theme::text_size(18.0)).strong());
-                }
-            });
+        let value = probes.first().map(|p| {
+            let v = config.probe_view(p);
+            let st = view
+                .history
+                .aggregate(p, view.now, v.window_secs, v.aggregate);
+            let rtt = st
+                .value
+                .map(|r| model::rtt_text(r as f64))
+                .unwrap_or("—".into());
+            let text = match (latency, loss) {
+                (true, true) => format!("{rtt}  {:.0}% loss", st.loss * 100.0),
+                (true, false) => rtt,
+                _ => format!("{:.0}% loss", st.loss * 100.0),
+            };
+            RichText::new(text).size(theme::text_size(18.0)).strong()
         });
+        card_header(
+            ui,
+            RichText::new("Latency")
+                .color(accent(Section::Latency))
+                .strong(),
+            value,
+            !all,
+        );
         let series: Vec<(String, Color32, Vec<Point>)> = lines
             .iter()
             .map(|l| {
@@ -994,14 +1020,48 @@ fn details_tab(s: Section) -> Tab {
 }
 
 /// The card under a click, read from the pointer rather than as a widget, so the graphs
-/// beneath keep their hover readouts. A hovered card shows the hand cursor.
+/// beneath keep their hover readouts. A hovered card lightens and takes its Section's color
+/// at the edge, as a clickable Fluent card does, and shows the hand cursor.
 fn clicked_card(ui: &Ui, cards: &[(Section, egui::Rect)]) -> Option<Section> {
     let (pos, clicked) = ui.input(|i| (i.pointer.hover_pos(), i.pointer.primary_clicked()));
-    let (s, _) = cards
+    let (s, r) = cards
         .iter()
         .find(|(_, r)| pos.is_some_and(|p| r.contains(p)))?;
+    // Painted over the drawn card, so a translucent wash rather than a new fill.
+    let wash = if ui.visuals().dark_mode {
+        Color32::from_white_alpha(10)
+    } else {
+        Color32::from_black_alpha(8)
+    };
+    let p = ui.painter();
+    p.rect_filled(*r, theme::radius(), wash);
+    p.rect_stroke(
+        *r,
+        theme::radius(),
+        egui::Stroke::new(1.0, accent(*s).gamma_multiply(0.7)),
+        egui::StrokeKind::Inside,
+    );
     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     clicked.then_some(*s)
+}
+
+/// A card's title on the left and its value on the right; the title gives way, truncated,
+/// before it would run under the value. A card that opens details ends in a chevron, as a
+/// clickable WinUI SettingsCard does.
+fn card_header(ui: &mut Ui, title: RichText, value: Option<RichText>, navigable: bool) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if navigable {
+                ui.label(RichText::new("›").size(theme::text_size(18.0)).weak());
+            }
+            if let Some(v) = value {
+                ui.label(v);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(title).truncate());
+            });
+        });
+    });
 }
 
 /// One latency line: its points, the Link its legend reads, and the Link in its name, if any.
@@ -2296,6 +2356,55 @@ mod tests {
         harness.get_by_label("Latency").click();
         harness.run();
         assert_eq!(panel.borrow().tab, Tab::Network);
+    }
+
+    #[test]
+    fn the_overview_fits_its_content_whatever_the_window_s_height() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let now = 1_800_000_000;
+        fixtures::populate(&mut h, &fixtures::all().remove(2), now);
+        let fit = |height: f32| {
+            let mut config = config::Config::default();
+            let mut panel = Panel::default();
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(vec2(460.0, height))
+                .allow_missing_glyphs()
+                .with_accessibility_check(false)
+                .build_ui(|ui| {
+                    let view = View {
+                        history: &h,
+                        findings: &[],
+                        walk: &[],
+                        diagnostics_off: false,
+                        processes: &[],
+                        adapters: &[],
+                        links: &[],
+                        public: None,
+                        now,
+                        elevated: false,
+                        config_error: None,
+                        notice: None,
+                        update: None,
+                        update_status: None,
+                        update_busy: false,
+                        updates_managed: false,
+                    };
+                    panel.show(ui, &view, &mut config);
+                });
+            harness.run_steps(4);
+            drop(harness);
+            panel.fit_height().expect("drawn")
+        };
+        let (tall, short) = (fit(1400.0), fit(500.0));
+        assert!(
+            tall < 1400.0,
+            "{tall}: the Overview ends well short of a tall window"
+        );
+        assert!(
+            short > 500.0,
+            "{short}: a short window scrolls, its content still measured"
+        );
+        assert!((tall - short).abs() < 1.0, "{tall} vs {short}");
     }
 
     #[test]
