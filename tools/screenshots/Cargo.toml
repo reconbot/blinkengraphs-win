@@ -18,6 +18,7 @@ panel.workspace = true
 probe.workspace = true
 meters.workspace = true
 palette.workspace = true
+update.workspace = true
 egui = { version = "0.37", features = ["default_fonts"] }
 egui_kittest = { version = "0.37", features = ["wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1,8 +1,11 @@
 //! Finding a newer release on GitHub, and the last check's result (ADR 0028). The download,
 //! its checks and the install are Windows-only, in [`win`].
 
+mod step;
 #[cfg(windows)]
 pub mod win;
+
+pub use step::{Bar, Stage, Step, mb};
 
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::OnceLock};
