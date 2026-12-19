@@ -191,6 +191,16 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         file,
         "Overview · hovering a graph marks the values its tooltip reads".into(),
     ));
+    for name in ["isp-loss", "idle"] {
+        let file = format!("network-{name}.png");
+        network_image(name).save(out.join(&file)).unwrap();
+        let caption = fixtures::all()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap()
+            .caption;
+        shots.push((file, format!("Network window · {caption}")));
+    }
     for mode in [config::Mode::Dark, config::Mode::Light] {
         shots.push(themes(out, mode));
     }
@@ -293,47 +303,8 @@ fn panel_image(
     pixels_per_point: f32,
     pose: Pose,
 ) -> image::RgbaImage {
-    use panel::{Panel, View};
-    let s = fixtures::all()
-        .into_iter()
-        .find(|s| s.name == name)
-        .unwrap();
-    let mut h = history::History::open(None, config.history_limits());
-    fixtures::populate(&mut h, &s, NOW);
-    let seen = engine::Seen {
-        net: &engine::Network::default(),
-        links: &[],
-        captive: None,
-    };
-    let verdict = engine::diagnose(&h, &config, &seen, NOW).unwrap_or_default();
-    let processes = fixtures::processes();
-    // The scenario's Findings as Episodes that began two minutes in, as a running app would
-    // have them.
-    let episodes: Vec<verdict::Episode> = verdict
-        .findings
-        .iter()
-        .filter_map(|f| {
-            Some(verdict::Episode {
-                rule: f.rule?,
-                domain: f.domain,
-                severity: f.severity,
-                headline: f.headline.clone(),
-                start: NOW - 120,
-                end: NOW,
-                open: true,
-                link: None,
-            })
-        })
-        .collect();
-    // Documentation addresses (RFC 5737, RFC 3849), as the screenshots show no real network.
-    let public = [
-        probe::public::Reading::Agree {
-            address: "198.51.100.7".parse().unwrap(),
-            asn: Some("64500".into()),
-        },
-        probe::public::Reading::None,
-    ];
-    let adapters = vec!["Wi-Fi".to_string(), "Ethernet".to_string()];
+    use panel::Panel;
+    let scene = Scene::new(name, &config);
     let mut panel = Panel::default();
     panel.tab = tab;
     panel.range = range;
@@ -350,24 +321,7 @@ fn panel_image(
                 panel::theme::install(ui.ctx());
                 themed = true;
             }
-            let view = View {
-                history: &h,
-                findings: &verdict.findings,
-                walk: &verdict.walk,
-                diagnostics_off: false,
-                processes: &processes,
-                episodes: &episodes,
-                adapters: &adapters,
-                links: &[],
-                public: Some(&public),
-                now: NOW,
-                elevated: false,
-                config_error: None,
-                notice: None,
-                update: None,
-                update_step: &update::Step::Idle,
-                updates_managed: false,
-            };
+            let view = scene.view();
             panel.show(ui, &view, &mut config);
         });
     harness.run_steps(4);
@@ -387,6 +341,114 @@ fn panel_image(
         }
         _ => img,
     }
+}
+
+/// A fixture scenario as the running app would hold it: History, the Verdict, processes,
+/// Episodes and a Public Address.
+struct Scene {
+    h: history::History,
+    verdict: verdict::Verdict,
+    processes: Vec<model::ProcessRow>,
+    episodes: Vec<verdict::Episode>,
+    public: [probe::public::Reading; 2],
+    adapters: Vec<String>,
+}
+
+impl Scene {
+    fn new(name: &str, config: &config::Config) -> Self {
+        let s = fixtures::all()
+            .into_iter()
+            .find(|s| s.name == name)
+            .unwrap();
+        let mut h = history::History::open(None, config.history_limits());
+        fixtures::populate(&mut h, &s, NOW);
+        let seen = engine::Seen {
+            net: &engine::Network::default(),
+            links: &[],
+            captive: None,
+        };
+        let verdict = engine::diagnose(&h, config, &seen, NOW).unwrap_or_default();
+        let processes = fixtures::processes();
+        // The scenario's Findings as Episodes that began two minutes in, as a running app would
+        // have them.
+        let episodes: Vec<verdict::Episode> = verdict
+            .findings
+            .iter()
+            .filter_map(|f| {
+                Some(verdict::Episode {
+                    rule: f.rule?,
+                    domain: f.domain,
+                    severity: f.severity,
+                    headline: f.headline.clone(),
+                    start: NOW - 120,
+                    end: NOW,
+                    open: true,
+                    link: None,
+                })
+            })
+            .collect();
+        // Documentation addresses (RFC 5737, RFC 3849), as the screenshots show no real network.
+        let public = [
+            probe::public::Reading::Agree {
+                address: "198.51.100.7".parse().unwrap(),
+                asn: Some("64500".into()),
+            },
+            probe::public::Reading::None,
+        ];
+        let adapters = vec!["Wi-Fi".to_string(), "Ethernet".to_string()];
+        Self {
+            h,
+            verdict,
+            processes,
+            episodes,
+            public,
+            adapters,
+        }
+    }
+
+    fn view(&self) -> panel::View<'_> {
+        panel::View {
+            history: &self.h,
+            findings: &self.verdict.findings,
+            walk: &self.verdict.walk,
+            diagnostics_off: false,
+            processes: &self.processes,
+            episodes: &self.episodes,
+            adapters: &self.adapters,
+            links: &[],
+            public: Some(&self.public),
+            now: NOW,
+            elevated: false,
+            config_error: None,
+            notice: None,
+            update: None,
+            update_step: &update::Step::Idle,
+            updates_managed: false,
+        }
+    }
+}
+
+/// The Network View window (ADR 0047) over a scenario, at a desktop window's size.
+fn network_image(name: &str) -> image::RgbaImage {
+    let config = config::Config::default();
+    let scene = Scene::new(name, &config);
+    let mut view = panel::NetworkView::default();
+    let mut themed = false;
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(720.0, 1500.0))
+        .with_pixels_per_point(2.0)
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_ui(|ui| {
+            if !themed {
+                panel::theme::install(ui.ctx());
+                themed = true;
+            }
+            view.show(ui, &scene.view(), &config);
+        });
+    harness.run_steps(4);
+    harness.render().expect("wgpu render")
 }
 
 fn font_bytes() -> Option<Vec<u8>> {

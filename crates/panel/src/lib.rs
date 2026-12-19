@@ -1,5 +1,8 @@
+mod network_view;
 mod settings;
 pub mod theme;
+
+pub use network_view::{NetworkView, report};
 
 use config::Config;
 use egui::{Align, Color32, Layout, RichText, Ui, vec2};
@@ -58,6 +61,8 @@ pub enum Action {
     StartupApps,
     /// Look up the Public Address again now.
     RefreshPublic,
+    /// Open the Network View in its own window (ADR 0047).
+    OpenNetwork,
     Quit,
 }
 
@@ -158,6 +163,8 @@ pub struct Panel {
     graph_aggregate: model::Aggregate,
     /// One Link to graph, or every Link (`None`, the default: spec `rules/history.md`).
     pub link: Option<LinkId>,
+    /// The Network View's Compare networks: with no Link picked, one line per Link and Probe.
+    compare: bool,
     /// The Theme hovered in Settings this frame, which the taskbar draws too.
     pub previewing: Option<palette::Preset>,
     /// Stays open when another window takes focus; the pin in the corner toggles it.
@@ -198,6 +205,7 @@ impl Default for Panel {
             scroll_to_top: false,
             graph_aggregate: config::defaults::get().graph_aggregate,
             link: None,
+            compare: false,
             previewing: None,
             pinned: false,
             walk_open: false,
@@ -869,6 +877,16 @@ impl Panel {
     /// The network: every Probe's latency, throughput, Hop Traces and the Public Address.
     fn network(&self, ui: &mut Ui, view: &View, config: &Config, actions: &mut Vec<Action>) {
         let all = [Series::Latency, Series::Loss];
+        if ui
+            .button("Open the Network window")
+            .on_hover_text(
+                "Every Probe, the Networks and a copyable report, in a window that stays open",
+            )
+            .clicked()
+        {
+            actions.push(Action::OpenNetwork);
+        }
+        ui.add_space(8.0);
         card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
             self.latency_card(ui, view, config, true, &all)
         });
@@ -915,6 +933,15 @@ impl Panel {
         let keys = self.latency_keys(view, config, all);
         let lines: Vec<LatencyLine> = match &self.link {
             Some(_) => keys
+                .into_iter()
+                .map(|(l, p)| LatencyLine {
+                    points: self.points(view, &[Key::Probe(l.clone(), p.clone())]),
+                    named: l.clone(),
+                    link: l,
+                    probe: p,
+                })
+                .collect(),
+            None if self.compare => keys
                 .into_iter()
                 .map(|(l, p)| LatencyLine {
                     points: self.points(view, &[Key::Probe(l.clone(), p.clone())]),
