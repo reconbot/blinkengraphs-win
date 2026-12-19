@@ -18,6 +18,8 @@ pub struct View<'a> {
     /// Diagnostics is off: there is no Verdict (spec `rules/probe-group.md`, Off).
     pub diagnostics_off: bool,
     pub processes: &'a [ProcessRow],
+    /// The newest Episodes, newest first (spec `rules/episodes.md`).
+    pub episodes: &'a [verdict::Episode],
     pub adapters: &'a [String],
     /// The Links being measured now.
     pub links: &'a [Link],
@@ -418,6 +420,9 @@ impl Panel {
             let r = card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
                 self.latency_card(ui, view, config, false, &ping)
             });
+            cards.push((Section::Latency, r));
+        }
+        if let Some(r) = events_card(ui, view) {
             cards.push((Section::Latency, r));
         }
         if let Some(r) = busy_card(ui, view) {
@@ -1214,6 +1219,49 @@ fn isp_hop(hops: Vec<history::Hop>) -> Option<history::Hop> {
 fn followed_link<'a>(view: &View<'a>) -> Option<&'a Link> {
     let f = view.history.followed()?;
     view.links.iter().find(|l| &l.id == f)
+}
+
+/// The Episodes shown on the Overview.
+const EVENTS_SHOWN: usize = 4;
+
+/// What went wrong recently, newest first: each Episode's worst headline, when it ended and
+/// how long it lasted, so a fault that cleared before the Panel opened still shows.
+fn events_card(ui: &mut Ui, view: &View) -> Option<egui::Rect> {
+    if view.episodes.is_empty() {
+        return None;
+    }
+    ui.add_space(8.0);
+    Some(card(ui, Section::Latency, |ui| {
+        card_header(ui, RichText::new("Recent events").strong(), None, true);
+        for e in view.episodes.iter().take(EVENTS_SHOWN) {
+            ui.horizontal(|ui| {
+                dot(ui, severity_color(e.severity), 4.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(episode_when(e, view.now)).small().weak());
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&e.headline).small()).truncate())
+                            .on_hover_text(&e.headline);
+                    });
+                });
+            });
+        }
+    }))
+}
+
+/// "now · 3 min" while it shows, else "12 min ago · 40 s".
+fn episode_when(e: &verdict::Episode, now: u64) -> String {
+    // Its last run counts as a whole second.
+    let lasted = e.end.saturating_sub(e.start) + 1;
+    let lasted = match lasted {
+        s if s < 120 => format!("{s} s"),
+        s if s < 7200 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    };
+    if e.open {
+        format!("now · {lasted}")
+    } else {
+        format!("{} · {lasted}", ago(now.saturating_sub(e.end) as f64))
+    }
 }
 
 /// The three processes with the most Impact, only while CPU, memory or disk is past the
@@ -2578,6 +2626,7 @@ mod tests {
                     walk: &[],
                     diagnostics_off: false,
                     processes: &[],
+                    episodes: &[],
                     adapters: &[],
                     links: &[],
                     public: None,
@@ -2638,6 +2687,7 @@ mod tests {
                         walk: &walk,
                         diagnostics_off: false,
                         processes: &[],
+                        episodes: &[],
                         adapters: &[],
                         links: &[],
                         public: None,
@@ -2689,6 +2739,7 @@ mod tests {
                     walk: &[],
                     diagnostics_off: false,
                     processes: &[],
+                    episodes: &[],
                     adapters: &[],
                     links: &[],
                     public: None,
@@ -2781,6 +2832,7 @@ mod tests {
                     walk: &[],
                     diagnostics_off: false,
                     processes: &[],
+                    episodes: &[],
                     adapters: &[],
                     links: &[],
                     public: None,
@@ -2817,6 +2869,7 @@ mod tests {
                     walk: &[],
                     diagnostics_off: false,
                     processes: &[],
+                    episodes: &[],
                     adapters: &[],
                     links: &[],
                     public: None,
@@ -2860,6 +2913,7 @@ mod tests {
                         walk: &[],
                         diagnostics_off: false,
                         processes: &[],
+                        episodes: &[],
                         adapters: &[],
                         links: &[],
                         public: None,
@@ -2929,6 +2983,7 @@ mod tests {
                     walk: &[],
                     diagnostics_off: false,
                     processes: &[],
+                    episodes: &[],
                     adapters: &[],
                     links: &[],
                     public: None,
@@ -3024,6 +3079,7 @@ mod tests {
             walk: &[],
             diagnostics_off: false,
             processes: &[],
+            episodes: &[],
             adapters: &[],
             links: &[],
             public: None,

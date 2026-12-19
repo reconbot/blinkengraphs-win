@@ -1,6 +1,8 @@
 use model::{Disk, Metric, Pressure, Probe, ProbeStat, Role};
 
+mod episode;
 mod settle;
+pub use episode::{Episode, Episodes};
 pub use settle::{Settler, Timing};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

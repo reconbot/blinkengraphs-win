@@ -307,6 +307,24 @@ fn panel_image(
     };
     let verdict = engine::diagnose(&h, &config, &seen, NOW).unwrap_or_default();
     let processes = fixtures::processes();
+    // The scenario's Findings as Episodes that began two minutes in, as a running app would
+    // have them.
+    let episodes: Vec<verdict::Episode> = verdict
+        .findings
+        .iter()
+        .filter_map(|f| {
+            Some(verdict::Episode {
+                rule: f.rule?,
+                domain: f.domain,
+                severity: f.severity,
+                headline: f.headline.clone(),
+                start: NOW - 120,
+                end: NOW,
+                open: true,
+                link: None,
+            })
+        })
+        .collect();
     // Documentation addresses (RFC 5737, RFC 3849), as the screenshots show no real network.
     let public = [
         probe::public::Reading::Agree {
@@ -338,6 +356,7 @@ fn panel_image(
                 walk: &verdict.walk,
                 diagnostics_off: false,
                 processes: &processes,
+                episodes: &episodes,
                 adapters: &adapters,
                 links: &[],
                 public: Some(&public),
