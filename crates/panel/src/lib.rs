@@ -404,21 +404,15 @@ impl Panel {
         }
     }
 
-    /// Every Section's graphs at a glance; clicking one opens its details on System or
-    /// Network.
+    /// The Verdict's evidence: every Section's reading in one row, the path out to the
+    /// internet, latency over time, the processes behind a busy machine and the connection.
+    /// Each block opens its details on System or Network (ADR 0046).
     fn overview(&mut self, ui: &mut Ui, view: &View, config: &Config) {
-        let mut cards = self.section_cards(
-            ui,
-            view,
-            config,
-            // System's three first, in System's order, so they don't move between the tabs.
-            &[
-                Section::Cpu,
-                Section::Memory,
-                Section::Disk,
-                Section::Network,
-            ],
-        );
+        let mut cards = self.now_row(ui, view, config);
+        if let Some(r) = path_card(ui, view, config) {
+            cards.push((Section::Latency, r));
+            ui.add_space(8.0);
+        }
         let ping = drawn(&config.graph(Section::Latency));
         if !ping.is_empty() {
             let r = card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
@@ -426,9 +420,96 @@ impl Panel {
             });
             cards.push((Section::Latency, r));
         }
+        if let Some(r) = busy_card(ui, view) {
+            ui.add_space(8.0);
+            cards.push((Section::Cpu, r));
+        }
+        if let Some(r) = connection_card(ui, view) {
+            cards.push((Section::Network, r));
+        }
         if let Some(tab) = clicked_card(ui, &cards).map(details_tab) {
             self.select(tab);
         }
+    }
+
+    /// One compact tile per Section, as Task Manager's Performance list has: a name, the
+    /// reading and a sparkline, in the Meter's warning colors. The full graphs are on System
+    /// and Network.
+    fn now_row(&self, ui: &mut Ui, view: &View, config: &Config) -> Vec<(Section, egui::Rect)> {
+        let s = view.history.last_sample();
+        let get = |m: Metric| s.map(|s| s.get(m)).unwrap_or(0.0);
+        let mut tiles: Vec<Tile> = Vec::new();
+        for section in [Section::Cpu, Section::Memory, Section::Disk] {
+            let Some(&m) = metrics(&config.graph(section)).first() else {
+                continue;
+            };
+            let v = get(m);
+            let percent = m.unit() == Unit::Percent;
+            tiles.push(Tile {
+                section,
+                value: format_value(m, v),
+                color: if percent {
+                    theme::level(section, (v / 100.0) as f32)
+                } else {
+                    theme::text()
+                },
+                lines: vec![self.points(view, &[self.metric_key(m)])],
+                max: percent.then_some(100.0),
+            });
+        }
+        let net = metrics(&config.graph(Section::Network));
+        if !net.is_empty() {
+            let (down, up) = (get(Metric::NetDown), get(Metric::NetUp));
+            // The larger way, since both rates don't fit a fifth of the Panel.
+            // Per second, as on every Meter; "/s" doesn't fit.
+            let value = if up > down {
+                format!("↑{}", bytes(up))
+            } else {
+                format!("↓{}", bytes(down))
+            };
+            tiles.push(Tile {
+                section: Section::Network,
+                value,
+                color: theme::text(),
+                lines: net
+                    .iter()
+                    .map(|m| self.points(view, &[self.metric_key(*m)]))
+                    .collect(),
+                max: None,
+            });
+        }
+        if !drawn(&config.graph(Section::Latency)).is_empty()
+            && let Some(p) = target_probe(view.history, config)
+        {
+            let st = probe_summary(view, config, &p);
+            let value = st
+                .value
+                .map(|r| model::rtt_text(r as f64))
+                .unwrap_or("—".into());
+            tiles.push(Tile {
+                section: Section::Latency,
+                value,
+                color: loss_color(st.loss),
+                lines: vec![self.points(view, &[Key::Probe(view.history.followed().cloned(), p)])],
+                max: None,
+            });
+        }
+        let mut cards = Vec::new();
+        if tiles.is_empty() {
+            return cards;
+        }
+        let w = self.window(view);
+        ui.columns(tiles.len(), |cols| {
+            for (t, ui) in tiles.into_iter().zip(cols.iter_mut()) {
+                let r = card(ui, t.section, |ui| tile(ui, &t, w));
+                if self.focused_section(t.section) {
+                    self.flash(ui, r);
+                }
+                cards.push((t.section, r));
+            }
+        });
+        ui.add_space(8.0);
+        cards
     }
 
     /// The machine: CPU, memory and disk, and the processes behind them.
@@ -915,6 +996,307 @@ impl Panel {
         view.history
             .series_of(keys, self.range.history(), view.now, self.graph_aggregate)
     }
+}
+
+/// One Section's tile on the Overview's row.
+struct Tile {
+    section: Section,
+    value: String,
+    color: Color32,
+    lines: Vec<Vec<Point>>,
+    /// The graph's top, for percentages; otherwise the data's.
+    max: Option<f64>,
+}
+
+fn tile(ui: &mut Ui, t: &Tile, w: Window) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(short_label(t.section))
+                .small()
+                .color(accent(t.section))
+                .strong(),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new("›").small().weak());
+        });
+    });
+    ui.add(
+        egui::Label::new(
+            RichText::new(&t.value)
+                .size(theme::text_size(14.0))
+                .strong()
+                .color(t.color),
+        )
+        .truncate(),
+    );
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    let top = t.max.unwrap_or_else(|| {
+        t.lines
+            .iter()
+            .flatten()
+            .filter_map(|p| p.value)
+            .fold(0.0, f64::max)
+    });
+    let colors = [accent(t.section), theme::upload()];
+    for (line, color) in t.lines.iter().zip(colors) {
+        spark(ui, rect, line, top, w, color);
+    }
+}
+
+/// A Section's name as its tile shows it: the Meter's names, which fit a fifth of the Panel.
+fn short_label(s: Section) -> &'static str {
+    match s {
+        Section::Network => "NET",
+        Section::Latency => "PING",
+        s => s.label(),
+    }
+}
+
+/// A line with no axes, the newest value at the right edge; a gap where nothing was recorded.
+fn spark(ui: &Ui, rect: egui::Rect, points: &[Point], top: f64, w: Window, color: Color32) {
+    if top <= 0.0 || w.secs <= 0.0 {
+        return;
+    }
+    let p = ui.painter_at(rect);
+    let at = |pt: &Point, v: f64| {
+        let x = rect.left() + ((pt.at as f64 - (w.now - w.secs)) / w.secs) as f32 * rect.width();
+        let y = rect.bottom() - (v / top).clamp(0.0, 1.0) as f32 * rect.height();
+        egui::pos2(x, y)
+    };
+    let mut run: Vec<egui::Pos2> = Vec::new();
+    for pt in points {
+        match pt.value {
+            Some(v) => run.push(at(pt, v)),
+            None => {
+                p.add(egui::Shape::line(std::mem::take(&mut run), (1.5, color)));
+            }
+        }
+    }
+    p.add(egui::Shape::line(run, (1.5, color)));
+}
+
+/// The Probe the path ends at and the PING tile reads: the first latency line that isn't the
+/// Gateway's.
+fn target_probe(h: &History, config: &Config) -> Option<Probe> {
+    latency_probes(h, config, false)
+        .into_iter()
+        .find(|p| p.target != model::Target::Gateway)
+}
+
+fn probe_summary(view: &View, config: &Config, p: &Probe) -> history::Summary {
+    let v = config.probe_view(p);
+    view.history
+        .aggregate(p, view.now, v.window_secs, v.aggregate)
+}
+
+fn loss_color(loss: f32) -> Color32 {
+    if loss >= 0.2 {
+        theme::crit()
+    } else if loss > 0.0 {
+        theme::warn()
+    } else {
+        theme::ok()
+    }
+}
+
+/// One stop on the path.
+struct Stop {
+    name: String,
+    detail: String,
+    color: Color32,
+}
+
+/// The path out, as PingPlotter's trace graph reads it, in one line: this PC, the Gateway,
+/// the first hop past the home network, and the target, each with its latency and loss, so
+/// where loss starts shows where the fault is. `None` without a target Probe.
+fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
+    let target = target_probe(view.history, config)?;
+    let link = followed_link(view);
+    let rtt = |v: Option<f32>| v.map(|r| model::rtt_text(r as f64)).unwrap_or("—".into());
+    let stat = |st: history::Summary| format!("{}  {:.0}%", rtt(st.value), st.loss * 100.0);
+    let mut stops = vec![Stop {
+        name: "This PC".into(),
+        detail: link.map(|l| l.alias.clone()).unwrap_or_default(),
+        color: theme::ok(),
+    }];
+    let gateway = view
+        .history
+        .probes()
+        .into_iter()
+        .find(|p| p.target == model::Target::Gateway);
+    if let Some(g) = gateway {
+        let st = probe_summary(view, config, &g);
+        stops.push(Stop {
+            name: "Gateway".into(),
+            detail: stat(st),
+            color: loss_color(st.loss),
+        });
+    }
+    let t = probe_summary(view, config, &target);
+    if let Some(hop) = config
+        .traces()
+        .first()
+        .and_then(|(trace, _)| isp_hop(view.history.hops(trace)))
+    {
+        // Loss at a middle hop that the target doesn't share is the router rate-limiting
+        // replies to traces, not loss on the path (RFC 4443 §2.4(f) allows it).
+        let lost = hop.loss > 0.0 && t.loss > 0.0;
+        stops.push(Stop {
+            name: "ISP".into(),
+            detail: format!(
+                "{}  {:.0}%",
+                rtt(hop.avg_ms),
+                if lost { hop.loss * 100.0 } else { 0.0 }
+            ),
+            color: if lost {
+                loss_color(hop.loss)
+            } else {
+                theme::ok()
+            },
+        });
+    }
+    stops.push(Stop {
+        name: config.probe_name(&target),
+        detail: stat(t),
+        color: loss_color(t.loss),
+    });
+    Some(card(ui, Section::Latency, |ui| {
+        card_header(
+            ui,
+            RichText::new("Path")
+                .color(accent(Section::Latency))
+                .strong(),
+            None,
+            true,
+        );
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 12.0), egui::Sense::hover());
+        let n = stops.len();
+        let x = |i: usize| rect.left() + rect.width() * (i as f32 + 0.5) / n as f32;
+        let p = ui.painter();
+        // Each segment in the color of the stop it reaches, so a fault colors the way in.
+        for (i, s) in stops.iter().enumerate().skip(1) {
+            p.line_segment(
+                [
+                    egui::pos2(x(i - 1), rect.center().y),
+                    egui::pos2(x(i), rect.center().y),
+                ],
+                (2.0, s.color.gamma_multiply(0.6)),
+            );
+        }
+        for (i, s) in stops.iter().enumerate() {
+            p.circle_filled(egui::pos2(x(i), rect.center().y), 5.0, s.color);
+        }
+        ui.columns(n, |cols| {
+            for (s, ui) in stops.iter().zip(cols.iter_mut()) {
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Label::new(RichText::new(&s.name).small().strong()).truncate());
+                    ui.add(egui::Label::new(RichText::new(&s.detail).small().weak()).truncate());
+                });
+            }
+        });
+    }))
+}
+
+/// The first hop past the home network: the first with a public address, or a CGNAT one,
+/// which the ISP runs.
+fn isp_hop(hops: Vec<history::Hop>) -> Option<history::Hop> {
+    use std::net::IpAddr;
+    hops.into_iter().find(|h| match h.addr {
+        Some(IpAddr::V4(a)) => !(a.is_private() || a.is_link_local() || a.is_loopback()),
+        Some(IpAddr::V6(a)) => {
+            !(a.is_unique_local() || a.is_unicast_link_local() || a.is_loopback())
+        }
+        None => false,
+    })
+}
+
+fn followed_link<'a>(view: &View<'a>) -> Option<&'a Link> {
+    let f = view.history.followed()?;
+    view.links.iter().find(|l| &l.id == f)
+}
+
+/// The three processes with the most Impact, only while CPU, memory or disk is past the
+/// Meter's warning level: the "who" behind a slow machine, as iStat Menus lists top apps.
+fn busy_card(ui: &mut Ui, view: &View) -> Option<egui::Rect> {
+    let s = view.history.last_sample()?;
+    let busy = [Metric::CpuBusy, Metric::MemCommit, Metric::DiskBusy]
+        .into_iter()
+        .any(|m| s.get(m) / 100.0 >= palette::METER_WARN as f64);
+    if !busy || view.processes.is_empty() {
+        return None;
+    }
+    let impact = impact_scorer(view.processes);
+    let mut rows: Vec<&ProcessRow> = view.processes.iter().collect();
+    rows.sort_by(|a, b| impact(b).total_cmp(&impact(a)));
+    let r = card(ui, Section::Cpu, |ui| {
+        card_header(ui, RichText::new("Busiest processes").strong(), None, true);
+        for r in rows.into_iter().take(3) {
+            ui.horizontal(|ui| {
+                impact_bar(ui, impact(r));
+                ui.add(egui::Label::new(RichText::new(&r.name)).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{:.0}%  {}",
+                            r.cpu_pct,
+                            bytes(r.memory_bytes as f64)
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                });
+            });
+        }
+    });
+    Some(r)
+}
+
+/// What a call with IT or the ISP asks first: the adapter, its addresses and the Public
+/// Address. Network's cards copy them.
+fn connection_card(ui: &mut Ui, view: &View) -> Option<egui::Rect> {
+    let link = followed_link(view);
+    if link.is_none() && view.public.is_none() {
+        return None;
+    }
+    ui.add_space(8.0);
+    Some(card(ui, Section::Network, |ui| {
+        let title = match link {
+            Some(l) => format!("Connection · {}", l.alias),
+            None => "Connection".into(),
+        };
+        card_header(
+            ui,
+            RichText::new(title)
+                .color(accent(Section::Network))
+                .strong(),
+            None,
+            true,
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            let mut item = |label: &str, value: String| {
+                ui.label(RichText::new(label).small().weak());
+                ui.label(RichText::new(value).small());
+                ui.add_space(6.0);
+            };
+            if let Some(l) = link {
+                if let Some(a) = l.source_v4 {
+                    item("Local", a.to_string());
+                }
+                if let Some(a) = l.source_v6 {
+                    item("Local", a.to_string());
+                }
+            }
+            if let Some(public) = view.public {
+                for (v6, r) in [false, true].into_iter().zip(public) {
+                    if public_address(r).is_some() {
+                        item("Public", public_line(v6, r).0);
+                    }
+                }
+            }
+        });
+    }))
 }
 
 /// The Public Address per IP version, shown as the spec says; it never feeds the Verdict.
@@ -2486,8 +2868,7 @@ mod tests {
                         config_error: None,
                         notice: None,
                         update: None,
-                        update_status: None,
-                        update_busy: false,
+                        update_step: &update::Step::Idle,
                         updates_managed: false,
                     };
                     panel.show(ui, &view, &mut config);
@@ -2496,16 +2877,38 @@ mod tests {
             drop(harness);
             panel.fit_height().expect("drawn")
         };
-        let (tall, short) = (fit(1400.0), fit(500.0));
+        let (tall, short) = (fit(1400.0), fit(300.0));
         assert!(
             tall < 1400.0,
             "{tall}: the Overview ends well short of a tall window"
         );
         assert!(
-            short > 500.0,
+            short > 300.0,
             "{short}: a short window scrolls, its content still measured"
         );
         assert!((tall - short).abs() < 1.0, "{tall} vs {short}");
+    }
+
+    #[test]
+    fn the_path_s_isp_stop_is_the_first_hop_past_the_home_network() {
+        let hop = |ttl: u8, addr: &str| history::Hop {
+            ttl,
+            addr: addr.parse().ok(),
+            sent: 10,
+            loss: 0.0,
+            last_ms: Some(1.0),
+            best_ms: Some(1.0),
+            avg_ms: Some(1.0),
+            worst_ms: Some(1.0),
+        };
+        let hops = vec![
+            hop(1, "192.168.1.1"),
+            hop(2, ""),
+            hop(3, "100.64.0.1"),
+            hop(4, "203.0.113.9"),
+        ];
+        assert_eq!(isp_hop(hops).map(|h| h.ttl), Some(3), "CGNAT is the ISP's");
+        assert!(isp_hop(vec![hop(1, "10.0.0.1"), hop(2, "fd00::1")]).is_none());
     }
 
     #[test]
