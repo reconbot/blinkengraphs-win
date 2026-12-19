@@ -345,8 +345,7 @@ fn panel_image(
                 config_error: None,
                 notice: None,
                 update: None,
-                update_status: None,
-                update_busy: false,
+                update_step: &update::Step::Idle,
                 updates_managed: false,
             };
             panel.show(ui, &view, &mut config);

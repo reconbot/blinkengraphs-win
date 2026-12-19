@@ -18,17 +18,21 @@ pub struct Asked {
     /// Ask GitHub for the newest release now.
     pub check_update: bool,
     pub install_update: bool,
+    pub cancel_update: bool,
     pub release_notes: bool,
 }
 
-/// The running version, a check-now button, and the release it found, to install.
+/// The running version and Check for updates; then the release found, as an info bar with
+/// one button, or the step under way, as a label over one progress bar, or why it failed,
+/// with Try again (ADR 0044).
 pub(crate) fn updates(ui: &mut Ui, view: &View, asked: &mut Asked) {
+    let step = view.update_step;
     ui.horizontal(|ui| {
         ui.label(version());
-        if !view.updates_managed && !view.update_busy {
+        if !view.updates_managed && !step.busy() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .small_button("⟳ Check now")
+                    .button("Check for updates")
                     .on_hover_text("Ask GitHub for the newest release")
                     .clicked()
                 {
@@ -37,28 +41,136 @@ pub(crate) fn updates(ui: &mut Ui, view: &View, asked: &mut Asked) {
             });
         }
     });
-    if let Some(offer) = view.update {
-        ui.horizontal(|ui| {
-            let what = if offer.prerelease {
-                "prerelease"
-            } else {
-                "release"
+    let version = view.update.map_or("the update", |o| o.version.as_str());
+    match step {
+        update::Step::Failed { during, error } => {
+            let title = match during {
+                update::Stage::Check => "Couldn't check for updates",
+                update::Stage::Install => "Couldn't update",
             };
-            ui.label(format!("{} is available ({what}).", offer.version));
-            if !view.update_busy {
-                if ui.button("Update").clicked() {
-                    asked.install_update = true;
+            info_bar(ui, theme::crit(), title, error, |ui| {
+                if ui.button("Try again").clicked() {
+                    match during {
+                        update::Stage::Check => asked.check_update = true,
+                        update::Stage::Install => asked.install_update = true,
+                    }
                 }
-                if ui.link("Release notes").clicked() {
+                if view.update.is_some() && ui.link("Release notes").clicked() {
                     asked.release_notes = true;
                 }
+            });
+        }
+        s if s.busy() => {
+            if let Some(l) = s.label(version) {
+                ui.label(l);
             }
-        });
-    }
-    if let Some(s) = view.update_status {
-        ui.label(RichText::new(s).small().weak());
+            ui.horizontal(|ui| {
+                let cancel = matches!(s, update::Step::Downloading { .. });
+                let w = ui.available_width() - if cancel { 70.0 } else { 0.0 };
+                progress(ui, s.bar(), w);
+                // Cancel, not Stop: nothing is written until the download is whole.
+                // https://learn.microsoft.com/windows/win32/uxguide/progress-bars
+                if cancel && ui.button("Cancel").clicked() {
+                    asked.cancel_update = true;
+                }
+            });
+        }
+        s => {
+            if let Some(offer) = view.update {
+                let what = if offer.prerelease {
+                    "A prerelease. "
+                } else {
+                    ""
+                };
+                let body = format!(
+                    "{what}Downloads {}, checks its signature, then restarts blinkengraphs.",
+                    update::mb(offer.size)
+                );
+                let title = format!("blinkengraphs {} is available", offer.version);
+                info_bar(ui, accent(ui), &title, &body, |ui| {
+                    if ui
+                        .add(primary(ui, "Update and restart"))
+                        .on_hover_text("Download, check and install it")
+                        .clicked()
+                    {
+                        asked.install_update = true;
+                    }
+                    if ui.link("Release notes").clicked() {
+                        asked.release_notes = true;
+                    }
+                });
+            } else if let Some(l) = s.label(version) {
+                ui.label(RichText::new(l).weak());
+            }
+        }
     }
     ui.add_space(GAP);
+}
+
+/// The Theme's accent: what egui fills a selection with, as the Panel's tabs do.
+fn accent(ui: &Ui) -> egui::Color32 {
+    ui.visuals().selection.bg_fill
+}
+
+/// The one accent-filled button in a group, for the action it exists for.
+fn primary(ui: &Ui, text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text.to_string()).color(ui.visuals().selection.stroke.color))
+        .fill(accent(ui))
+}
+
+/// WinUI's InfoBar: a colored edge, a bold title, a message, then its actions. Color is never
+/// the only sign; the title says what happened.
+/// https://learn.microsoft.com/windows/apps/design/controls/infobar
+fn info_bar(
+    ui: &mut Ui,
+    color: egui::Color32,
+    title: &str,
+    message: &str,
+    actions: impl FnOnce(&mut Ui),
+) {
+    egui::Frame::new()
+        .fill(theme::halo(color, 0.12))
+        .stroke(egui::Stroke::new(1.0, theme::halo(color, 0.6)))
+        .corner_radius(6.0)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).strong());
+            ui.label(message);
+            ui.horizontal(actions);
+        });
+}
+
+/// A determinate bar, or for an unknown end a segment that sweeps the track.
+/// https://learn.microsoft.com/windows/apps/design/controls/progress-controls
+fn progress(ui: &mut Ui, bar: update::Bar, width: f32) {
+    let fill = accent(ui);
+    match bar {
+        update::Bar::None => {}
+        update::Bar::Fill(f) => {
+            ui.add(
+                egui::ProgressBar::new(f)
+                    .desired_width(width)
+                    .desired_height(6.0)
+                    .fill(fill),
+            );
+        }
+        update::Bar::Indeterminate => {
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::hover());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, "Working")
+            });
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
+            let t = ui.input(|i| i.time) as f32;
+            let seg = rect.width() * 0.3;
+            let x = rect.left() - seg + (t * 0.8).fract() * (rect.width() + seg);
+            let r = egui::Rect::from_x_y_ranges(x..=x + seg, rect.y_range()).intersect(rect);
+            painter.rect_filled(r, 3.0, fill);
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 /// Starting at sign-in is Windows' own switch over the installer's Run value (ADR 0041).

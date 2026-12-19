@@ -31,9 +31,8 @@ pub struct View<'a> {
     pub notice: Option<&'a str>,
     /// A newer release the tray found, and what installing it is doing (ADR 0028).
     pub update: Option<&'a update::Offer>,
-    pub update_status: Option<&'a str>,
-    /// Downloading or checking it: no second click.
-    pub update_busy: bool,
+    /// Where a check or an install started here stands.
+    pub update_step: &'a update::Step,
     /// Updates turned off by policy: Settings → Updates is locked (ADR 0029).
     pub updates_managed: bool,
 }
@@ -49,6 +48,8 @@ pub enum Action {
     CheckUpdate,
     /// Download, check and install the offered release; the user clicked Update.
     InstallUpdate,
+    /// Stop the download; the user clicked Cancel.
+    CancelUpdate,
     /// Open the offered release's page.
     ReleaseNotes,
     /// Open Windows Settings' Startup apps page.
@@ -296,6 +297,9 @@ impl Panel {
                 }
                 if asked.install_update {
                     actions.push(Action::InstallUpdate);
+                }
+                if asked.cancel_update {
+                    actions.push(Action::CancelUpdate);
                 }
                 if asked.release_notes {
                     actions.push(Action::ReleaseNotes);
@@ -2200,8 +2204,7 @@ mod tests {
                     config_error: None,
                     notice: None,
                     update: None,
-                    update_status: None,
-                    update_busy: false,
+                    update_step: &update::Step::Idle,
                     updates_managed: false,
                 };
                 panel.show(ui, &view, &mut config);
@@ -2261,8 +2264,7 @@ mod tests {
                         config_error: None,
                         notice: None,
                         update: None,
-                        update_status: None,
-                        update_busy: false,
+                        update_step: &update::Step::Idle,
                         updates_managed: false,
                     };
                     panel.show(ui, &view, &mut config);
@@ -2286,10 +2288,109 @@ mod tests {
         assert!(!panel.focused_section(Section::Memory));
     }
 
-    #[test]
-    fn settings_shows_the_update_check_s_answer_without_an_offer() {
+    /// Settings → Updates alone, at `step` with `offer`, after clicking `click` if given.
+    fn updates_after(
+        step: update::Step,
+        offer: Option<update::Offer>,
+        click: Option<&str>,
+        expect: &str,
+    ) -> settings::Asked {
         let h = History::open(None, config::Config::default().history_limits());
-        let harness = egui_kittest::Harness::builder()
+        let asked = std::cell::RefCell::new(settings::Asked::default());
+        let mut harness = egui_kittest::Harness::builder()
+            .allow_missing_glyphs()
+            .with_size(vec2(420.0, 300.0))
+            .build_ui(|ui| {
+                let view = View {
+                    history: &h,
+                    findings: &[],
+                    walk: &[],
+                    diagnostics_off: false,
+                    processes: &[],
+                    adapters: &[],
+                    links: &[],
+                    public: None,
+                    now: 0,
+                    elevated: false,
+                    config_error: None,
+                    notice: None,
+                    update: offer.as_ref(),
+                    update_step: &step,
+                    updates_managed: false,
+                };
+                settings::updates(ui, &view, &mut asked.borrow_mut());
+            });
+        harness.step();
+        harness.get_by_label(expect);
+        if let Some(c) = click {
+            harness.get_by_label(c).click();
+            harness.step();
+        }
+        drop(harness);
+        asked.into_inner()
+    }
+
+    fn offer() -> update::Offer {
+        update::Offer {
+            version: "8.1.0".into(),
+            prerelease: false,
+            page: "https://github.com/reconbot/blinkengraphs-win/releases/tag/v8.1.0".into(),
+            msi: "blinkengraphs-8.1.0-x64.msi".into(),
+            url: "https://github.com/x.msi".into(),
+            sha256: "0".repeat(64),
+            size: 10 << 20,
+        }
+    }
+
+    #[test]
+    fn settings_says_up_to_date_when_a_check_finds_nothing() {
+        updates_after(update::Step::Newest, None, None, "You're up to date.");
+    }
+
+    #[test]
+    fn an_offer_is_one_update_and_restart_button() {
+        let asked = updates_after(
+            update::Step::Idle,
+            Some(offer()),
+            Some("Update and restart"),
+            "blinkengraphs 8.1.0 is available",
+        );
+        assert!(asked.install_update);
+    }
+
+    #[test]
+    fn a_download_shows_its_megabytes_and_can_be_cancelled() {
+        let asked = updates_after(
+            update::Step::Downloading {
+                got: 3 << 20,
+                size: 10 << 20,
+            },
+            Some(offer()),
+            Some("Cancel"),
+            "Downloading 8.1.0… 3.0 MB of 10.0 MB",
+        );
+        assert!(asked.cancel_update);
+        assert!(!asked.install_update);
+    }
+
+    #[test]
+    fn a_failed_install_says_why_and_tries_again() {
+        let asked = updates_after(
+            update::Step::Failed {
+                during: update::Stage::Install,
+                error: "the signature didn't match".into(),
+            },
+            Some(offer()),
+            Some("Try again"),
+            "the signature didn't match",
+        );
+        assert!(asked.install_update);
+    }
+
+    #[test]
+    fn checking_hides_check_for_updates() {
+        let h = History::open(None, config::Config::default().history_limits());
+        let mut harness = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
             .build_ui(|ui| {
                 let view = View {
@@ -2306,13 +2407,14 @@ mod tests {
                     config_error: None,
                     notice: None,
                     update: None,
-                    update_status: Some("blinkengraphs 7.1.0 is the newest."),
-                    update_busy: false,
+                    update_step: &update::Step::Checking,
                     updates_managed: false,
                 };
                 settings::updates(ui, &view, &mut settings::Asked::default());
             });
-        harness.get_by_label("blinkengraphs 7.1.0 is the newest.");
+        harness.step();
+        harness.get_by_label("Checking for updates…");
+        assert!(harness.query_by_label("Check for updates").is_none());
     }
 
     #[test]
@@ -2341,8 +2443,7 @@ mod tests {
                     config_error: None,
                     notice: None,
                     update: None,
-                    update_status: None,
-                    update_busy: false,
+                    update_step: &update::Step::Idle,
                     updates_managed: false,
                 };
                 panel.borrow_mut().show(ui, &view, &mut config);
@@ -2433,8 +2534,7 @@ mod tests {
                     config_error: None,
                     notice: None,
                     update: None,
-                    update_status: None,
-                    update_busy: false,
+                    update_step: &update::Step::Idle,
                     updates_managed: false,
                 };
                 panel.borrow_mut().show(ui, &view, &mut config);
@@ -2529,8 +2629,7 @@ mod tests {
             config_error: None,
             notice: None,
             update: None,
-            update_status: None,
-            update_busy: false,
+            update_step: &update::Step::Idle,
             updates_managed: false,
         };
         let mut panel = Panel::default();

@@ -60,7 +60,18 @@ pub fn run(check_only: bool, yes: bool, prerelease: bool) -> Result<(), String> 
         }
     }
     println!("Downloading {}…", o.msi);
-    let msi = update::win::download(&o)?;
+    let tty = std::io::stdout().is_terminal();
+    let msi = update::win::download(&o, &mut |step| {
+        if let (true, update::Step::Downloading { got, size }) = (tty, step) {
+            print!("\r{} of {}", update::mb(got), update::mb(size));
+            let _ = std::io::stdout().flush();
+        }
+        true
+    });
+    if tty {
+        println!();
+    }
+    let msi = msi?;
     println!("Checked: its SHA-256, its signature by this program's publisher, and its version.");
     let pid = update::win::install(&msi, scope)?;
     println!(

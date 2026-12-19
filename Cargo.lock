@@ -498,7 +498,7 @@ dependencies = [
  "ipc",
  "meters",
  "model",
- "palette 7.3.0",
+ "palette 8.0.0",
  "panel",
  "render",
  "softbuffer",
@@ -777,7 +777,7 @@ version = "8.0.0"
 dependencies = [
  "history",
  "model",
- "palette 7.3.0",
+ "palette 8.0.0",
  "probe",
  "serde",
  "serde_json",
@@ -793,7 +793,7 @@ dependencies = [
  "history",
  "meters",
  "model",
- "palette 7.3.0",
+ "palette 8.0.0",
  "probe",
  "records",
  "render",
@@ -3172,7 +3172,7 @@ dependencies = [
  "fixtures",
  "history",
  "model",
- "palette 7.3.0",
+ "palette 8.0.0",
  "probe",
  "update",
  "verdict",
@@ -3735,7 +3735,7 @@ version = "8.0.0"
 dependencies = [
  "ab_glyph",
  "model",
- "palette 7.3.0",
+ "palette 8.0.0",
  "tiny-skia 0.11.4",
 ]
 
@@ -3904,11 +3904,12 @@ dependencies = [
  "image",
  "meters",
  "model",
- "palette 7.3.0",
+ "palette 8.0.0",
  "panel",
  "probe",
  "render",
  "tiny-skia 0.11.4",
+ "update",
  "verdict",
 ]
 
