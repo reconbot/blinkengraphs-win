@@ -146,6 +146,33 @@ fn verdict() {
 }
 
 #[test]
+fn episodes() {
+    for (name, v) in vectors("episodes") {
+        let mut episodes = verdict::Episodes::default();
+        for step in v["steps"].as_array().unwrap() {
+            if step["after_pause"].as_bool() == Some(true) {
+                episodes.pause();
+            }
+            let shown: Vec<verdict::Finding> = step["verdict"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| verdict::Finding {
+                    rule: f
+                        .get("rule")
+                        .map(|r| serde_json::from_value(r.clone()).unwrap()),
+                    domain: serde_json::from_value(f["domain"].clone()).unwrap(),
+                    severity: serde_json::from_value(f["severity"].clone()).unwrap(),
+                    headline: f["headline"].as_str().unwrap().into(),
+                })
+                .collect();
+            episodes.observe(step["at"].as_u64().unwrap(), &shown, None);
+        }
+        assert_eq!(json!(episodes.list), v["expected"], "episodes/{name}");
+    }
+}
+
+#[test]
 fn verdict_settling() {
     for (name, v) in vectors("verdict-settling") {
         let t = verdict::Timing {

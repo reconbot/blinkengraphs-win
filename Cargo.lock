@@ -1295,6 +1295,7 @@ dependencies = [
  "history",
  "model",
  "probe",
+ "serde_json",
  "verdict",
 ]
 

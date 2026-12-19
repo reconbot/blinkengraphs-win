@@ -651,6 +651,7 @@ impl App {
             walk: &s.walk,
             diagnostics_off: s.diagnostics_off,
             processes: &s.processes,
+            episodes: &s.episodes,
             adapters: &s.adapters,
             links: &s.links,
             public: s.public.as_ref(),

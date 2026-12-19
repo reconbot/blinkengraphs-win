@@ -19,6 +19,11 @@ pub(crate) struct RawWrite<'a> {
     /// Hop results by series, a Probe key's id naming the trace and its Link.
     pub hops: &'a [(String, model::HopResult)],
     pub links: &'a [(u64, Option<model::LinkId>)],
+    /// Episodes as (rule id, start, end, the Episode as JSON), replacing any of the same rule
+    /// and start.
+    pub episodes: &'a [(String, u64, u64, String)],
+    /// Episodes that ended at or before this go (spec `rules/episodes.md`, Keeping).
+    pub episodes_oldest: u64,
     pub oldest: u64,
     pub now: u64,
 }
@@ -74,6 +79,9 @@ impl Store {
                    addr TEXT, rtt REAL, reached INTEGER NOT NULL);
                  CREATE INDEX IF NOT EXISTS hop_at ON hop (at);
                  CREATE TABLE IF NOT EXISTS link_change (at INTEGER NOT NULL, link TEXT);
+                 CREATE TABLE IF NOT EXISTS episode (
+                   rule TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+                   body TEXT NOT NULL, PRIMARY KEY (rule, start)) WITHOUT ROWID;
                  PRAGMA user_version = {SCHEMA};"
             ))
             .ok()?;
@@ -107,6 +115,7 @@ impl Store {
             "mark",
             "hop",
             "link_change",
+            "episode",
         ] {
             let _ = tx.execute(&format!("DELETE FROM {t}"), []);
         }
@@ -198,6 +207,16 @@ impl Store {
                 params![*at as i64, link.as_ref().map(|l| l.to_string())],
             );
         }
+        for (rule, start, end, body) in w.episodes {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO episode VALUES (?1, ?2, ?3, ?4)",
+                params![rule, *start as i64, *end as i64, body],
+            );
+        }
+        let _ = tx.execute(
+            "DELETE FROM episode WHERE end <= ?1",
+            params![w.episodes_oldest as i64],
+        );
         let oldest = w.oldest as i64;
         let _ = tx.execute("DELETE FROM raw WHERE at <= ?1", params![oldest]);
         let _ = tx.execute("DELETE FROM pause WHERE end <= ?1", params![oldest as f64]);
@@ -208,6 +227,17 @@ impl Store {
             params![oldest],
         );
         let _ = tx.commit();
+    }
+
+    /// Every stored Episode, as JSON.
+    pub fn load_episodes(&self) -> Vec<String> {
+        let Some(c) = &self.db else { return vec![] };
+        let Ok(mut q) = c.prepare("SELECT body FROM episode ORDER BY start, rule") else {
+            return vec![];
+        };
+        q.query_map([], |r| r.get(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
     /// Hop results with `at > since`, oldest first, by series (a Probe key's id).

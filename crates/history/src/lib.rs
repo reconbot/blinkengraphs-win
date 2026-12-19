@@ -141,6 +141,7 @@ pub struct History {
     unwritten_pauses: Vec<Pause>,
     unwritten_hops: Vec<(String, HopResult)>,
     unwritten_links: Vec<(u64, Option<LinkId>)>,
+    unwritten_episodes: Vec<(String, u64, u64, String)>,
     raw_written_at: u64,
     /// The newest `now` seen.
     clock: u64,
@@ -202,6 +203,7 @@ impl History {
             unwritten_pauses: Vec::new(),
             unwritten_hops: Vec::new(),
             unwritten_links: Vec::new(),
+            unwritten_episodes: Vec::new(),
             raw_written_at: 0,
             clock: 0,
             cursors,
@@ -736,6 +738,7 @@ impl History {
         self.unwritten_pauses.clear();
         self.unwritten_hops.clear();
         self.unwritten_links.clear();
+        self.unwritten_episodes.clear();
         self.cursors = [None; 3];
         self.generation += 1;
         self.cache.borrow_mut().clear();
@@ -818,6 +821,30 @@ impl History {
         }
     }
 
+    /// Saves an Episode with the next Raw write, replacing the one of the same rule and
+    /// start. `body` is the Episode as JSON; History doesn't read it.
+    pub fn save_episode(&mut self, rule: &str, start: u64, end: u64, body: String) {
+        if !self.store.persistent() {
+            return;
+        }
+        self.unwritten_episodes
+            .retain(|(r, s, _, _)| !(r == rule && *s == start));
+        self.unwritten_episodes
+            .push((rule.to_string(), start, end, body));
+    }
+
+    /// Every Episode saved, as JSON, in the order they opened.
+    pub fn stored_episodes(&self) -> Vec<String> {
+        self.store.load_episodes()
+    }
+
+    /// An Episode that ended at or before this is no longer kept: A3 keeps no day it showed
+    /// on (spec `rules/episodes.md`, Keeping).
+    pub fn episode_floor(&self) -> u64 {
+        let (step, rows) = self.limits.archives[2];
+        self.clock.saturating_sub(rows * step)
+    }
+
     /// The oldest `at` Raw keeps: `at > now − raw_s`, and every A1 step not yet written.
     fn raw_floor(&self) -> u64 {
         let floor = (self.clock + 1).saturating_sub(self.limits.raw_s);
@@ -831,6 +858,8 @@ impl History {
             pauses: &self.unwritten_pauses,
             hops: &self.unwritten_hops,
             links: &self.unwritten_links,
+            episodes: &self.unwritten_episodes,
+            episodes_oldest: self.episode_floor(),
             oldest,
             now: self.clock,
         });
@@ -838,6 +867,7 @@ impl History {
         self.unwritten_pauses.clear();
         self.unwritten_hops.clear();
         self.unwritten_links.clear();
+        self.unwritten_episodes.clear();
         self.raw_written_at = self.clock;
     }
 
@@ -1800,6 +1830,19 @@ mod tests {
         let mut out = Vec::new();
         let n = export(db, f, format, &names(), &mut out).unwrap();
         (n, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn episodes_outlive_a_restart_until_a3_drops_their_day() {
+        let db = TempDb::new("episodes");
+        let t0 = recent_start();
+        let mut h = History::open(Some(&db.0), limits());
+        h.save_episode("isp-loss", t0, t0 + 5, "first".into());
+        h.save_episode("isp-loss", t0, t0 + 9, "updated".into());
+        h.save_episode("paging", 1, 2, "too old".into());
+        h.close(t0 + 10);
+        let h = History::open(Some(&db.0), limits());
+        assert_eq!(h.stored_episodes(), vec!["updated".to_string()]);
     }
 
     #[test]

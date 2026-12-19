@@ -81,6 +81,7 @@ fn monitor_launched(fake: Fake, idle: IdleCheck, wait_until: Option<f64>) -> Mon
         links: vec![],
         public: None,
         paused: false,
+        episodes: vec![],
         sample_count: 0,
     }));
     Monitor::new(config, shared, fake, idle, wait_until)
@@ -162,6 +163,25 @@ fn network_facts_reach_the_verdict() {
     let mut m = monitor(portal, false);
     m.tick(Instant::now(), WALL);
     assert!(domains(&m).contains(&FaultDomain::CaptivePortal));
+}
+
+#[test]
+fn an_offline_stretch_is_an_episode_that_a_pause_closes() {
+    let offline = Fake {
+        net: Network {
+            path_up: false,
+            ..Network::default()
+        },
+        ..Fake::default()
+    };
+    let mut m = monitor(offline, false);
+    m.tick(Instant::now(), WALL);
+    let open = m.shared.lock().unwrap().episodes.clone();
+    assert_eq!(open.len(), 1);
+    assert_eq!((open[0].rule, open[0].open), (verdict::Rule::Offline, true));
+    m.command(Command::Suspend(WALL + 1.0));
+    let closed = m.shared.lock().unwrap().episodes.clone();
+    assert!(!closed[0].open, "a Pause ends it");
 }
 
 /// The Pauses the test made: all but the first launch's.

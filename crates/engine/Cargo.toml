@@ -12,3 +12,4 @@ history.workspace = true
 verdict.workspace = true
 collect.workspace = true
 probe.workspace = true
+serde_json.workspace = true

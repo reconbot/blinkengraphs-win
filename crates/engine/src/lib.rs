@@ -39,6 +39,8 @@ pub struct Shared {
     /// The Public Address, IPv4 then IPv6 (spec `rules/public-address.md`).
     pub public: Option<[probe::public::Reading; 2]>,
     pub paused: bool,
+    /// The newest Episodes, newest first (spec `rules/episodes.md`).
+    pub episodes: Vec<verdict::Episode>,
     /// Bumped on every new Sample so Surfaces redraw once per Sample.
     pub sample_count: u64,
 }
@@ -102,6 +104,7 @@ impl Engine {
             links: vec![],
             public: None,
             paused: false,
+            episodes: vec![],
             sample_count: 0,
         }));
         let (tx, rx) = channel();
@@ -394,6 +397,8 @@ struct Monitor<S> {
     captive: Option<HttpGet>,
     /// Turns each run of the rules into the Verdict shown (spec `rules/verdict.md`, Settling).
     settler: verdict::Settler,
+    /// Each rule's stretch in the settled Verdict, kept as recent events.
+    episodes: verdict::Episodes,
     timing: verdict::Timing,
     /// Settling's clock starts here: it only moves forward, so a wall-clock change can't
     /// stretch or cut a hold.
@@ -401,6 +406,28 @@ struct Monitor<S> {
     next_sample: Instant,
     next_procs: Instant,
     next_adapters: Instant,
+}
+
+/// The Episodes a list shows: the newest few.
+const EPISODES_SHOWN: usize = 20;
+
+/// Saves the Episodes at `changed` with History's next Raw write, drops those A3 no longer
+/// keeps, and shows the newest.
+fn save_episodes(e: &verdict::Episodes, changed: &[usize], s: &mut Shared) {
+    for &i in changed {
+        let ep = &e.list[i];
+        if let (Ok(body), Ok(rule)) = (serde_json::to_string(ep), serde_json::to_value(ep.rule)) {
+            let rule = rule.as_str().unwrap_or_default().to_string();
+            s.history.save_episode(&rule, ep.start, ep.end, body);
+        }
+    }
+    if !changed.is_empty() {
+        publish(e, s);
+    }
+}
+
+fn publish(e: &verdict::Episodes, s: &mut Shared) {
+    s.episodes = e.newest(EPISODES_SHOWN);
 }
 
 /// A just-joined Ethernet or Wi-Fi Gateway whose MAC isn't read yet would record under an
@@ -437,6 +464,19 @@ impl<S: Sensors> Monitor<S> {
             s.history.set_intervals(intervals(&config));
             s.links = links;
         }
+        let episodes = {
+            let mut s = shared.lock().unwrap();
+            let stored = s
+                .history
+                .stored_episodes()
+                .iter()
+                .filter_map(|b| serde_json::from_str(b).ok())
+                .collect();
+            let mut e = verdict::Episodes::restore(stored);
+            e.retain(s.history.episode_floor());
+            publish(&e, &mut s);
+            e
+        };
         let now = Instant::now();
         Self {
             config,
@@ -455,6 +495,7 @@ impl<S: Sensors> Monitor<S> {
             settles: HashMap::new(),
             captive: None,
             settler: verdict::Settler::default(),
+            episodes,
             timing: {
                 let v = config::defaults::get().verdict;
                 verdict::Timing {
@@ -485,7 +526,12 @@ impl<S: Sensors> Monitor<S> {
             }
             Command::PanelOpen(open) => self.panel_open = open,
             Command::Shutdown(_) => {}
-            Command::ClearHistory => self.shared.lock().unwrap().history.clear(),
+            Command::ClearHistory => {
+                let mut s = self.shared.lock().unwrap();
+                s.history.clear();
+                self.episodes = verdict::Episodes::default();
+                publish(&self.episodes, &mut s);
+            }
             Command::RefreshPublic => self.sensors.refresh_public(),
             Command::Suspend(at) => {
                 // Also while resting or in a Wake Delay: a launch's delay has already closed
@@ -516,6 +562,8 @@ impl<S: Sensors> Monitor<S> {
         self.prober.set_paused(true);
         self.settler.reset();
         let mut s = self.shared.lock().unwrap();
+        let closed = self.episodes.pause();
+        save_episodes(&self.episodes, &closed, &mut s);
         s.history.begin_pause(at);
         s.paused = true;
     }
@@ -726,6 +774,14 @@ impl<S: Sensors> Monitor<S> {
                 (vec![], vec![])
             }
         };
+        self.episodes.retain(s.history.episode_floor());
+        let changed = if s.diagnostics_off {
+            self.episodes.pause()
+        } else {
+            let link = s.history.followed().cloned();
+            self.episodes.observe(at, &s.findings, link.as_ref())
+        };
+        save_episodes(&self.episodes, &changed, &mut s);
         s.sample_count += 1;
         true
     }
