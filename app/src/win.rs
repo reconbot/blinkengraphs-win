@@ -198,8 +198,9 @@ pub(crate) struct App {
 #[derive(Default)]
 struct Updates {
     checked: update::Checked,
-    status: Option<String>,
-    busy: bool,
+    step: update::Step,
+    /// Set by Cancel; the download stops at its next read.
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Clone, Copy)]
@@ -609,12 +610,11 @@ impl App {
         }
         let shared = self.engine.shared.clone();
         let notice = self.export.lock().unwrap().clone();
-        let (offer, update_status, update_busy) = {
+        let (offer, update_step) = {
             let u = self.updates.lock().unwrap();
             (
                 u.checked.newer_than(model::VERSION).cloned(),
-                u.status.clone(),
-                u.busy,
+                u.step.clone(),
             )
         };
         let s = shared.lock().unwrap();
@@ -636,8 +636,7 @@ impl App {
                 // A Check now finds a release with the daily check off, too.
                 .filter(|_| !update::managed()),
             updates_managed: update::managed(),
-            update_status: update_status.as_deref(),
-            update_busy,
+            update_step: &update_step,
         };
         let dragged = self.config.panel_height;
         let actions = self.panel.show(ui, &view, &mut self.config);
@@ -663,6 +662,10 @@ impl App {
                     self.updates.clone(),
                     ui.ctx().clone(),
                 ),
+                Action::CancelUpdate => {
+                    let u = self.updates.lock().unwrap();
+                    u.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 Action::ReleaseNotes => {
                     if let Some(o) = offer
                         .as_ref()
@@ -801,20 +804,19 @@ fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
     updates
 }
 
-/// Asks GitHub for the newest release first, since the offer shown may be a day old and
-/// superseded, then, off the UI thread, downloads and checks it and hands it to Windows
-/// Installer, which closes this tray and starts the new one.
-/// Reports progress into the Panel's update status.
-fn reporter(state: &Arc<Mutex<Updates>>, ctx: egui::Context) -> impl Fn(String, bool) + use<> {
+/// Moves the Panel's update step on and redraws it.
+fn reporter(
+    state: &Arc<Mutex<Updates>>,
+    ctx: egui::Context,
+) -> impl Fn(update::Step) + Send + use<> {
     let state = state.clone();
-    move |status: String, busy: bool| {
-        let mut u = state.lock().unwrap();
-        (u.status, u.busy) = (Some(status), busy);
+    move |step: update::Step| {
+        state.lock().unwrap().step = step;
         ctx.request_repaint();
     }
 }
 
-/// Asks GitHub for the newest release and records it, which offers it. `Err` is what to say.
+/// Asks GitHub for the newest release and records it, which offers it.
 fn check_newest(
     prereleases: bool,
     state: &Arc<Mutex<Updates>>,
@@ -828,55 +830,65 @@ fn check_newest(
         u.checked.offer.clone()
     };
     match failed {
-        Some(e) => Err(format!("Couldn't check for the newest release: {e}")),
+        Some(e) => Err(e),
         None => Ok(offer),
     }
 }
 
-/// Check now: offers a newer release without installing it.
+/// Check for updates: offers a newer release without installing it.
 fn check_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
     let say = reporter(&state, ctx);
-    say("Checking for the newest release…".into(), true);
-    std::thread::spawn(move || match check_newest(prereleases, &state) {
-        Err(e) => say(e, false),
-        Ok(None) => say(
-            format!("blinkengraphs {} is the newest.", model::VERSION),
-            false,
-        ),
-        Ok(Some(_)) => {
-            let mut u = state.lock().unwrap();
-            (u.status, u.busy) = (None, false);
-        }
+    say(update::Step::Checking);
+    std::thread::spawn(move || {
+        say(match check_newest(prereleases, &state) {
+            Err(error) => update::Step::Failed {
+                during: update::Stage::Check,
+                error,
+            },
+            Ok(None) => update::Step::Newest,
+            Ok(Some(_)) => update::Step::Idle,
+        })
     });
 }
 
+/// Asks GitHub for the newest release first, since the offer shown may be a day old and
+/// superseded, then, off the UI thread, downloads and checks it and hands it to Windows
+/// Installer, which closes this tray and starts the new one.
 fn install_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
+    use std::sync::atomic::Ordering::Relaxed;
     let say = reporter(&state, ctx);
-    say("Checking for the newest release…".into(), true);
+    let cancel = state.lock().unwrap().cancel.clone();
+    cancel.store(false, Relaxed);
+    say(update::Step::Checking);
     std::thread::spawn(move || {
+        let failed = |error: String| update::Step::Failed {
+            during: update::Stage::Install,
+            error,
+        };
         let offer = match check_newest(prereleases, &state) {
-            Err(e) => return say(format!("Update failed: {e}"), false),
-            Ok(None) => {
-                return say(
-                    format!("blinkengraphs {} is the newest.", model::VERSION),
-                    false,
-                );
+            Err(e) => {
+                return say(failed(format!(
+                    "Couldn't check for the newest release: {e}"
+                )));
             }
+            Ok(None) => return say(update::Step::Newest),
             Ok(Some(offer)) => offer,
         };
-        say(format!("Downloading {}…", offer.msi), true);
-        let r = update::win::scope()
-            .ok_or_else(|| {
-                "This copy isn't installed by the MSI, so it can't update itself; use Release notes to download it.".to_string()
-            })
-            .and_then(|scope| Ok((scope, update::win::download(&offer)?)))
-            .and_then(|(scope, msi)| update::win::install(&msi, scope));
-        match r {
-            Ok(_) => say(
-                "Installing; blinkengraphs closes and starts again when it's done.".into(),
-                true,
-            ),
-            Err(e) => say(format!("Update failed: {e}"), false),
+        let Some(scope) = update::win::scope() else {
+            return say(failed(
+                "This copy isn't installed by the MSI, so it can't update itself; use Release notes to download it.".into(),
+            ));
+        };
+        let downloaded = update::win::download(&offer, &mut |step| {
+            say(step);
+            !cancel.load(Relaxed)
+        });
+        if cancel.load(Relaxed) {
+            return say(update::Step::Idle);
+        }
+        match downloaded.and_then(|msi| update::win::install(&msi, scope)) {
+            Ok(_) => say(update::Step::Installing),
+            Err(e) => say(failed(e)),
         }
     });
 }

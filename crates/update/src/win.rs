@@ -1,6 +1,6 @@
 //! Downloading an [`Offer`], checking it, and handing it to Windows Installer (ADR 0028).
 
-use crate::{Offer, hex, msi_version};
+use crate::{Offer, Step, hex, msi_version};
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -37,7 +37,12 @@ pub fn policy() -> bool {
 
 /// The release list, then the newest release to offer.
 pub fn check(current: &str, prereleases: bool) -> Result<Option<Offer>, String> {
-    let body = fetch(crate::RELEASES, 4 << 20, Duration::from_secs(30))?;
+    let body = fetch(
+        crate::RELEASES,
+        4 << 20,
+        Duration::from_secs(30),
+        &mut |_| true,
+    )?;
     let json = String::from_utf8(body).map_err(|_| "the release list isn't text".to_string())?;
     crate::pick(&json, current, prereleases, crate::arch())
 }
@@ -45,11 +50,17 @@ pub fn check(current: &str, prereleases: bool) -> Result<Option<Offer>, String> 
 /// Downloads `offer` into [`crate::dir`] and checks it. Returns the MSI's path only if every
 /// check passes: the digest GitHub published for it, a valid Authenticode signature by the same
 /// publisher and root as this program's own, and the version the release names.
-pub fn download(offer: &Offer) -> Result<PathBuf, String> {
+/// `step` hears each [`Step::Downloading`] then [`Step::Verifying`]; returning false cancels
+/// the download, which then leaves nothing on disk.
+pub fn download(offer: &Offer, step: &mut dyn FnMut(Step) -> bool) -> Result<PathBuf, String> {
     let mine = signer(&std::env::current_exe().map_err(|e| e.to_string())?).map_err(|e| {
         format!("this copy of blinkengraphs isn't signed ({e}), so it can't check who signed an update; install it from {}", offer.page)
     })?;
-    let bytes = fetch(&offer.url, offer.size + 1, Duration::from_secs(300))?;
+    let size = offer.size;
+    let bytes = fetch(&offer.url, size + 1, Duration::from_secs(300), &mut |got| {
+        step(Step::Downloading { got, size })
+    })?;
+    step(Step::Verifying);
     if bytes.len() as u64 != offer.size {
         return Err(format!(
             "{} is {} bytes; the release says {}",
@@ -231,8 +242,14 @@ fn wide(s: &str) -> Vec<u16> {
 /// The body of an `https://` `GET` that answers 200, at most `max` bytes, through WinHTTP:
 /// Windows' TLS, certificate store and proxy (ADR 0007). WinHTTP follows GitHub's redirect from
 /// the asset URL to its storage host.
+/// `progress` hears the bytes so far after each read; returning false stops with an error.
 /// https://learn.microsoft.com/windows/win32/winhttp/winhttp-sessions-overview
-pub fn fetch(url: &str, max: u64, timeout: Duration) -> Result<Vec<u8>, String> {
+pub fn fetch(
+    url: &str,
+    max: u64,
+    timeout: Duration,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Networking::WinHttp::*;
     struct Handle(*mut core::ffi::c_void);
     impl Drop for Handle {
@@ -334,6 +351,9 @@ pub fn fetch(url: &str, max: u64, timeout: Duration) -> Result<Vec<u8>, String> 
         body.extend_from_slice(&buf[..n as usize]);
         if body.len() as u64 > max {
             return Err(format!("{url} is larger than {max} bytes"));
+        }
+        if !progress(body.len() as u64) {
+            return Err("cancelled".into());
         }
     }
 }
