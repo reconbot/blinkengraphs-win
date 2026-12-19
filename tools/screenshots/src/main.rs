@@ -128,6 +128,7 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
     let targets = [
         ("isp-loss", Tab::Overview, Range::Min1),
         ("upload-saturation", Tab::Overview, Range::Min1),
+        ("cpu-pinned", Tab::Overview, Range::Min1),
         ("upload-saturation", Tab::System, Range::Min1),
         ("isp-loss", Tab::Network, Range::Min1),
         ("isp-loss", Tab::Network, Range::Hour),
@@ -355,7 +356,18 @@ fn panel_image(
         harness.hover_at(pos);
         harness.run_steps(2);
     }
-    harness.render().expect("wgpu render")
+    let img = harness.render().expect("wgpu render");
+    drop(harness);
+    // As tall as the app would open it: no taller than the tab needs.
+    match panel
+        .fit_height()
+        .map(|h| (h * pixels_per_point).ceil() as u32)
+    {
+        Some(h) if h < img.height() => {
+            image::imageops::crop_imm(&img, 0, 0, img.width(), h).to_image()
+        }
+        _ => img,
+    }
 }
 
 fn font_bytes() -> Option<Vec<u8>> {
