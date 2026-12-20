@@ -721,6 +721,7 @@ impl App {
                     }
                 }
                 Action::RefreshPublic => self.engine.send(Command::RefreshPublic),
+                Action::SignIn => sign_in(&self.config),
                 Action::OpenNetwork => {
                     self.hide(ui.ctx());
                     self.open_network(ui.ctx());
@@ -795,8 +796,10 @@ impl App {
             closed = ui.input(|i| i.viewport().close_requested());
         });
         for a in actions {
-            if a == Action::RefreshPublic {
-                self.engine.send(Command::RefreshPublic);
+            match a {
+                Action::RefreshPublic => self.engine.send(Command::RefreshPublic),
+                Action::SignIn => sign_in(&self.config),
+                _ => {}
             }
         }
         if closed {
@@ -1416,4 +1419,12 @@ fn link_aliases(links: &[model::Link]) -> std::collections::HashMap<u64, String>
 
 fn network_viewport() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("network")
+}
+
+/// Opens the portal's sign-in page in the default browser (spec `rules/verdict.md`, Captive
+/// Portal).
+fn sign_in(config: &Config) {
+    if let Some(url) = config.sign_in_url() {
+        let _ = std::process::Command::new("explorer").arg(url).spawn();
+    }
 }

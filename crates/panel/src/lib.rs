@@ -63,6 +63,9 @@ pub enum Action {
     RefreshPublic,
     /// Open the Network View in its own window (ADR 0047).
     OpenNetwork,
+    /// Open the Captive-portal member's URL in the browser, where the portal shows its
+    /// sign-in page (spec `rules/verdict.md`, Captive Portal).
+    SignIn,
     Quit,
 }
 
@@ -249,7 +252,7 @@ impl Panel {
         egui::CentralPanel::default()
             .frame(theme::window_frame())
             .show(ui, |ui| {
-                self.header(ui, view);
+                self.header(ui, view, &mut actions);
                 ui.add_space(8.0);
                 // egui's default bar floats over the content's right edge, covering it.
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
@@ -349,7 +352,7 @@ impl Panel {
         }
     }
 
-    fn header(&mut self, ui: &mut Ui, view: &View) {
+    fn header(&mut self, ui: &mut Ui, view: &View, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("blinkengraphs")
@@ -388,8 +391,12 @@ impl Panel {
                 .skip(1)
                 .map(|f| (f.headline.clone(), f.severity))
                 .collect();
-            if verdict_banner(ui, view, &lower, self.walk_open) {
+            let (walk, sign_in) = verdict_banner(ui, view, &lower, self.walk_open);
+            if walk {
                 self.walk_open = !self.walk_open;
+            }
+            if sign_in {
+                actions.push(Action::SignIn);
             }
             if self.focus.as_ref().is_some_and(|f| now - f.at >= FLASH_S) {
                 self.focus = None;
@@ -1682,15 +1689,21 @@ fn pin(ui: &mut Ui, pinned: bool) -> egui::Response {
     r
 }
 
-/// The top Finding and the lower ones; true when clicked, to fold or unfold the rule walk
-/// (`open` turns the chevron).
-fn verdict_banner(ui: &mut Ui, view: &View, lower: &[(String, Severity)], open: bool) -> bool {
+/// The top Finding and the lower ones. Says whether the head was clicked, to fold or unfold
+/// the rule walk (`open` turns the chevron), and whether Sign in was.
+fn verdict_banner(
+    ui: &mut Ui,
+    view: &View,
+    lower: &[(String, Severity)],
+    open: bool,
+) -> (bool, bool) {
     let (findings, walk) = (view.findings, view.walk);
     let Some(top) = findings.first() else {
-        return false;
+        return (false, false);
     };
     let color = severity_color(top.severity);
     let mut clicked = false;
+    let mut signed_in = false;
     banner_frame(color).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let head = ui.vertical(|ui| {
@@ -1726,6 +1739,8 @@ fn verdict_banner(ui: &mut Ui, view: &View, lower: &[(String, Severity)], open: 
                 );
             }
         });
+        // Below the head, outside the area a click folds the walk in.
+        signed_in = sign_in(ui, findings);
         if walk.is_empty() {
             return;
         }
@@ -1748,7 +1763,27 @@ fn verdict_banner(ui: &mut Ui, view: &View, lower: &[(String, Severity)], open: 
             clicked = true;
         }
     });
-    clicked
+    (clicked, signed_in)
+}
+
+/// The Sign in link a Captive Portal Finding carries (spec `rules/verdict.md`, Captive
+/// Portal); true when clicked.
+fn sign_in(ui: &mut Ui, findings: &[Finding]) -> bool {
+    if !findings
+        .iter()
+        .any(|f| f.domain == verdict::FaultDomain::CaptivePortal)
+    {
+        return false;
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        // A button: the theme draws links in the text color, which reads as a label.
+        ui.button(RichText::new("Sign in").strong())
+            .on_hover_text("Open the network's sign-in page in your browser")
+            .clicked()
+    })
+    .inner
 }
 
 /// The Verdict's box, in its severity's color; the open rule walk below it takes the same.
@@ -2818,6 +2853,69 @@ mod tests {
         assert!(panel.walk_open);
         assert!(panel.focused_section(Section::Cpu));
         assert!(!panel.focused_section(Section::Memory));
+    }
+
+    /// The Panel's and the Network View's actions after clicking Sign in, if they show it.
+    fn sign_in_clicked(domain: verdict::FaultDomain) -> (Vec<Action>, Vec<Action>) {
+        let h = History::open(None, config::Config::default().history_limits());
+        let findings = [Finding {
+            rule: None,
+            domain,
+            severity: Severity::Warn,
+            headline: "Sign-in page is blocking the internet".into(),
+        }];
+        let view = |h| View {
+            history: h,
+            findings: &findings,
+            walk: &[],
+            diagnostics_off: false,
+            processes: &[],
+            episodes: &[],
+            adapters: &[],
+            links: &[],
+            public: None,
+            now: 1_800_000_000,
+            elevated: false,
+            config_error: None,
+            notice: None,
+            update: None,
+            update_step: &update::Step::Idle,
+            updates_managed: false,
+        };
+        let run = |show: &mut dyn FnMut(&mut Ui) -> Vec<Action>| {
+            let actions = std::cell::RefCell::new(Vec::new());
+            let mut harness = egui_kittest::Harness::builder()
+                .with_size(vec2(460.0, 900.0))
+                .allow_missing_glyphs()
+                .with_accessibility_check(false)
+                .build_ui(|ui| actions.borrow_mut().extend(show(ui)));
+            harness.run_steps(2);
+            if let Some(link) = harness.query_by_label("Sign in") {
+                link.click();
+                harness.run_steps(2);
+            }
+            drop(harness);
+            actions.into_inner()
+        };
+        let mut config = config::Config::default();
+        let mut panel = Panel::default();
+        let panel_actions = run(&mut |ui| panel.show(ui, &view(&h), &mut config));
+        let config = config::Config::default();
+        let mut network = NetworkView::default();
+        let network_actions = run(&mut |ui| network.show(ui, &view(&h), &config));
+        (panel_actions, network_actions)
+    }
+
+    #[test]
+    fn a_captive_portal_finding_offers_sign_in_in_the_panel_and_the_network_view() {
+        let (panel, network) = sign_in_clicked(verdict::FaultDomain::CaptivePortal);
+        assert!(panel.contains(&Action::SignIn), "Panel: {panel:?}");
+        assert!(
+            network.contains(&Action::SignIn),
+            "Network View: {network:?}"
+        );
+        let (panel, network) = sign_in_clicked(verdict::FaultDomain::Isp);
+        assert!(!panel.contains(&Action::SignIn) && !network.contains(&Action::SignIn));
     }
 
     /// Settings → Updates alone, at `step` with `offer`, after clicking `click` if given.
