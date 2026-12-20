@@ -43,7 +43,9 @@ impl NetworkView {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         self.report_row(ui, view, config);
-                        verdict(ui, view);
+                        if verdict(ui, view) {
+                            actions.push(Action::SignIn);
+                        }
                         connection_card(ui, view);
                         self.networks(ui, view);
                         self.latency(ui, view, config);
@@ -214,39 +216,43 @@ impl NetworkView {
     }
 }
 
-/// The network's Verdict: every Finding but Local Load's, naming the followed Link.
-fn verdict(ui: &mut Ui, view: &View) {
+/// The network's Verdict: every Finding but Local Load's, naming the followed Link. True when
+/// Sign in was clicked.
+fn verdict(ui: &mut Ui, view: &View) -> bool {
     if view.diagnostics_off {
         ui.label(RichText::new("Diagnostics off").color(theme::text_weak()));
-        return;
+        return false;
     }
     let network: Vec<&Finding> = network_findings(view).collect();
     let (headline, severity) = network_headline(view);
     let color = severity_color(severity);
-    banner_frame(color).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_top(|ui| {
-            dot(ui, color, 5.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(headline)
-                        .size(theme::text_size(15.0))
-                        .strong(),
-                )
-                .wrap(),
-            );
-        });
-        for f in network.iter().skip(1) {
-            ui.label(
-                RichText::new(format!("   {}", f.headline))
-                    .small()
-                    .color(severity_color(f.severity)),
-            );
-        }
-        if let Some(l) = followed_link(view) {
-            ui.label(RichText::new(&l.alias).small().color(theme::text_weak()));
-        }
-    });
+    banner_frame(color)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                dot(ui, color, 5.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(headline)
+                            .size(theme::text_size(15.0))
+                            .strong(),
+                    )
+                    .wrap(),
+                );
+            });
+            for f in network.iter().skip(1) {
+                ui.label(
+                    RichText::new(format!("   {}", f.headline))
+                        .small()
+                        .color(severity_color(f.severity)),
+                );
+            }
+            if let Some(l) = followed_link(view) {
+                ui.label(RichText::new(&l.alias).small().color(theme::text_weak()));
+            }
+            sign_in(ui, view.findings)
+        })
+        .inner
 }
 
 fn network_findings<'a>(view: &View<'a>) -> impl Iterator<Item = &'a Finding> {

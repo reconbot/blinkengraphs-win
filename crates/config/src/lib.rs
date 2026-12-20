@@ -711,6 +711,14 @@ impl Config {
         out
     }
 
+    /// Where Sign in sends the browser: the Captive-portal member's URL, even with the member
+    /// off, which a portal intercepts with its sign-in page (spec `rules/verdict.md`, Captive
+    /// Portal). `None` unless it is plain web, so no other scheme reaches the shell.
+    pub fn sign_in_url(&self) -> Option<String> {
+        let url = &self.diagnostics.member(Role::CaptivePortal).row.url;
+        matches!(url.scheme, Scheme::Http { .. }).then(|| url.to_string())
+    }
+
     /// Each Hop Trace that runs, with `via` applied, and its name.
     pub fn traces(&self) -> Vec<(Probe, String)> {
         self.rows()
@@ -905,6 +913,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sign_in_opens_the_captive_portal_members_url_even_when_it_is_off() {
+        let mut c = Config::default();
+        assert_eq!(
+            c.sign_in_url().as_deref(),
+            Some("http://cp.cloudflare.com/generate_204")
+        );
+        let m = c.diagnostics.member_mut(Role::CaptivePortal);
+        m.row.url = "http://neverssl.com/".parse().unwrap();
+        m.row.options.enabled = Some(false);
+        assert_eq!(c.sign_in_url().as_deref(), Some("http://neverssl.com/"));
+    }
 
     #[test]
     fn a_series_the_probe_no_longer_yields_is_dropped() {
