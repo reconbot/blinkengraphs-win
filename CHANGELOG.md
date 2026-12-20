@@ -1,5 +1,20 @@
 # Changelog
 
+## [8.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.0.0...v8.1.0) (2026-12-20)
+
+
+### Features
+
+* **panel:** show update progress with one bar and a state per step ([#131](https://github.com/reconbot/blinkengraphs-win/issues/131)) ([0b3ef79](https://github.com/reconbot/blinkengraphs-win/commit/0b3ef79902912456e7fd8cdf1bc7d0aa6d3797f1))
+* **panel:** the Overview shows the Verdict's evidence, and fits its content ([#130](https://github.com/reconbot/blinkengraphs-win/issues/130)) ([c763cfe](https://github.com/reconbot/blinkengraphs-win/commit/c763cfe0ec8401098903f1997fb5e17ad6972ea9))
+* record Episodes and list them as Recent events on the Overview ([#133](https://github.com/reconbot/blinkengraphs-win/issues/133)) ([2597ca7](https://github.com/reconbot/blinkengraphs-win/commit/2597ca707e740d39e4fcf528c66e21b327bc71f7))
+* the Network View in a window of its own (spec 13.3.0) ([#134](https://github.com/reconbot/blinkengraphs-win/issues/134)) ([ea00355](https://github.com/reconbot/blinkengraphs-win/commit/ea00355c0063c8b5a866541c1bce184f6bd7df74))
+
+
+### Bug Fixes
+
+* **panel:** screenshot review fixes for the Overview and Network View ([#135](https://github.com/reconbot/blinkengraphs-win/issues/135)) ([e95ca00](https://github.com/reconbot/blinkengraphs-win/commit/e95ca00e3fef8b2dcd188dfa756aea1f1f6570d9))
+
 ## [8.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v7.3.0...v8.0.0) (2026-12-14)
 
 
