@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.1.0...v8.2.0) (2026-12-20)
+
+
+### Features
+
+* **panel:** Sign in button on a Captive Portal Finding ([#136](https://github.com/reconbot/blinkengraphs-win/issues/136)) ([8dd37f4](https://github.com/reconbot/blinkengraphs-win/commit/8dd37f45e3ef0636e5cd2a5b8faaa9751d822b2f))
+
 ## [8.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.0.0...v8.1.0) (2026-12-20)
 
 
