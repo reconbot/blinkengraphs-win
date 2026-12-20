@@ -393,7 +393,10 @@ impl Scene {
                 address: "198.51.100.7".parse().unwrap(),
                 asn: Some("64500".into()),
             },
-            probe::public::Reading::None,
+            probe::public::Reading::Agree {
+                address: "2001:db8::7".parse().unwrap(),
+                asn: Some("64500".into()),
+            },
         ];
         let adapters = vec!["Wi-Fi".to_string(), "Ethernet".to_string()];
         Self {

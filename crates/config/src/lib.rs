@@ -746,18 +746,27 @@ impl Config {
     }
 
     /// `p`'s place in `line_probes`, which picks its default color, so a line keeps the color
-    /// Settings shows for it whichever other lines are drawn. A Probe not configured goes last.
+    /// Settings shows for it whichever other lines are drawn. A configured Probe that draws no
+    /// line, such as a DNS one, comes after them, each in its own slot, so its card and legend
+    /// don't share a color; a Probe not configured goes last.
     pub fn line_slot(&self, p: &Probe) -> usize {
         let probes = self.line_probes();
-        probes
+        let same = |q: &Probe| q.with_via(None) == p.with_via(None);
+        if let Some(i) = probes
             .iter()
             .position(|q| q == p)
-            .or_else(|| {
-                probes
-                    .iter()
-                    .position(|q| q.with_via(None) == p.with_via(None))
+            .or_else(|| probes.iter().position(same))
+        {
+            return i;
+        }
+        let others: Vec<Probe> = self
+            .rows()
+            .map(|(_, r)| r.url.clone())
+            .filter(|u| {
+                !u.is_local() && !probes.iter().any(|q| q.with_via(None) == u.with_via(None))
             })
-            .unwrap_or(probes.len())
+            .collect();
+        probes.len() + others.iter().position(same).unwrap_or(others.len())
     }
 
     pub fn probe_view(&self, p: &Probe) -> ProbeView {
@@ -887,8 +896,12 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p.scheme, Scheme::Dns { .. } | Scheme::Public))
         );
+        let dns: Probe = "dns://1.1.1.1".parse().unwrap();
+        let system: Probe = "dns://system".parse().unwrap();
+        assert!(c.line_slot(&dns) >= probes.len());
+        assert_ne!(c.line_slot(&dns), c.line_slot(&system));
         let other: Probe = "icmp://example.com".parse().unwrap();
-        assert_eq!(c.line_slot(&other), probes.len());
+        assert!(c.line_slot(&other) > c.line_slot(&system).max(c.line_slot(&dns)));
     }
 
     use super::*;

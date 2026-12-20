@@ -153,6 +153,7 @@ pub fn populate(h: &mut history::History, s: &Scenario, now: u64) {
                 rtt.map(|v| v * 3.0 + 6.0),
             ),
             (url("trace://1.1.1.1"), rtt),
+            (url("trace://[2606:4700:4700::1111]"), rtt.map(|v| v + 2.5)),
             (url("dns://1.1.1.1"), rtt.map(|v| v + 0.8)),
             (url("dns://system"), rtt.map(|v| v + 6.0)),
         ];
@@ -163,26 +164,45 @@ pub fn populate(h: &mut history::History, s: &Scenario, now: u64) {
                 rtt_ms,
             });
         }
-        let trace = url("trace://1.1.1.1");
-        let path = [
-            "192.168.1.1",
-            "100.64.0.1",
-            "68.86.92.25",
-            "96.110.40.17",
-            "173.245.63.1",
-            "1.1.1.1",
+        // Both default traces (spec `defaults.json`); IPv6 over documentation addresses
+        // (RFC 3849) up to Cloudflare's.
+        let paths: [(&str, &[&str]); 2] = [
+            (
+                "trace://1.1.1.1",
+                &[
+                    "192.168.1.1",
+                    "100.64.0.1",
+                    "68.86.92.25",
+                    "96.110.40.17",
+                    "173.245.63.1",
+                    "1.1.1.1",
+                ],
+            ),
+            (
+                "trace://[2606:4700:4700::1111]",
+                &[
+                    "fd00::1",
+                    "2001:db8:100::1",
+                    "2001:db8:200::1",
+                    "2001:db8:300::1",
+                    "2606:4700:4700::1111",
+                ],
+            ),
         ];
-        for (n, addr) in path.iter().enumerate() {
-            let share = (n + 1) as f32 / path.len() as f32;
-            let lost = n >= 2 && rtt.is_none();
-            h.record_hop(&HopResult {
-                trace: trace.clone(),
-                at,
-                ttl: n as u8 + 1,
-                addr: Some(addr.parse().unwrap()),
-                rtt_ms: (!lost).then(|| rtt.unwrap_or(30.0) * share + r.next()),
-                reached: n + 1 == path.len(),
-            });
+        for (trace, path) in paths {
+            let trace = url(trace);
+            for (n, addr) in path.iter().enumerate() {
+                let share = (n + 1) as f32 / path.len() as f32;
+                let lost = n >= 2 && rtt.is_none();
+                h.record_hop(&HopResult {
+                    trace: trace.clone(),
+                    at,
+                    ttl: n as u8 + 1,
+                    addr: Some(addr.parse().unwrap()),
+                    rtt_ms: (!lost).then(|| rtt.unwrap_or(30.0) * share + r.next()),
+                    reached: n + 1 == path.len(),
+                });
+            }
         }
     }
 }
