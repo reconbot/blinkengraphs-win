@@ -228,7 +228,7 @@ pub struct Palette {
     pub ok: Rgb,
     pub warn: Rgb,
     pub crit: Rgb,
-    series: [Rgb; 8],
+    series: [Rgb; 10],
     probes: BTreeMap<String, Rgb>,
     pub bg: Rgb,
     pub card: Rgb,
@@ -267,6 +267,8 @@ impl Palette {
                 pick(0xff8a65, 0xd84315),
                 pick(0x4dd0e1, 0x00838f),
                 pick(0xe0e0e0, 0x424242),
+                pick(0xbcaaa4, 0x6d4c41),
+                pick(0x90a4ae, 0x455a64),
             ],
         );
         let mut p = Palette {
@@ -344,6 +346,8 @@ impl Palette {
                 c("severity.warn"),
                 c("section.network"),
                 c("surface.text-weak"),
+                mix(c("section.cpu"), text, 0.5),
+                mix(c("section.memory"), text, 0.5),
             ],
             probes: overrides.probes.clone(),
             bg,

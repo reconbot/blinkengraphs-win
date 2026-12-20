@@ -474,11 +474,10 @@ impl Panel {
         if !net.is_empty() {
             let (down, up) = (get(Metric::NetDown), get(Metric::NetUp));
             // The larger way, since both rates don't fit a fifth of the Panel.
-            // Per second, as on every Meter; "/s" doesn't fit.
             let value = if up > down {
-                format!("↑{}", bytes(up))
+                format!("↑{}/s", bytes(up))
             } else {
-                format!("↓{}", bytes(down))
+                format!("↓{}/s", bytes(down))
             };
             tiles.push(Tile {
                 section: Section::Network,
@@ -499,10 +498,15 @@ impl Panel {
                 .value
                 .map(|r| model::rtt_text(r as f64))
                 .unwrap_or("—".into());
+            // Loss alone misses a latency fault, such as bufferbloat, that the Verdict names.
+            let color = match network_severity(view.findings).max(loss_severity(st.loss)) {
+                Severity::Ok => theme::ok(),
+                s => severity_color(s),
+            };
             tiles.push(Tile {
                 section: Section::Latency,
                 value,
-                color: loss_color(st.loss),
+                color,
                 lines: vec![self.points(view, &[Key::Probe(view.history.followed().cloned(), p)])],
                 max: None,
             });
@@ -1052,15 +1056,31 @@ fn tile(ui: &mut Ui, t: &Tile, w: Window) {
             ui.label(RichText::new("›").small().weak());
         });
     });
+    // The largest size the whole reading fits at, so a rate such as "↑10.7 MB/s" never
+    // loses its unit to an ellipsis in a fifth of the Panel.
+    let width = ui.available_width();
+    let measure = |size: f32| {
+        let font = egui::FontId::proportional(theme::text_size(size));
+        ui.painter()
+            .layout_no_wrap(t.value.clone(), font, t.color)
+            .size()
+    };
+    let size = [14.0, 12.0, 11.0, 10.0]
+        .into_iter()
+        .find(|s| measure(*s).x <= width)
+        .unwrap_or(10.0);
+    let shrunk = (measure(14.0).y - measure(size).y).max(0.0);
     ui.add(
         egui::Label::new(
             RichText::new(&t.value)
-                .size(theme::text_size(14.0))
+                .size(theme::text_size(size))
                 .strong()
                 .color(t.color),
         )
         .truncate(),
     );
+    // Keep the sparkline level with its neighbors' when the reading shrank.
+    ui.add_space(shrunk);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
     let top = t.max.unwrap_or_else(|| {
         t.lines
@@ -1122,12 +1142,20 @@ fn probe_summary(view: &View, config: &Config, p: &Probe) -> history::Summary {
 }
 
 fn loss_color(loss: f32) -> Color32 {
+    match loss_severity(loss) {
+        Severity::Crit => theme::crit(),
+        Severity::Warn => theme::warn(),
+        Severity::Ok => theme::ok(),
+    }
+}
+
+fn loss_severity(loss: f32) -> Severity {
     if loss >= 0.2 {
-        theme::crit()
+        Severity::Crit
     } else if loss > 0.0 {
-        theme::warn()
+        Severity::Warn
     } else {
-        theme::ok()
+        Severity::Ok
     }
 }
 
@@ -1168,7 +1196,7 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
     if let Some(hop) = config
         .traces()
         .first()
-        .and_then(|(trace, _)| isp_hop(view.history.hops(trace)))
+        .and_then(|(trace, _)| isp_hop(view.history.hops(trace), t.loss > 0.0))
     {
         // Loss at a middle hop that the target doesn't share is the router rate-limiting
         // replies to traces, not loss on the path (RFC 4443 §2.4(f) allows it).
@@ -1232,15 +1260,27 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
 
 /// The first hop past the home network: the first with a public address, or a CGNAT one,
 /// which the ISP runs.
-fn isp_hop(hops: Vec<history::Hop>) -> Option<history::Hop> {
+/// While the target is losing, the first hop from there on, short of the target, that loses
+/// too: the ISP stop shows where the loss starts, as the Verdict's "ISP problem" says, rather
+/// than a clean edge router ahead of it.
+fn isp_hop(hops: Vec<history::Hop>, target_lossy: bool) -> Option<history::Hop> {
     use std::net::IpAddr;
-    hops.into_iter().find(|h| match h.addr {
+    let first = hops.iter().position(|h| match h.addr {
         Some(IpAddr::V4(a)) => !(a.is_private() || a.is_link_local() || a.is_loopback()),
         Some(IpAddr::V6(a)) => {
             !(a.is_unique_local() || a.is_unicast_link_local() || a.is_loopback())
         }
         None => false,
-    })
+    })?;
+    let lossy = target_lossy
+        .then(|| {
+            hops[first..hops.len() - 1]
+                .iter()
+                .find(|h| h.loss > 0.0)
+                .cloned()
+        })
+        .flatten();
+    lossy.or_else(|| hops.get(first).cloned())
 }
 
 fn followed_link<'a>(view: &View<'a>) -> Option<&'a Link> {
@@ -1315,7 +1355,7 @@ fn busy_card(ui: &mut Ui, view: &View) -> Option<egui::Rect> {
                         RichText::new(format!(
                             "{:.0}%  {}",
                             r.cpu_pct,
-                            bytes(r.memory_bytes as f64)
+                            size(r.memory_bytes as f64)
                         ))
                         .small()
                         .weak(),
@@ -1667,7 +1707,11 @@ fn verdict_banner(ui: &mut Ui, view: &View, lower: &[(String, Severity)], open: 
                 } else {
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         ui.label(RichText::new(if open { "⌃" } else { "⌄" }).weak());
-                        ui.add(headline.selectable(false));
+                        // Left-aligned in the space the chevron leaves; added straight into
+                        // the right-to-left layout, a short headline hugs the chevron.
+                        ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
+                            ui.add(headline.selectable(false));
+                        });
                     });
                 }
             });
@@ -1849,11 +1893,21 @@ fn walk_spark(ui: &mut Ui, view: &View, reads: &[verdict::Source], line: Color32
     }
 }
 
-/// The Verdict's severity for the latency card's edge: the top Finding's, else OK.
+/// The latency card's edge: the severity of the top Finding about the network, else OK, so a
+/// CPU or memory Finding doesn't mark a healthy network.
 fn verdict_edge(view: &View) -> Option<Color32> {
-    Some(severity_color(
-        view.findings.first().map_or(Severity::Ok, |f| f.severity),
-    ))
+    Some(severity_color(network_severity(view.findings)))
+}
+
+/// The worst severity among Findings about the network path, not the machine.
+fn network_severity(findings: &[verdict::Finding]) -> Severity {
+    use verdict::FaultDomain as D;
+    findings
+        .iter()
+        .filter(|f| !matches!(f.domain, D::Clear | D::LocalLoad | D::Paused))
+        .map(|f| f.severity)
+        .max()
+        .unwrap_or(Severity::Ok)
 }
 
 fn dot(ui: &mut Ui, color: Color32, r: f32) {
@@ -1960,7 +2014,7 @@ fn processes(ui: &mut Ui, rows: &[ProcessRow], sort: &mut ProcessSort) {
                         );
                     }
                     3 => {
-                        ui.label(bytes(r.memory_bytes as f64));
+                        ui.label(size(r.memory_bytes as f64));
                     }
                     _ => {
                         ui.label(format!("{}/s", bytes(r.disk_bps)));
@@ -2124,6 +2178,22 @@ fn host(addr: Option<std::net::IpAddr>) -> String {
     }
 }
 
+/// A process's memory to three significant figures, as `412 MB` and `1.6 GB`, so a column of
+/// them reads alike; the Verdict's byte rates keep the spec's one decimal.
+fn size(b: f64) -> String {
+    let (v, unit) = match b {
+        b if b >= 1e9 => (b / 1e9, "GB"),
+        b if b >= 1e6 => (b / 1e6, "MB"),
+        b if b >= 1e3 => (b / 1e3, "KB"),
+        b => return format!("{b:.0} B"),
+    };
+    if v >= 99.95 {
+        format!("{v:.0} {unit}")
+    } else {
+        format!("{v:.1} {unit}")
+    }
+}
+
 fn format_value(m: Metric, v: f64) -> String {
     match m.unit() {
         Unit::Percent => format!("{v:.0}%"),
@@ -2143,7 +2213,8 @@ struct Window {
     aggregate: model::Aggregate,
 }
 
-/// Names the graph aggregate in the plot's top-right corner (spec `rules/graph-aggregate.md`).
+/// Names the graph aggregate in the plot's top-right corner (spec `rules/graph-aggregate.md`),
+/// above the highest point, in the plot's top margin, so it never sits on the newest data.
 /// `top` must come from the data: a Text item counts toward the auto-fitted bounds, so placing
 /// it at the plot's own top edge grows the axis by the margin every frame, without limit.
 fn aggregate_tag(pu: &mut egui_plot::PlotUi, w: Window, top: f64) {
@@ -2153,7 +2224,7 @@ fn aggregate_tag(pu: &mut egui_plot::PlotUi, w: Window, top: f64) {
             egui_plot::PlotPoint::new(0.0, top),
             RichText::new(w.aggregate.label()).small(),
         )
-        .anchor(egui::Align2::RIGHT_TOP)
+        .anchor(egui::Align2::RIGHT_BOTTOM)
         .color(theme::text_weak()),
     );
 }
@@ -2568,7 +2639,9 @@ fn base_plot(id: &str, height: f32, w: Window) -> Plot<'static> {
         .allow_boxed_zoom(false)
         .show_background(false)
         .y_axis_min_width(44.0)
-        .set_margin_fraction(vec2(0.0, 0.08))
+        // Room at the top for the aggregate's name, and at the right for the open circle on
+        // the newest, still-filling bucket.
+        .set_margin_fraction(vec2(0.008, 0.14))
         // The hover tooltip gives each line's value instead (`hover_values`).
         .show_crosshair(false)
         .show_x(false)
@@ -2971,6 +3044,15 @@ mod tests {
     }
 
     #[test]
+    fn process_memory_reads_to_three_figures() {
+        assert_eq!(size(412e6), "412 MB");
+        assert_eq!(size(820e6), "820 MB");
+        assert_eq!(size(1.6e9), "1.6 GB");
+        assert_eq!(size(267e6), "267 MB");
+        assert_eq!(size(12.4e6), "12.4 MB");
+    }
+
+    #[test]
     fn the_path_s_isp_stop_is_the_first_hop_past_the_home_network() {
         let hop = |ttl: u8, addr: &str| history::Hop {
             ttl,
@@ -2988,8 +3070,22 @@ mod tests {
             hop(3, "100.64.0.1"),
             hop(4, "203.0.113.9"),
         ];
-        assert_eq!(isp_hop(hops).map(|h| h.ttl), Some(3), "CGNAT is the ISP's");
-        assert!(isp_hop(vec![hop(1, "10.0.0.1"), hop(2, "fd00::1")]).is_none());
+        assert_eq!(
+            isp_hop(hops.clone(), false).map(|h| h.ttl),
+            Some(3),
+            "CGNAT is the ISP's"
+        );
+        assert!(isp_hop(vec![hop(1, "10.0.0.1"), hop(2, "fd00::1")], true).is_none());
+        let mut lossy = hops;
+        lossy.push(hop(5, "1.1.1.1"));
+        lossy[3].loss = 0.15;
+        lossy[4].loss = 0.2;
+        assert_eq!(
+            isp_hop(lossy.clone(), true).map(|h| h.ttl),
+            Some(4),
+            "where the loss starts"
+        );
+        assert_eq!(isp_hop(lossy, false).map(|h| h.ttl), Some(3));
     }
 
     #[test]
