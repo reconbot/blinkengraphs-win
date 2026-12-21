@@ -482,6 +482,10 @@ impl Panel {
                 },
                 lines: vec![self.points(view, &[self.metric_key(m)])],
                 max: percent.then_some(100.0),
+                cores: match (section, s) {
+                    (Section::Cpu, Some(s)) => s.per_core.clone(),
+                    _ => vec![],
+                },
             });
         }
         let net = metrics(&config.graph(Section::Network));
@@ -502,6 +506,7 @@ impl Panel {
                     .map(|m| self.points(view, &[self.metric_key(*m)]))
                     .collect(),
                 max: None,
+                cores: vec![],
             });
         }
         if !drawn(&config.graph(Section::Latency)).is_empty()
@@ -523,6 +528,7 @@ impl Panel {
                 color,
                 lines: vec![self.points(view, &[Key::Probe(view.history.followed().cloned(), p)])],
                 max: None,
+                cores: vec![],
             });
         }
         let mut cards = Vec::new();
@@ -1056,6 +1062,8 @@ struct Tile {
     lines: Vec<Vec<Point>>,
     /// The graph's top, for percentages; otherwise the data's.
     max: Option<f64>,
+    /// Each logical CPU's busy %, drawn as bars beside the CPU line.
+    cores: Vec<f32>,
 }
 
 fn tile(ui: &mut Ui, t: &Tile, w: Window) {
@@ -1095,7 +1103,15 @@ fn tile(ui: &mut Ui, t: &Tile, w: Window) {
     );
     // Keep the sparkline level with its neighbors' when the reading shrank.
     ui.add_space(shrunk);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    let (mut rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    if !t.cores.is_empty() {
+        // History on the left, each core now on the right, as the System tab shows both.
+        let split = rect.left() + rect.width() * 0.55;
+        let bars = egui::Rect::from_min_max(egui::pos2(split + 4.0, rect.top()), rect.max);
+        core_bars(ui, bars, &t.cores);
+        rect.set_right(split);
+    }
     let top = t.max.unwrap_or_else(|| {
         t.lines
             .iter()
@@ -1927,24 +1943,37 @@ fn dot(ui: &mut Ui, color: Color32, r: f32) {
 fn cores(ui: &mut Ui, per_core: &[f32]) {
     ui.label(RichText::new("Cores").small().weak());
     let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
-    let n = per_core.len().max(1) as f32;
-    let w = rect.width() / n;
-    for (i, v) in per_core.iter().enumerate() {
-        let r = egui::Rect::from_min_size(
-            rect.min + vec2(i as f32 * w, 0.0),
-            vec2(w - 2.0, rect.height()),
-        );
-        let c = theme::level(Section::Cpu, v / 100.0);
-        ui.painter()
-            .rect_filled(r, 2.0, c.gamma_multiply(0.25 + 0.75 * v / 100.0));
-    }
+        ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::hover());
+    let w = core_bars(ui, rect, per_core);
     if let Some(pos) = resp.hover_pos() {
         let i = (((pos.x - rect.left()) / w) as usize).min(per_core.len().saturating_sub(1));
         if let Some(v) = per_core.get(i) {
             resp.on_hover_text_at_pointer(format!("Core {i}: {v:.0}%"));
         }
     }
+}
+
+/// One bar per logical CPU filling `rect` from the bottom by its busy %, over a faint track,
+/// as the CPU Meter draws them. Returns each core's slot width.
+fn core_bars(ui: &Ui, rect: egui::Rect, per_core: &[f32]) -> f32 {
+    let w = rect.width() / per_core.len().max(1) as f32;
+    let gap = if w >= 4.0 {
+        (w * 0.2).clamp(1.0, 3.0)
+    } else {
+        0.0
+    };
+    let p = ui.painter_at(rect);
+    for (i, v) in per_core.iter().enumerate() {
+        let share = (v / 100.0).clamp(0.0, 1.0);
+        let x = rect.left() + i as f32 * w;
+        let slot = egui::Rect::from_x_y_ranges(x..=x + w - gap, rect.y_range());
+        let c = theme::level(Section::Cpu, share);
+        p.rect_filled(slot, 1.0, c.gamma_multiply(0.15));
+        let mut bar = slot;
+        bar.set_top(rect.bottom() - (rect.height() * share).max(1.0));
+        p.rect_filled(bar, 1.0, c);
+    }
+    w
 }
 
 fn processes(ui: &mut Ui, rows: &[ProcessRow], sort: &mut ProcessSort) {
