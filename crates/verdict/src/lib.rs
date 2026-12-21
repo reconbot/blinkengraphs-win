@@ -1,6 +1,7 @@
 use model::{Disk, Metric, Pressure, Probe, ProbeStat, Role};
 
 mod episode;
+pub mod path;
 mod settle;
 pub use episode::{Episode, Episodes};
 pub use settle::{Settler, Timing};

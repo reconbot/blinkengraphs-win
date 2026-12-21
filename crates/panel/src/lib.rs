@@ -10,7 +10,7 @@ use egui_plot::{Line, Plot, PlotPoints};
 use history::{GraphPoint as Point, History, Key, State};
 use model::{Link, LinkId, Metric, Probe, ProcessRow, Scheme, Section, Series, Unit};
 use theme::{accent, card, card_edged, severity_color};
-use verdict::{Finding, Severity, bytes};
+use verdict::{Finding, Severity, bytes, path};
 
 pub struct View<'a> {
     pub history: &'a History,
@@ -426,7 +426,7 @@ impl Panel {
     /// Each block opens its details on System or Network (ADR 0046).
     fn overview(&mut self, ui: &mut Ui, view: &View, config: &Config) {
         let mut cards = self.now_row(ui, view, config);
-        if let Some(r) = path_card(ui, view, config) {
+        if let Some(r) = path_card(ui, view, config, true) {
             cards.push((Section::Latency, r));
             ui.add_space(8.0);
         }
@@ -1148,22 +1148,8 @@ fn probe_summary(view: &View, config: &Config, p: &Probe) -> history::Summary {
         .aggregate(p, view.now, v.window_secs, v.aggregate)
 }
 
-fn loss_color(loss: f32) -> Color32 {
-    match loss_severity(loss) {
-        Severity::Crit => theme::crit(),
-        Severity::Warn => theme::warn(),
-        Severity::Ok => theme::ok(),
-    }
-}
-
 fn loss_severity(loss: f32) -> Severity {
-    if loss >= 0.2 {
-        Severity::Crit
-    } else if loss > 0.0 {
-        Severity::Warn
-    } else {
-        Severity::Ok
-    }
+    path::severity(loss)
 }
 
 /// One stop on the path.
@@ -1175,58 +1161,45 @@ struct Stop {
 
 /// The path out, as PingPlotter's trace graph reads it, in one line: this PC, the Gateway,
 /// the first hop past the home network, and the target, each with its latency and loss, so
-/// where loss starts shows where the fault is. `None` without a target Probe.
-fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
+/// where loss starts shows where the fault is (spec rules/path.md). `None` without a target Probe.
+fn path_card(ui: &mut Ui, view: &View, config: &Config, opens: bool) -> Option<egui::Rect> {
     let target = target_probe(view.history, config)?;
     let link = followed_link(view);
     let rtt = |v: Option<f32>| v.map(|r| model::rtt_text(r as f64)).unwrap_or("—".into());
-    let stat = |st: history::Summary| format!("{}  {:.0}%", rtt(st.value), st.loss * 100.0);
-    let mut stops = vec![Stop {
-        name: "This PC".into(),
-        detail: link.map(|l| l.alias.clone()).unwrap_or_default(),
-        color: theme::ok(),
-    }];
+    let stat = |st: history::Summary| path::Stat {
+        rtt_ms: st.value,
+        loss: st.loss,
+    };
     let gateway = view
         .history
         .probes()
         .into_iter()
-        .find(|p| p.target == model::Target::Gateway);
-    if let Some(g) = gateway {
-        let st = probe_summary(view, config, &g);
-        stops.push(Stop {
-            name: "Gateway".into(),
-            detail: stat(st),
-            color: loss_color(st.loss),
-        });
-    }
-    let t = probe_summary(view, config, &target);
-    if let Some(hop) = config
+        .find(|p| p.target == model::Target::Gateway)
+        .map(|g| stat(probe_summary(view, config, &g)));
+    let hops: Option<Vec<path::Hop>> = config
         .traces()
         .first()
-        .and_then(|(trace, _)| isp_hop(view.history.hops(trace), t.loss > 0.0))
-    {
-        // Loss at a middle hop that the target doesn't share is the router rate-limiting
-        // replies to traces, not loss on the path (RFC 4443 §2.4(f) allows it).
-        let lost = hop.loss > 0.0 && t.loss > 0.0;
-        stops.push(Stop {
-            name: "ISP".into(),
-            detail: format!(
-                "{}  {:.0}%",
-                rtt(hop.avg_ms),
-                if lost { hop.loss * 100.0 } else { 0.0 }
-            ),
-            color: if lost {
-                loss_color(hop.loss)
-            } else {
-                theme::ok()
-            },
-        });
-    }
-    stops.push(Stop {
-        name: config.probe_name(&target),
-        detail: stat(t),
-        color: loss_color(t.loss),
-    });
+        .map(|(trace, _)| view.history.hops(trace).iter().map(path_hop).collect());
+    let stops: Vec<Stop> = path::stops(
+        gateway,
+        stat(probe_summary(view, config, &target)),
+        hops.as_deref(),
+    )
+    .into_iter()
+    .map(|s| Stop {
+        name: match s.kind {
+            path::Kind::Device => "This PC".into(),
+            path::Kind::Gateway => "Gateway".into(),
+            path::Kind::Isp => "ISP".into(),
+            path::Kind::Target => config.probe_name(&target),
+        },
+        detail: match s.stat {
+            Some(st) => format!("{}  {:.0}%", rtt(st.rtt_ms), st.loss * 100.0),
+            None => link.map(|l| l.alias.clone()).unwrap_or_default(),
+        },
+        color: severity_color(s.severity),
+    })
+    .collect();
     Some(card(ui, Section::Latency, |ui| {
         card_header(
             ui,
@@ -1234,7 +1207,7 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
                 .color(accent(Section::Latency))
                 .strong(),
             None,
-            true,
+            opens,
         );
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 12.0), egui::Sense::hover());
@@ -1265,29 +1238,13 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
     }))
 }
 
-/// The first hop past the home network: the first with a public address, or a CGNAT one,
-/// which the ISP runs.
-/// While the target is losing, the first hop from there on, short of the target, that loses
-/// too: the ISP stop shows where the loss starts, as the Verdict's "ISP problem" says, rather
-/// than a clean edge router ahead of it.
-fn isp_hop(hops: Vec<history::Hop>, target_lossy: bool) -> Option<history::Hop> {
-    use std::net::IpAddr;
-    let first = hops.iter().position(|h| match h.addr {
-        Some(IpAddr::V4(a)) => !(a.is_private() || a.is_link_local() || a.is_loopback()),
-        Some(IpAddr::V6(a)) => {
-            !(a.is_unique_local() || a.is_unicast_link_local() || a.is_loopback())
-        }
-        None => false,
-    })?;
-    let lossy = target_lossy
-        .then(|| {
-            hops[first..hops.len() - 1]
-                .iter()
-                .find(|h| h.loss > 0.0)
-                .cloned()
-        })
-        .flatten();
-    lossy.or_else(|| hops.get(first).cloned())
+fn path_hop(h: &history::Hop) -> path::Hop {
+    path::Hop {
+        ttl: h.ttl,
+        addr: h.addr,
+        loss: h.loss,
+        avg_ms: h.avg_ms,
+    }
 }
 
 fn followed_link<'a>(view: &View<'a>) -> Option<&'a Link> {
@@ -3148,42 +3105,6 @@ mod tests {
         assert_eq!(size(1.6e9), "1.6 GB");
         assert_eq!(size(267e6), "267 MB");
         assert_eq!(size(12.4e6), "12.4 MB");
-    }
-
-    #[test]
-    fn the_path_s_isp_stop_is_the_first_hop_past_the_home_network() {
-        let hop = |ttl: u8, addr: &str| history::Hop {
-            ttl,
-            addr: addr.parse().ok(),
-            sent: 10,
-            loss: 0.0,
-            last_ms: Some(1.0),
-            best_ms: Some(1.0),
-            avg_ms: Some(1.0),
-            worst_ms: Some(1.0),
-        };
-        let hops = vec![
-            hop(1, "192.168.1.1"),
-            hop(2, ""),
-            hop(3, "100.64.0.1"),
-            hop(4, "203.0.113.9"),
-        ];
-        assert_eq!(
-            isp_hop(hops.clone(), false).map(|h| h.ttl),
-            Some(3),
-            "CGNAT is the ISP's"
-        );
-        assert!(isp_hop(vec![hop(1, "10.0.0.1"), hop(2, "fd00::1")], true).is_none());
-        let mut lossy = hops;
-        lossy.push(hop(5, "1.1.1.1"));
-        lossy[3].loss = 0.15;
-        lossy[4].loss = 0.2;
-        assert_eq!(
-            isp_hop(lossy.clone(), true).map(|h| h.ttl),
-            Some(4),
-            "where the loss starts"
-        );
-        assert_eq!(isp_hop(lossy, false).map(|h| h.ttl), Some(3));
     }
 
     #[test]

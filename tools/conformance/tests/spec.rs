@@ -1167,3 +1167,62 @@ fn records() {
         }
     }
 }
+
+#[test]
+fn path() {
+    use verdict::path;
+    let stat = |v: &Value| path::Stat {
+        rtt_ms: v["rtt_ms"].as_f64().map(|r| r as f32),
+        loss: v["loss"].as_f64().unwrap() as f32,
+    };
+    let kind = |k: path::Kind| match k {
+        path::Kind::Device => "device",
+        path::Kind::Gateway => "gateway",
+        path::Kind::Isp => "isp",
+        path::Kind::Target => "target",
+    };
+    let severity = |s: verdict::Severity| match s {
+        verdict::Severity::Ok => "ok",
+        verdict::Severity::Warn => "warn",
+        verdict::Severity::Crit => "crit",
+    };
+    for (name, v) in vectors("path") {
+        let hops: Option<Vec<path::Hop>> = v["hops"].as_array().map(|hs| {
+            hs.iter()
+                .map(|h| path::Hop {
+                    ttl: h["ttl"].as_u64().unwrap() as u8,
+                    addr: h["addr"].as_str().map(|a| a.parse().unwrap()),
+                    loss: h["loss"].as_f64().unwrap() as f32,
+                    avg_ms: h["avg_ms"].as_f64().map(|r| r as f32),
+                })
+                .collect()
+        });
+        let gateway = (!v["gateway"].is_null()).then(|| stat(&v["gateway"]));
+        let got = path::stops(gateway, stat(&v["target"]), hops.as_deref());
+        let want = v["expected"].as_array().unwrap();
+        assert_eq!(got.len(), want.len(), "path/{name} stops");
+        for (g, w) in got.iter().zip(want) {
+            let label = format!("path/{name} {}", w["stop"]);
+            assert_eq!(kind(g.kind), w["stop"], "{label}");
+            assert_eq!(severity(g.severity), w["severity"], "{label} severity");
+            assert_eq!(
+                g.hop.map(|h| h.ttl as u64),
+                w["ttl"].as_u64(),
+                "{label} ttl"
+            );
+            let close = |a: Option<f32>, b: Option<f64>| match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => (a as f64 - b).abs() <= 0.01,
+                _ => false,
+            };
+            assert!(
+                close(g.stat.and_then(|s| s.rtt_ms), w["rtt_ms"].as_f64()),
+                "{label} rtt"
+            );
+            assert!(
+                close(g.stat.map(|s| s.loss), w["loss"].as_f64()),
+                "{label} loss"
+            );
+        }
+    }
+}
