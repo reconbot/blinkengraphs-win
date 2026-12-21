@@ -1,5 +1,17 @@
 # Changelog
 
+## [8.3.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.2.0...v8.3.0) (2026-12-21)
+
+
+### Features
+
+* the Path follows the spec and shows in the Network View (spec 13.5.0) ([#138](https://github.com/reconbot/blinkengraphs-win/issues/138)) ([c797033](https://github.com/reconbot/blinkengraphs-win/commit/c7970334ae4bc7dadb526b04975c8dc530df08ac))
+
+
+### Bug Fixes
+
+* **panel:** the range picker sits under the rule walk, and no second goes unsampled ([#140](https://github.com/reconbot/blinkengraphs-win/issues/140)) ([c777615](https://github.com/reconbot/blinkengraphs-win/commit/c777615142813a33e23e1192462ee16d37675701))
+
 ## [8.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.1.0...v8.2.0) (2026-12-20)
 
 
