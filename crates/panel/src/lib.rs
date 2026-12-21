@@ -265,6 +265,7 @@ impl Panel {
                 let tab = self.tab;
                 let out = scroll.show(ui, |ui| {
                     self.walk(ui, view);
+                    self.graph_picker(ui, view);
                     self.tab_content(ui, view, config, &mut actions)
                 });
                 // A click on a card switches the tab mid-frame; that height belongs to the old one.
@@ -405,20 +406,26 @@ impl Panel {
         if let Some(e) = view.config_error {
             ui.colored_label(theme::warn(), format!("Config not loaded: {e}"));
         }
-        if self.tab != Tab::Settings {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                for r in Range::ALL {
-                    ui.selectable_value(&mut self.range, r, r.label());
-                }
-                // Links carry the network's graphs, not the machine's.
-                if self.tab != Tab::System {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.link_picker(ui, view)
-                    });
-                }
-            });
+    }
+
+    /// The graphs' range and Link, under the open rule walk and over the graphs they set, so
+    /// they don't read as part of the Verdict; the walk's sparklines keep the stats window.
+    fn graph_picker(&mut self, ui: &mut Ui, view: &View) {
+        if self.tab == Tab::Settings {
+            return;
         }
+        ui.horizontal(|ui| {
+            for r in Range::ALL {
+                ui.selectable_value(&mut self.range, r, r.label());
+            }
+            // Links carry the network's graphs, not the machine's.
+            if self.tab != Tab::System {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.link_picker(ui, view)
+                });
+            }
+        });
+        ui.add_space(6.0);
     }
 
     /// The Verdict's evidence: every Section's reading in one row, the path out to the
@@ -1757,9 +1764,12 @@ fn banner_frame(color: Color32) -> egui::Frame {
 fn rule_walk(ui: &mut Ui, view: &View) -> Option<Vec<verdict::Source>> {
     use verdict::Outcome;
     ui.label(
-        RichText::new("The rules in the order the Verdict checks them:")
-            .small()
-            .weak(),
+        RichText::new(format!(
+            "The rules in the order the Verdict checks them, over the last {} s:",
+            view.history.window_s()
+        ))
+        .small()
+        .weak(),
     );
     let mut go = None;
     for (i, s) in view.walk.iter().enumerate() {
@@ -1848,7 +1858,8 @@ fn walk_spark(ui: &mut Ui, view: &View, reads: &[verdict::Source], line: Color32
                 h.by_second(&Key::Probe(h.followed().cloned(), p.clone()), end, n),
                 None,
             ),
-            Source::Metric(m) => (h.by_second(&Key::Metric(*m), view.now, n), Some(*m)),
+            // On the Probes' time axis, so a row's spike lines up with the rows above it.
+            Source::Metric(m) => (h.by_second(&Key::Metric(*m), end, n), Some(*m)),
         })
         .collect();
     let latency_top = rows
