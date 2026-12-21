@@ -47,6 +47,8 @@ impl NetworkView {
                             actions.push(Action::SignIn);
                         }
                         connection_card(ui, view);
+                        ui.add_space(8.0);
+                        path_card(ui, view, config, false);
                         self.networks(ui, view);
                         self.latency(ui, view, config);
                         self.probes(ui, view, config);
