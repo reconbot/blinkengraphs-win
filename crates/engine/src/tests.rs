@@ -119,6 +119,27 @@ fn nothing_happens_before_the_next_sample_is_due() {
 }
 
 #[test]
+fn a_late_timer_still_files_a_sample_under_every_second() {
+    let mut m = monitor(Fake::default(), false);
+    let t0 = Instant::now();
+    m.tick(t0, WALL);
+    // Windows' default timer wakes up to 15.6 ms late.
+    let late = Duration::from_millis(16);
+    for _ in 0..120 {
+        let t = m.next_sample + late;
+        m.tick(t, WALL + (t - t0).as_secs_f64());
+    }
+    let s = m.shared.lock().unwrap();
+    let cpu = history::Key::Metric(Metric::CpuBusy);
+    assert!(
+        s.history
+            .by_second(&cpu, AT + 120, 121)
+            .iter()
+            .all(Option::is_some)
+    );
+}
+
+#[test]
 fn processes_are_read_only_while_the_panel_is_open() {
     let fake = Fake::default();
     let reads = fake.process_reads.clone();

@@ -234,6 +234,15 @@ fn sample_every(c: &Config) -> Duration {
         .max(Duration::from_millis(MIN_INTERVAL_MS))
 }
 
+/// From `wall` to the next whole multiple of `every`. A Sample is filed under its whole second,
+/// so each is due on the second: one due `every` after the last drifts late by the timer's lag,
+/// and on Windows' 15.6 ms timer files no Sample under a second about once a minute, a gap in
+/// every Metric's graph.
+fn until_next(wall: f64, every: Duration) -> Duration {
+    let e = every.as_secs_f64();
+    Duration::from_secs_f64(e - wall.rem_euclid(e))
+}
+
 /// Each running Probe's interval, which sets its stats window (spec `rules/probe-stats.md`).
 fn intervals(c: &Config) -> HashMap<Probe, f64> {
     c.scheduled()
@@ -352,6 +361,9 @@ fn run<S: Sensors>(m: &mut Monitor<S>, commands: Receiver<Command>, wake: impl F
         let timeout = m
             .next_sample
             .saturating_duration_since(Instant::now())
+            // Past the second, not on it: the wall clock is read a moment after the Instant
+            // that set the due time.
+            .saturating_add(Duration::from_millis(2))
             .min(Duration::from_millis(250));
         match commands.recv_timeout(timeout) {
             Ok(Command::Shutdown(done)) => {
@@ -688,7 +700,7 @@ impl<S: Sensors> Monitor<S> {
             return false;
         }
         let every = |ms: u64| Duration::from_millis(ms.max(MIN_INTERVAL_MS));
-        self.next_sample = now + sample_every(&self.config);
+        self.next_sample = now + until_next(wall, sample_every(&self.config));
 
         let rest = self.config.pause_when_idle && (self.idle)();
         if rest != self.resting {
