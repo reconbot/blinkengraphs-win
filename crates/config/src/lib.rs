@@ -336,14 +336,16 @@ impl Row {
         }
     }
 
-    /// The series the Panel draws.
+    /// The series the Panel draws. No graph draws `cores` (spec `rules/probe.md`).
     pub fn graph(&self) -> Vec<Series> {
         let all = Series::of(&self.url.scheme);
         let default = match self.url.scheme {
             Scheme::Dns { .. } | Scheme::Public => vec![],
             _ => all,
         };
-        self.series(&self.options.graph, default)
+        let mut v = self.series(&self.options.graph, default);
+        v.retain(|s| *s != Series::Cores);
+        v
     }
 
     /// The series its Section's Meter draws.
@@ -932,6 +934,15 @@ mod tests {
         let mut r = Row::new("cpu://".parse().unwrap());
         r.options.meter = Some(vec!["kernel".into(), "busy".into(), "run_queue".into()]);
         assert_eq!(r.meter(), vec![Series::Metric(model::Metric::CpuBusy)]);
+    }
+
+    #[test]
+    fn cores_is_on_the_cpu_meter_by_default_and_never_graphed() {
+        let mut r = Row::new("cpu://".parse().unwrap());
+        assert!(r.meter().contains(&Series::Cores));
+        assert!(!r.graph().contains(&Series::Cores));
+        r.options.graph = Some(vec!["cores".into(), "busy".into()]);
+        assert_eq!(r.graph(), vec![Series::Metric(model::Metric::CpuBusy)]);
     }
 
     fn url(s: &str) -> Probe {

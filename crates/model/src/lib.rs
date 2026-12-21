@@ -268,13 +268,15 @@ impl Aggregate {
 }
 
 /// One series a Probe yields, named in its `graph` and `meter` options (spec `rules/probe.md`,
-/// Options): a local Probe's Metric, or a network Probe's latency or loss.
+/// Options): a local Probe's Metric, `cores`, or a network Probe's latency or loss.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Series {
     Latency,
     Loss,
     Metric(Metric),
+    /// Each logical CPU's busy share, newest Round only: a Meter series History doesn't keep.
+    Cores,
 }
 
 impl Series {
@@ -283,6 +285,7 @@ impl Series {
             Series::Metric(m) => m.label(),
             Series::Latency => "Latency",
             Series::Loss => "Loss",
+            Series::Cores => "Per core",
         }
     }
 
@@ -291,6 +294,7 @@ impl Series {
             Series::Metric(m) => m.series(),
             Series::Latency => "latency",
             Series::Loss => "loss",
+            Series::Cores => "cores",
         }
     }
 
@@ -311,7 +315,11 @@ impl Series {
                 .collect()
         };
         match scheme {
-            Scheme::Cpu => metrics(Section::Cpu),
+            Scheme::Cpu => {
+                let mut v: Vec<Series> = metrics(Section::Cpu);
+                v.push(Series::Cores);
+                v
+            }
             Scheme::Memory => metrics(Section::Memory),
             Scheme::Disk => metrics(Section::Disk),
             Scheme::Net => metrics(Section::Network),
@@ -330,6 +338,7 @@ impl From<Series> for String {
     fn from(s: Series) -> String {
         match s {
             Series::Metric(m) => format!("{}#{}", m.url(), m.series()),
+            Series::Cores => "cpu://#cores".into(),
             other => other.name().into(),
         }
     }
@@ -341,6 +350,7 @@ impl TryFrom<String> for Series {
         match s.as_str() {
             "latency" => Ok(Series::Latency),
             "loss" => Ok(Series::Loss),
+            "cores" | "cpu://#cores" => Ok(Series::Cores),
             _ => Metric::ALL
                 .into_iter()
                 .find(|m| format!("{}#{}", m.url(), m.series()) == s || m.series() == s)

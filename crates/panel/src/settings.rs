@@ -710,6 +710,8 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
                             ui.label(format!("{prefix}{}", s.label()));
                         }
                         1 => series_toggle(ui, r, s, true),
+                        // A Meter-only series (spec `rules/probe.md`).
+                        _ if s == Series::Cores => {}
                         _ => series_toggle(ui, r, s, false),
                     });
                 });
