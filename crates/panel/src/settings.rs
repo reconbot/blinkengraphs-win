@@ -703,15 +703,17 @@ fn monitor(ui: &mut Ui, config: &mut Config, section: Section) {
                 }
                 _ => format!("{} ", r.label()),
             };
-            for s in Series::of(&r.url.scheme) {
+            // `cores` is always on the CPU Meter and never graphed, so it has no row.
+            for s in Series::of(&r.url.scheme)
+                .into_iter()
+                .filter(|s| *s != Series::Cores)
+            {
                 ui.push_id(("series", i), |ui| {
                     crate::table_cells(ui, &MONITOR_WIDTHS, i % 2 == 1, |c, ui| match c {
                         0 => {
                             ui.label(format!("{prefix}{}", s.label()));
                         }
                         1 => series_toggle(ui, r, s, true),
-                        // A Meter-only series (spec `rules/probe.md`).
-                        _ if s == Series::Cores => {}
                         _ => series_toggle(ui, r, s, false),
                     });
                 });

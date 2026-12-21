@@ -671,6 +671,10 @@ impl Panel {
             70.0,
             fmt,
             self.window(view),
+            match (section, s) {
+                (Section::Cpu, Some(s)) => &s.per_core,
+                _ => &[],
+            },
         );
         ui.horizontal_wrapped(|ui| {
             // An item moves whole to the next line rather than breaking inside.
@@ -687,11 +691,6 @@ impl Panel {
                 );
             }
         });
-        if section == Section::Cpu
-            && let Some(s) = s
-        {
-            cores(ui, &s.per_core);
-        }
     }
 
     fn latency_card(&self, ui: &mut Ui, view: &View, config: &Config, all: bool, shown: &[Series]) {
@@ -1128,25 +1127,32 @@ fn tile(ui: &mut Ui, t: &Tile, w: Window) {
     }
 }
 
-/// [`core_bars`] faded to sit behind a line: no track, each bar at a third of its color with a
-/// full-color 1 px cap so its height still reads.
+/// One bar per logical CPU, faded to sit behind a line: each at a third of its load color with
+/// a full-color 1 px cap so its height still reads.
 fn core_bars_muted(ui: &Ui, rect: egui::Rect, per_core: &[f32]) {
+    ui.painter_at(rect)
+        .extend(muted_core_shapes(rect, per_core));
+}
+
+fn muted_core_shapes(rect: egui::Rect, per_core: &[f32]) -> Vec<egui::Shape> {
     let w = rect.width() / per_core.len().max(1) as f32;
-    let gap = if w >= 4.0 { 1.0 } else { 0.0 };
-    let p = ui.painter_at(rect);
+    let gap = if w >= 4.0 {
+        (w * 0.15).clamp(1.0, 3.0)
+    } else {
+        0.0
+    };
+    let mut out = Vec::new();
     for (i, v) in per_core.iter().enumerate() {
         let share = (v / 100.0).clamp(0.0, 1.0);
         let x = rect.left() + i as f32 * w;
         let top = rect.bottom() - (rect.height() * share).max(1.0);
         let bar = egui::Rect::from_x_y_ranges(x..=x + w - gap, top..=rect.bottom());
         let c = theme::level(Section::Cpu, share);
-        p.rect_filled(bar, 0.0, c.gamma_multiply(0.35));
-        p.rect_filled(
-            egui::Rect::from_x_y_ranges(bar.x_range(), top..=top + 1.0),
-            0.0,
-            c,
-        );
+        out.push(egui::Shape::rect_filled(bar, 0.0, c.gamma_multiply(0.35)));
+        let cap = egui::Rect::from_x_y_ranges(bar.x_range(), top..=top + 1.0);
+        out.push(egui::Shape::rect_filled(cap, 0.0, c));
     }
+    out
 }
 
 /// A Section's name as its tile shows it: the Meter's names, which fit a fifth of the Panel.
@@ -1975,42 +1981,6 @@ fn dot(ui: &mut Ui, color: Color32, r: f32) {
     ui.painter().circle_filled(rect.center(), r, color);
 }
 
-fn cores(ui: &mut Ui, per_core: &[f32]) {
-    ui.label(RichText::new("Cores").small().weak());
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 28.0), egui::Sense::hover());
-    let w = core_bars(ui, rect, per_core);
-    if let Some(pos) = resp.hover_pos() {
-        let i = (((pos.x - rect.left()) / w) as usize).min(per_core.len().saturating_sub(1));
-        if let Some(v) = per_core.get(i) {
-            resp.on_hover_text_at_pointer(format!("Core {i}: {v:.0}%"));
-        }
-    }
-}
-
-/// One bar per logical CPU filling `rect` from the bottom by its busy %, over a faint track,
-/// as the CPU Meter draws them. Returns each core's slot width.
-fn core_bars(ui: &Ui, rect: egui::Rect, per_core: &[f32]) -> f32 {
-    let w = rect.width() / per_core.len().max(1) as f32;
-    let gap = if w >= 4.0 {
-        (w * 0.2).clamp(1.0, 3.0)
-    } else {
-        0.0
-    };
-    let p = ui.painter_at(rect);
-    for (i, v) in per_core.iter().enumerate() {
-        let share = (v / 100.0).clamp(0.0, 1.0);
-        let x = rect.left() + i as f32 * w;
-        let slot = egui::Rect::from_x_y_ranges(x..=x + w - gap, rect.y_range());
-        let c = theme::level(Section::Cpu, share);
-        p.rect_filled(slot, 1.0, c.gamma_multiply(0.15));
-        let mut bar = slot;
-        bar.set_top(rect.bottom() - (rect.height() * share).max(1.0));
-        p.rect_filled(bar, 1.0, c);
-    }
-    w
-}
-
 fn processes(ui: &mut Ui, rows: &[ProcessRow], sort: &mut ProcessSort) {
     egui::Frame::new()
         .fill(theme::card_fill())
@@ -2412,6 +2382,7 @@ fn states<'a>(pu: &mut egui_plot::PlotUi, w: Window, series: impl Iterator<Item 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sparkplot(
     ui: &mut Ui,
     id: &str,
@@ -2420,7 +2391,20 @@ fn sparkplot(
     height: f32,
     fmt: impl Fn(f64) -> String + Clone + 'static,
     w: Window,
+    cores: &[f32],
 ) {
+    // Each core now, muted, under the lines (a slot reserved before the plot paints), and the
+    // lines in the text color over a card-colored halo, as the Overview's CPU tile draws them.
+    let under = ui.painter().add(egui::Shape::Noop);
+    let overlay = !cores.is_empty();
+    let series: Vec<_> = if overlay {
+        series
+            .into_iter()
+            .map(|(n, _, st, p)| (n, theme::text(), st, p))
+            .collect()
+    } else {
+        series
+    };
     let axis = fmt.clone();
     let mut plot = base_plot(id, height, w)
         .include_y(0.0)
@@ -2433,13 +2417,30 @@ fn sparkplot(
         states(pu, w, series.iter().map(|s| s.3.as_slice()));
         aggregate_tag(pu, w, data_top(series.iter().map(|s| s.3.as_slice()), max));
         for (name, color, stroke, pts) in &series {
-            for l in to_lines(name, *color, pts, true, *stroke, w) {
+            if overlay {
+                for l in to_lines(name, *color, pts, false, palette::Stroke::Solid, w) {
+                    pu.line(l.color(theme::card_fill()).width(4.0).allow_hover(false));
+                }
+            }
+            for l in to_lines(name, *color, pts, !overlay, *stroke, w) {
                 pu.line(l);
             }
         }
         hover_marker(pu, w, series.iter().map(|s| (s.1, s.3.as_slice())));
         pu.pointer_coordinate().map(|p| p.x)
     });
+    if overlay {
+        let t = &shown.transform;
+        let floor = t
+            .position_from_point(&egui_plot::PlotPoint::new(0.0, 0.0))
+            .y;
+        let full = t
+            .position_from_point(&egui_plot::PlotPoint::new(0.0, 100.0))
+            .y;
+        let x = t.frame().x_range();
+        let rect = egui::Rect::from_x_y_ranges(x, full..=floor);
+        ui.painter().set(under, muted_core_shapes(rect, cores));
+    }
     let lines: Vec<_> = series
         .iter()
         .map(|(n, c, _, p)| (n.to_string(), *c, p.as_slice()))
