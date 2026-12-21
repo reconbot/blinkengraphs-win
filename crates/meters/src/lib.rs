@@ -47,6 +47,7 @@ enum Data {
     Duplex(Vec<f32>, Vec<f32>),
     Latency(Vec<Option<f32>>),
     Loss(Vec<bool>),
+    Cores(Vec<f32>),
 }
 
 impl Data {
@@ -56,6 +57,7 @@ impl Data {
             Data::Duplex(down, up) => Meter::Duplex { down, up },
             Data::Latency(v) => Meter::Latency(v),
             Data::Loss(v) => Meter::Loss(v),
+            Data::Cores(v) => Meter::Cores(v),
         }
     }
 }
@@ -84,6 +86,15 @@ fn series(section: Section, h: &History, shown: &Shown, n: usize, now: u64) -> D
                     _ => Some(0.0),
                 })
                 .collect(),
+        );
+    }
+    if section == Section::Cpu && has(shown, Series::Cores) {
+        // The newest Sample only; a Pause or a stale Sample draws empty, as the graph would.
+        let fresh = h.last_sample().filter(|s| s.at + 2 >= now);
+        return Data::Cores(
+            fresh
+                .map(|s| s.per_core.iter().map(|v| v / 100.0).collect())
+                .unwrap_or_default(),
         );
     }
     let seconds = |m: Metric| -> Vec<Option<f32>> {
@@ -179,7 +190,10 @@ fn value_text(section: Section, h: &History, config: &Config, shown: &Shown, now
             (true, Some(r)) => model::rtt_text(r as f64),
         };
     }
-    let metrics = metrics(shown);
+    let mut metrics = metrics(shown);
+    if section == Section::Cpu && metrics.is_empty() && has(shown, Series::Cores) {
+        metrics.push(Metric::CpuBusy);
+    }
     if metrics.contains(&Metric::NetDown) && metrics.contains(&Metric::NetUp) {
         return format!(
             "{}/s",
@@ -520,6 +534,26 @@ mod tests {
             corner(&Config::default()) < 0x20,
             "a matching taskbar keeps its tint"
         );
+    }
+
+    #[test]
+    fn the_cpu_meter_draws_a_bar_per_core_by_default() {
+        let mut h = History::open(None, Config::default().history_limits());
+        let at = 1_800_000_000;
+        fixtures::populate(&mut h, &fixtures::all().remove(2), at);
+        let c = Config::default();
+        let shown = shown_or_default(&c, Section::Cpu);
+        let Data::Cores(cores) = series(Section::Cpu, &h, &shown, 60, at) else {
+            panic!("not a Cores Meter");
+        };
+        assert_eq!(cores.len(), h.last_sample().unwrap().per_core.len());
+        let busy = vec![("cpu://".parse().unwrap(), Series::Metric(Metric::CpuBusy))];
+        assert!(matches!(
+            series(Section::Cpu, &h, &busy, 60, at),
+            Data::Level(_)
+        ));
+        let cores_only = vec![("cpu://".parse().unwrap(), Series::Cores)];
+        assert!(value_text(Section::Cpu, &h, &c, &cores_only, at).ends_with('%'));
     }
 
     #[test]

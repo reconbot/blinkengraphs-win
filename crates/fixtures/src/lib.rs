@@ -104,6 +104,13 @@ impl Lcg {
 const LINK_BPS: f64 = 12.5e6;
 const RTT_SCALE_MS: f32 = 120.0;
 
+/// Eight cores spread around a total busy share, both 0..=1.
+pub fn per_core(cpu: f32) -> Vec<f32> {
+    (0..8)
+        .map(|c| (cpu * (0.6 + 0.1 * c as f32)).min(1.0))
+        .collect()
+}
+
 /// Fills `h` with `s` converted to real units, ending at `now`, plus probes and a hop trace.
 pub fn populate(h: &mut history::History, s: &Scenario, now: u64) {
     use model::{HopResult, Metric, Probe, ProbeResult, Sample};
@@ -114,9 +121,7 @@ pub fn populate(h: &mut history::History, s: &Scenario, now: u64) {
         let at = start + i as u64;
         let mut x = Sample {
             at,
-            per_core: (0..8)
-                .map(|c| (s.cpu[i] * 100.0 * (0.6 + 0.1 * c as f32)).min(100.0))
-                .collect(),
+            per_core: per_core(s.cpu[i]).iter().map(|c| c * 100.0).collect(),
             ..Default::default()
         };
         x.set(Metric::CpuBusy, s.cpu[i] as f64 * 100.0);

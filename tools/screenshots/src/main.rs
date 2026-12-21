@@ -45,11 +45,12 @@ fn meters(s: &Scenario, px: u32, taskbar: Taskbar) -> Vec<Image> {
     let pal = config::Config::default()
         .appearance
         .taskbar_palette(taskbar);
+    let cores = fixtures::per_core(s.cpu.last().copied().unwrap_or(0.0));
     Section::ALL
         .iter()
         .map(|&section| {
             let m = match section {
-                Section::Cpu => Meter::Level(&s.cpu),
+                Section::Cpu => Meter::Cores(&cores),
                 Section::Memory => Meter::Level(&s.memory),
                 Section::Disk => Meter::Level(&s.disk),
                 Section::Network => Meter::Duplex {

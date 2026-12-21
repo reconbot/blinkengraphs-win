@@ -21,6 +21,8 @@ pub enum Meter<'a> {
     Latency(&'a [Option<f32>]),
     /// `true` is a lost probe; replies draw nothing.
     Loss(&'a [bool]),
+    /// One bar per logical CPU, left to right, newest Round only.
+    Cores(&'a [f32]),
 }
 
 /// Colors the app icon by the Verdict's worst Finding.
@@ -90,8 +92,44 @@ pub fn meter(section: Section, meter: &Meter, px: u32, pal: &Palette) -> Image {
                 bar(&mut img, x, 0.0, h, c(pal.loss));
             }
         }
+        Meter::Cores(cores) => {
+            for (x, v) in columns(cores, px) {
+                bar(
+                    &mut img,
+                    x as f32,
+                    h * (1.0 - v),
+                    h,
+                    level_color(section, v, pal),
+                );
+            }
+        }
     }
     img
+}
+
+/// Each pixel column of a Cores Meter and the load it draws. Cores share the width evenly with
+/// a 1 px gap between bars where each gets 2 px or more; with more cores than columns, a
+/// column shows the busiest of the cores it covers, so one pinned core never averages away.
+fn columns(cores: &[f32], px: u32) -> Vec<(u32, f32)> {
+    let n = cores.len();
+    if n == 0 {
+        return vec![];
+    }
+    let px = px as usize;
+    let gap = px >= 2 * n;
+    (0..px)
+        .filter_map(|x| {
+            let lo = x * n / px;
+            let next = (x + 1) * n / px;
+            if gap && next > lo {
+                return None;
+            }
+            let v = cores[lo..next.max(lo + 1)]
+                .iter()
+                .fold(0.0f32, |a, b| a.max(*b));
+            Some((x as u32, v.clamp(0.0, 1.0)))
+        })
+        .collect()
 }
 
 /// Three bars in the CPU, MEM and NET colors, or all in the Verdict's color.
@@ -209,6 +247,40 @@ mod tests {
         assert_eq!(pixel(&img, 7, 15), [0xff, 0x5a, 0x5a, 0xff]);
         let plain = app_icon(16, &dark(), None);
         assert_eq!(pixel(&plain, 7, 15), [0x9c, 0xcc, 0x65, 0xff]);
+    }
+
+    #[test]
+    fn cores_draw_one_bar_each_with_gaps() {
+        let img = meter(
+            Section::Cpu,
+            &Meter::Cores(&[1.0, 0.0, 1.0, 0.0]),
+            16,
+            &dark(),
+        );
+        let lit = |x| pixel(&img, x, 0)[3] == 0xff;
+        // Four 4 px slots: three lit columns, then a gap.
+        assert_eq!(
+            (0..16).map(lit).collect::<Vec<_>>(),
+            [
+                true, true, true, false, false, false, false, false, true, true, true, false,
+                false, false, false, false
+            ]
+        );
+        assert_eq!(
+            pixel(&img, 0, 0),
+            [0xff, 0x5a, 0x5a, 0xff],
+            "a pinned core is red"
+        );
+        assert_eq!(pixel(&img, 3, 15)[3], 0, "no baseline in the gap");
+    }
+
+    #[test]
+    fn more_cores_than_columns_keeps_the_busiest() {
+        let mut cores = vec![0.0; 32];
+        cores[5] = 1.0;
+        let img = meter(Section::Cpu, &Meter::Cores(&cores), 16, &dark());
+        assert_eq!(pixel(&img, 2, 0)[3], 0xff);
+        assert_eq!((0..16).filter(|&x| pixel(&img, x, 0)[3] == 0xff).count(), 1);
     }
 
     #[test]
