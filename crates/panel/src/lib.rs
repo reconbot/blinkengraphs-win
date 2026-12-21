@@ -1103,14 +1103,12 @@ fn tile(ui: &mut Ui, t: &Tile, w: Window) {
     );
     // Keep the sparkline level with its neighbors' when the reading shrank.
     ui.add_space(shrunk);
-    let (mut rect, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
-    if !t.cores.is_empty() {
-        // History on the left, each core now on the right, as the System tab shows both.
-        let split = rect.left() + rect.width() * 0.55;
-        let bars = egui::Rect::from_min_max(egui::pos2(split + 4.0, rect.top()), rect.max);
-        core_bars(ui, bars, &t.cores);
-        rect.set_right(split);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    // Each core now, muted, behind the history line in the text color with a card-colored halo,
+    // so the line reads over any bar and neither relies on hue alone.
+    let overlay = !t.cores.is_empty();
+    if overlay {
+        core_bars_muted(ui, rect, &t.cores);
     }
     let top = t.max.unwrap_or_else(|| {
         t.lines
@@ -1121,7 +1119,33 @@ fn tile(ui: &mut Ui, t: &Tile, w: Window) {
     });
     let colors = [accent(t.section), theme::upload()];
     for (line, color) in t.lines.iter().zip(colors) {
-        spark(ui, rect, line, top, w, color);
+        if overlay {
+            spark_stroke(ui, rect, line, top, w, (4.0, theme::card_fill()));
+            spark_stroke(ui, rect, line, top, w, (1.5, theme::text()));
+        } else {
+            spark(ui, rect, line, top, w, color);
+        }
+    }
+}
+
+/// [`core_bars`] faded to sit behind a line: no track, each bar at a third of its color with a
+/// full-color 1 px cap so its height still reads.
+fn core_bars_muted(ui: &Ui, rect: egui::Rect, per_core: &[f32]) {
+    let w = rect.width() / per_core.len().max(1) as f32;
+    let gap = if w >= 4.0 { 1.0 } else { 0.0 };
+    let p = ui.painter_at(rect);
+    for (i, v) in per_core.iter().enumerate() {
+        let share = (v / 100.0).clamp(0.0, 1.0);
+        let x = rect.left() + i as f32 * w;
+        let top = rect.bottom() - (rect.height() * share).max(1.0);
+        let bar = egui::Rect::from_x_y_ranges(x..=x + w - gap, top..=rect.bottom());
+        let c = theme::level(Section::Cpu, share);
+        p.rect_filled(bar, 0.0, c.gamma_multiply(0.35));
+        p.rect_filled(
+            egui::Rect::from_x_y_ranges(bar.x_range(), top..=top + 1.0),
+            0.0,
+            c,
+        );
     }
 }
 
@@ -1136,6 +1160,17 @@ fn short_label(s: Section) -> &'static str {
 
 /// A line with no axes, the newest value at the right edge; a gap where nothing was recorded.
 fn spark(ui: &Ui, rect: egui::Rect, points: &[Point], top: f64, w: Window, color: Color32) {
+    spark_stroke(ui, rect, points, top, w, (1.5, color));
+}
+
+fn spark_stroke(
+    ui: &Ui,
+    rect: egui::Rect,
+    points: &[Point],
+    top: f64,
+    w: Window,
+    stroke: (f32, Color32),
+) {
     if top <= 0.0 || w.secs <= 0.0 {
         return;
     }
@@ -1150,11 +1185,11 @@ fn spark(ui: &Ui, rect: egui::Rect, points: &[Point], top: f64, w: Window, color
         match pt.value {
             Some(v) => run.push(at(pt, v)),
             None => {
-                p.add(egui::Shape::line(std::mem::take(&mut run), (1.5, color)));
+                p.add(egui::Shape::line(std::mem::take(&mut run), stroke));
             }
         }
     }
-    p.add(egui::Shape::line(run, (1.5, color)));
+    p.add(egui::Shape::line(run, stroke));
 }
 
 /// The Probe the path ends at and the PING tile reads: the first latency line that isn't the
