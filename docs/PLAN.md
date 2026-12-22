@@ -33,7 +33,7 @@ Budget: under 1% CPU and about 30 MB RAM when idle with the Panel closed. These 
 
 | Section | Metrics |
 |---|---|
-| CPU | ★ total %, ★ per-core bars (Meter only, spec `cores`), kernel share, processor queue length |
+| CPU | ★ total %, ★ per-core bars (always on the Meter, spec `cores`), kernel share, processor queue length |
 | Memory | ★ commit charge % (Memory Pressure), ★ paging in from disk, bytes/s (as color), physical in-use %, compressed |
 | Network | ★ download/upload throughput on the Followed Adapter (cube-root scale), errors/discards, per-adapter (Panel) |
 | Disk | ★ active time %, read/write MB/s, average response ms, queue length |
