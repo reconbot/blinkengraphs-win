@@ -192,6 +192,21 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         file,
         "Overview · hovering a graph marks the values its tooltip reads".into(),
     ));
+    let file = "panel-isp-loss-hops-hover.png".to_string();
+    let img = panel_image(
+        "isp-loss",
+        Tab::Network,
+        Range::Min1,
+        config::Config::default(),
+        1080.0,
+        2.0,
+        Pose::Hover(HOP_HOVER),
+    );
+    img.save(out.join(&file)).unwrap();
+    shots.push((
+        file,
+        "Network · hovering one hop's graph reads the same round on every hop".into(),
+    ));
     for name in ["isp-loss", "idle"] {
         let file = format!("network-{name}.png");
         network_image(name).save(out.join(&file)).unwrap();
@@ -293,7 +308,9 @@ enum Pose {
 
 /// A point over the Latency graph in the 460-wide Overview, in points.
 const HOVER_X: f32 = 270.0;
-const HOVER_Y: f32 = 625.0;
+const HOVER_Y: f32 = 440.0;
+/// A point over the second Hop's graph in the 460-wide Network tab, in points.
+const HOP_HOVER: egui::Pos2 = egui::pos2(118.0, 875.0);
 
 fn panel_image(
     name: &str,
@@ -328,7 +345,7 @@ fn panel_image(
     harness.run_steps(4);
     if let Pose::Hover(pos) = pose {
         harness.hover_at(pos);
-        harness.run_steps(2);
+        harness.run_steps(6);
     }
     let img = harness.render().expect("wgpu render");
     drop(harness);
