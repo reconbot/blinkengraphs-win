@@ -1,8 +1,5 @@
-mod network_view;
 mod settings;
 pub mod theme;
-
-pub use network_view::{NetworkView, report};
 
 use config::Config;
 use egui::{Align, Color32, Layout, RichText, Ui, vec2};
@@ -61,8 +58,6 @@ pub enum Action {
     StartupApps,
     /// Look up the Public Address again now.
     RefreshPublic,
-    /// Open the Network View in its own window (ADR 0047).
-    OpenNetwork,
     /// Open the Captive-portal member's URL in the browser, where the portal shows its
     /// sign-in page (spec `rules/verdict.md`, Captive Portal).
     SignIn,
@@ -166,8 +161,6 @@ pub struct Panel {
     graph_aggregate: model::Aggregate,
     /// One Link to graph, or every Link (`None`, the default: spec `rules/history.md`).
     pub link: Option<LinkId>,
-    /// The Network View's Compare networks: with no Link picked, one line per Link and Probe.
-    compare: bool,
     /// The Theme hovered in Settings this frame, which the taskbar draws too.
     pub previewing: Option<palette::Preset>,
     /// Stays open when another window takes focus; the pin in the corner toggles it.
@@ -208,7 +201,6 @@ impl Default for Panel {
             scroll_to_top: false,
             graph_aggregate: config::defaults::get().graph_aggregate,
             link: None,
-            compare: false,
             previewing: None,
             pinned: false,
             walk_open: false,
@@ -433,7 +425,7 @@ impl Panel {
     /// Each block opens its details on System or Network (ADR 0046).
     fn overview(&mut self, ui: &mut Ui, view: &View, config: &Config) {
         let mut cards = self.now_row(ui, view, config);
-        if let Some(r) = path_card(ui, view, config, true) {
+        if let Some(r) = path_card(ui, view, config) {
             cards.push((Section::Latency, r));
             ui.add_space(8.0);
         }
@@ -900,16 +892,6 @@ impl Panel {
     /// The network: every Probe's latency, throughput, Hop Traces and the Public Address.
     fn network(&self, ui: &mut Ui, view: &View, config: &Config, actions: &mut Vec<Action>) {
         let all = [Series::Latency, Series::Loss];
-        if ui
-            .button("Open the Network window")
-            .on_hover_text(
-                "Every Probe, the Networks and a copyable report, in a window that stays open",
-            )
-            .clicked()
-        {
-            actions.push(Action::OpenNetwork);
-        }
-        ui.add_space(8.0);
         card_edged(ui, Section::Latency, verdict_edge(view), |ui| {
             self.latency_card(ui, view, config, true, &all)
         });
@@ -956,15 +938,6 @@ impl Panel {
         let keys = self.latency_keys(view, config, all);
         let lines: Vec<LatencyLine> = match &self.link {
             Some(_) => keys
-                .into_iter()
-                .map(|(l, p)| LatencyLine {
-                    points: self.points(view, &[Key::Probe(l.clone(), p.clone())]),
-                    named: l.clone(),
-                    link: l,
-                    probe: p,
-                })
-                .collect(),
-            None if self.compare => keys
                 .into_iter()
                 .map(|(l, p)| LatencyLine {
                     points: self.points(view, &[Key::Probe(l.clone(), p.clone())]),
@@ -1226,7 +1199,7 @@ struct Stop {
 /// The path out, as PingPlotter's trace graph reads it, in one line: this PC, the Gateway,
 /// the first hop past the home network, and the target, each with its latency and loss, so
 /// where loss starts shows where the fault is (spec rules/path.md). `None` without a target Probe.
-fn path_card(ui: &mut Ui, view: &View, config: &Config, opens: bool) -> Option<egui::Rect> {
+fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
     let target = target_probe(view.history, config)?;
     let link = followed_link(view);
     let rtt = |v: Option<f32>| v.map(|r| model::rtt_text(r as f64)).unwrap_or("—".into());
@@ -1271,7 +1244,7 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config, opens: bool) -> Option<e
                 .color(accent(Section::Latency))
                 .strong(),
             None,
-            opens,
+            true,
         );
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), 12.0), egui::Sense::hover());
@@ -3041,8 +3014,8 @@ mod tests {
         assert!(!panel.focused_section(Section::Memory));
     }
 
-    /// The Panel's and the Network View's actions after clicking Sign in, if they show it.
-    fn sign_in_clicked(domain: verdict::FaultDomain) -> (Vec<Action>, Vec<Action>) {
+    /// The Panel's actions after clicking Sign in, if it shows it.
+    fn sign_in_clicked(domain: verdict::FaultDomain) -> Vec<Action> {
         let h = History::open(None, config::Config::default().history_limits());
         let findings = [Finding {
             rule: None,
@@ -3068,40 +3041,32 @@ mod tests {
             update_step: &update::Step::Idle,
             updates_managed: false,
         };
-        let run = |show: &mut dyn FnMut(&mut Ui) -> Vec<Action>| {
-            let actions = std::cell::RefCell::new(Vec::new());
-            let mut harness = egui_kittest::Harness::builder()
-                .with_size(vec2(460.0, 900.0))
-                .allow_missing_glyphs()
-                .with_accessibility_check(false)
-                .build_ui(|ui| actions.borrow_mut().extend(show(ui)));
-            harness.run_steps(2);
-            if let Some(link) = harness.query_by_label("Sign in") {
-                link.click();
-                harness.run_steps(2);
-            }
-            drop(harness);
-            actions.into_inner()
-        };
+        let actions = std::cell::RefCell::new(Vec::new());
         let mut config = config::Config::default();
         let mut panel = Panel::default();
-        let panel_actions = run(&mut |ui| panel.show(ui, &view(&h), &mut config));
-        let config = config::Config::default();
-        let mut network = NetworkView::default();
-        let network_actions = run(&mut |ui| network.show(ui, &view(&h), &config));
-        (panel_actions, network_actions)
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 900.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                actions
+                    .borrow_mut()
+                    .extend(panel.show(ui, &view(&h), &mut config))
+            });
+        harness.run_steps(2);
+        if let Some(link) = harness.query_by_label("Sign in") {
+            link.click();
+            harness.run_steps(2);
+        }
+        drop(harness);
+        actions.into_inner()
     }
 
     #[test]
-    fn a_captive_portal_finding_offers_sign_in_in_the_panel_and_the_network_view() {
-        let (panel, network) = sign_in_clicked(verdict::FaultDomain::CaptivePortal);
-        assert!(panel.contains(&Action::SignIn), "Panel: {panel:?}");
-        assert!(
-            network.contains(&Action::SignIn),
-            "Network View: {network:?}"
-        );
-        let (panel, network) = sign_in_clicked(verdict::FaultDomain::Isp);
-        assert!(!panel.contains(&Action::SignIn) && !network.contains(&Action::SignIn));
+    fn a_captive_portal_finding_offers_sign_in() {
+        let portal = sign_in_clicked(verdict::FaultDomain::CaptivePortal);
+        assert!(portal.contains(&Action::SignIn), "{portal:?}");
+        assert!(!sign_in_clicked(verdict::FaultDomain::Isp).contains(&Action::SignIn));
     }
 
     /// Settings → Updates alone, at `step` with `offer`, after clicking `click` if given.
