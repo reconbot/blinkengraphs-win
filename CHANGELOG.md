@@ -1,5 +1,14 @@
 # Changelog
 
+## [8.4.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.3.0...v8.4.0) (2026-12-22)
+
+
+### Features
+
+* a latency graph under each Hop ([#144](https://github.com/reconbot/blinkengraphs-win/issues/144)) ([c81bbcc](https://github.com/reconbot/blinkengraphs-win/commit/c81bbccba236aabc26250c689d803ab2eba1917b))
+* **meters:** the CPU Meter draws one bar per logical CPU ([#141](https://github.com/reconbot/blinkengraphs-win/issues/141)) ([883c933](https://github.com/reconbot/blinkengraphs-win/commit/883c9336b56f39996fc64c149e9b5f6cae4e34fc))
+* **panel:** per-core bars on the Overview and System tabs ([#143](https://github.com/reconbot/blinkengraphs-win/issues/143)) ([e4f3576](https://github.com/reconbot/blinkengraphs-win/commit/e4f357655c16c7a69d8b6b775f0ad3b57376159f))
+
 ## [8.3.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.2.0...v8.3.0) (2026-12-21)
 
 
