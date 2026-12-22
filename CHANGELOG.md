@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.5.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.4.0...v8.5.0) (2026-12-22)
+
+
+### Features
+
+* **panel:** the Panel is the only window ([#145](https://github.com/reconbot/blinkengraphs-win/issues/145)) ([2bdc1c4](https://github.com/reconbot/blinkengraphs-win/commit/2bdc1c4dc6a267f61fc06b4f63e40d64d6d33996))
+
 ## [8.4.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.3.0...v8.4.0) (2026-12-22)
 
 
