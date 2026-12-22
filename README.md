@@ -146,4 +146,4 @@ Screenshots are rendered by CI from demo data on every push to `main`.
 
 ## License
 
-MIT OR Apache-2.0
+[MIT](LICENSE). The vendored `crates/softpanel` keeps its own license, MIT or Apache-2.0.
