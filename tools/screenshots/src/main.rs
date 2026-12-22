@@ -207,16 +207,6 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         file,
         "Network · hovering one hop's graph reads the same round on every hop".into(),
     ));
-    for name in ["isp-loss", "idle"] {
-        let file = format!("network-{name}.png");
-        network_image(name).save(out.join(&file)).unwrap();
-        let caption = fixtures::all()
-            .into_iter()
-            .find(|s| s.name == name)
-            .unwrap()
-            .caption;
-        shots.push((file, format!("Network window · {caption}")));
-    }
     for mode in [config::Mode::Dark, config::Mode::Light] {
         shots.push(themes(out, mode));
     }
@@ -447,29 +437,6 @@ impl Scene {
             updates_managed: false,
         }
     }
-}
-
-/// The Network View window (ADR 0047) over a scenario, at a desktop window's size.
-fn network_image(name: &str) -> image::RgbaImage {
-    let config = config::Config::default();
-    let scene = Scene::new(name, &config);
-    let mut view = panel::NetworkView::default();
-    let mut themed = false;
-    let mut harness = egui_kittest::Harness::builder()
-        .with_size(egui::vec2(720.0, 1500.0))
-        .with_pixels_per_point(2.0)
-        .allow_missing_glyphs()
-        .with_accessibility_check(false)
-        .wgpu()
-        .build_ui(|ui| {
-            if !themed {
-                panel::theme::install(ui.ctx());
-                themed = true;
-            }
-            view.show(ui, &scene.view(), &config);
-        });
-    harness.run_steps(4);
-    harness.render().expect("wgpu render")
 }
 
 fn font_bytes() -> Option<Vec<u8>> {

@@ -5,7 +5,7 @@ use eframe::egui::{self, ViewportCommand};
 use engine::{Command, Engine};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use model::Section;
-use panel::{Action, NetworkView, Panel, Tab, View};
+use panel::{Action, Panel, Tab, View};
 use std::{
     path::PathBuf,
     str::FromStr,
@@ -167,9 +167,6 @@ pub(crate) struct App {
     path: PathBuf,
     error: Option<String>,
     panel: Panel,
-    /// The Network View, in its own window while `network_open` (ADR 0047).
-    network: NetworkView,
-    network_open: bool,
     icons: Vec<(Section, TrayIcon)>,
     menu: Vec<(MenuId, MenuAction)>,
     events: mpsc::Receiver<UiEvent>,
@@ -212,7 +209,6 @@ struct Updates {
 #[derive(Clone, Copy)]
 enum MenuAction {
     Open,
-    Network,
     Settings,
     Quit,
 }
@@ -279,7 +275,6 @@ impl App {
                 let m = Menu::new();
                 for (label, action) in [
                     ("Open", MenuAction::Open),
-                    ("Network", MenuAction::Network),
                     ("Settings", MenuAction::Settings),
                 ] {
                     let item = MenuItem::new(label, true, None);
@@ -307,8 +302,6 @@ impl App {
             path,
             error,
             panel: Panel::default(),
-            network: NetworkView::default(),
-            network_open: false,
             icons,
             menu,
             events,
@@ -600,7 +593,6 @@ impl App {
                     .map(|(_, a)| *a)
                 {
                     Some(MenuAction::Open) => self.show(ctx, None, Some(Tab::Overview)),
-                    Some(MenuAction::Network) => self.open_network(ctx),
                     Some(MenuAction::Settings) => self.show(ctx, None, Some(Tab::Settings)),
                     Some(MenuAction::Quit) => self.quit(),
                     None => {}
@@ -626,7 +618,6 @@ impl App {
             }
         }
         self.redraw_icons();
-        self.network_window(ctx);
         if self.visible {
             let focused = ctx.input(|i| i.viewport().focused);
             if focused == Some(false)
@@ -722,10 +713,6 @@ impl App {
                 }
                 Action::RefreshPublic => self.engine.send(Command::RefreshPublic),
                 Action::SignIn => sign_in(&self.config),
-                Action::OpenNetwork => {
-                    self.hide(ui.ctx());
-                    self.open_network(ui.ctx());
-                }
                 Action::StartupApps => {
                     let _ = std::process::Command::new("explorer")
                         .arg("ms-settings:startupapps")
@@ -743,69 +730,6 @@ impl App {
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hide(ui.ctx());
-        }
-    }
-
-    /// Opens the Network View window, or brings it forward. The software renderer draws one
-    /// window only, so there it opens the Panel's Network tab instead.
-    fn open_network(&mut self, ctx: &egui::Context) {
-        if ctx.embed_viewports() {
-            return self.show(ctx, None, Some(Tab::Network));
-        }
-        if self.network_open {
-            ctx.send_viewport_cmd_to(network_viewport(), ViewportCommand::Focus);
-        }
-        self.network_open = true;
-        ctx.request_repaint();
-    }
-
-    /// The Network View's own window: a normal one with a title bar and a taskbar button, which
-    /// stays until closed, unlike the Panel.
-    fn network_window(&mut self, ctx: &egui::Context) {
-        if !self.network_open {
-            return;
-        }
-        let builder = egui::ViewportBuilder::default()
-            .with_title("blinkengraphs · Network")
-            .with_inner_size([720.0, 900.0])
-            .with_min_inner_size([480.0, 400.0]);
-        let shared = self.engine.shared.clone();
-        let mut actions = Vec::new();
-        let mut closed = false;
-        ctx.show_viewport_immediate(network_viewport(), builder, |ui, _| {
-            let s = shared.lock().unwrap();
-            let view = View {
-                history: &s.history,
-                findings: &s.findings,
-                walk: &s.walk,
-                diagnostics_off: s.diagnostics_off,
-                processes: &s.processes,
-                episodes: &s.episodes,
-                adapters: &s.adapters,
-                links: &s.links,
-                public: s.public.as_ref(),
-                now: model::now(),
-                elevated: self.elevated,
-                config_error: self.error.as_deref(),
-                notice: None,
-                update: None,
-                update_step: &update::Step::Idle,
-                updates_managed: update::managed(),
-            };
-            actions = self.network.show(ui, &view, &self.config);
-            closed = ui.input(|i| i.viewport().close_requested());
-        });
-        for a in actions {
-            match a {
-                Action::RefreshPublic => self.engine.send(Command::RefreshPublic),
-                Action::SignIn => sign_in(&self.config),
-                _ => {}
-            }
-        }
-        if closed {
-            self.network_open = false;
-        } else {
-            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 
@@ -1415,10 +1339,6 @@ pub(crate) fn crash_log(msg: &str) {
 /// Each Link's interface name by NET_LUID, for an export's records.
 fn link_aliases(links: &[model::Link]) -> std::collections::HashMap<u64, String> {
     links.iter().map(|l| (l.id.luid, l.alias.clone())).collect()
-}
-
-fn network_viewport() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("network")
 }
 
 /// Opens the portal's sign-in page in the default browser (spec `rules/verdict.md`, Captive

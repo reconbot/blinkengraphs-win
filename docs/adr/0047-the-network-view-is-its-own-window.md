@@ -1,5 +1,7 @@
 # The Network View is its own window
 
+Superseded by [ADR 0048](0048-the-panel-is-the-only-window.md): the window is gone.
+
 The iOS app is a network tool only, and the owner wanted the same tool on the desktop: a window to sit in while diagnosing, not the Panel, which closes when it loses focus. Spec 13.3.0 names it the Network View and lays it out (`rules/network-view.md`); this app follows that layout.
 
 - **A normal window**, from the tray menu's Network item or the Panel's Network tab. It has a title bar and a taskbar button, can be resized, and stays open until closed. It shows the network only: CPU, memory and disk stay in the Panel.
