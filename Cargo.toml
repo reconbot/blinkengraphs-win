@@ -5,7 +5,7 @@ members = ["crates/*", "tools/*", "spikes/*", "app", "cli"]
 [workspace.package]
 version = "8.4.0" # x-release-please-version
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [workspace.dependencies]
 model = { path = "crates/model" }
