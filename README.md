@@ -28,6 +28,8 @@ blinkengraphs puts live CPU, memory, network, disk and latency graphs in the Win
 - **Light on the machine.** Native Rust: about 1% of one core and 21 MB of memory, [measured in CI](https://github.com/reconbot/blinkengraphs-win/actions/workflows/ci.yml).
 - **Private.** No account, no telemetry, no administrator rights.
 
+Inspired by [iStat Menus](https://bjango.com/mac/istatmenus/), [MenuMeters](https://github.com/yujitach/MenuMeters), [gping](https://github.com/orf/gping) and [mtr](https://www.bitwizard.nl/mtr/).
+
 ## Install
 
 1. Open the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest) and download the installer for your PC, under **Assets**:
