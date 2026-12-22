@@ -1,36 +1,49 @@
-# blinkengraphs
+<p align="center"><img src="https://raw.githubusercontent.com/reconbot/blinkengraphs/main/brand/icon.svg" width="96" height="96" alt="blinkengraphs icon: three bars in blue, green and light blue"></p>
 
-Live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. When something feels slow, click a graph: the Panel says in plain words whether it's this PC, your Wi-Fi or router, or your internet provider.
+<h1 align="center">blinkengraphs for Windows</h1>
+
+<p align="center"><strong>Is it this PC, your Wi-Fi, or your internet provider?</strong></p>
+
+<p align="center"><a href="https://github.com/reconbot/blinkengraphs-win/releases/latest"><b>Download</b></a> · <a href="#install">Install</a> · <a href="#using-it">Using it</a> · <a href="#command-line">Command line</a> · <a href="https://github.com/reconbot/blinkengraphs#download">Mac, iPhone and Apple TV</a></p>
+
+blinkengraphs puts live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. When something feels slow, click a graph: it says in plain words where the trouble is.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/strip-upload-saturation.png" width="402" alt="The Taskbar Strip on a dark and a light taskbar: CPU, memory, network and ping graphs">
+  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/strip-upload-saturation.png" width="462" alt="The graphs on a dark and a light taskbar: CPU, memory, network, disk and ping, with ping in red">
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-overview.png" width="280" alt="The Panel's Overview during ISP packet loss: the verdict reads Gateway OK, 1.1.1.1 losing 23%: ISP problem">
+  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-overview.png" width="280" alt="The Panel during a provider fault: Gateway OK, 1.1.1.1 losing 23%: ISP problem">
   &nbsp;
-  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-network.png" width="280" alt="The Panel's Network tab with per-Probe latency and a hop trace">
+  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-cpu-pinned-overview.png" width="280" alt="The Panel with the CPU pinned at 96%, and the busiest processes">
+  &nbsp;
+  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-network.png" width="280" alt="The Network tab: latency, throughput and a trace of each router on the way">
 </p>
 
-- **Always visible.** Meters sit in the taskbar as a Strip, or as tray icons.
-- **A verdict, not just numbers.** Probes to your gateway, Cloudflare and Quad9 over ICMP, TCP and DNS separate local trouble from upstream trouble; a hop trace shows where loss and latency spikes start.
-- **History.** Up to a year of rollups, browsable from one minute to all time.
-- **Light on the machine.** Native Rust, no Administrator rights, no account, no telemetry.
-- **Scriptable.** `blinkengraphs status --json` reads the same numbers.
-- **Themes.** blinkengraphs, High contrast, Color-blind safe, GitHub, Dracula, SynthWave '84, Gruvbox, Everforest, Solarized, Hacker and Catppuccin Latte. Each colors the Panel as well as the graphs, and sets how lines, fills and cards are drawn. Pick a Light Theme and a Dark Theme; the Panel switches between them with Windows. Hover a Theme in Settings to preview it.
+<p align="center"><sub>Left to right: a fault at the internet provider, an overloaded PC, and the network in detail.</sub></p>
 
-Inspired by iStat Menus, MenuMeters, gping and mtr. Screenshots are rendered by CI from fixture data on every push to `main`.
+- **An answer, not just numbers.** The Verdict compares checks of your router and the internet to tell local trouble from your provider's.
+- **Always visible.** Graphs sit in the taskbar, or as tray icons.
+- **History.** Scroll back from one minute to a year.
+- **Light on the machine.** Native Rust: about 1% of one core and 21 MB of memory, [measured in CI](https://github.com/reconbot/blinkengraphs-win/actions/workflows/ci.yml).
+- **Private.** No account, no telemetry, no administrator rights.
 
 ## Install
 
-Download the MSI for your PC's processor from the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest), run it, and choose **Just me** or **Everyone**. Every push to `main` also publishes a prerelease of the next version, such as `5.0.0-prerelease.123`, on the [Releases page](https://github.com/reconbot/blinkengraphs-win/releases). Settings survive uninstall. Builds are signed with Azure Artifact Signing ([ADR 0026](docs/adr/0026-artifact-signing.md)); a new certificate can still meet a SmartScreen warning until it builds reputation. `gh attestation verify <file> -R reconbot/blinkengraphs-win` checks where a file was built.
+1. Open the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest) and download the installer for your PC, under **Assets**:
 
-| Your PC | File |
-|---|---|
-| Intel or AMD (most PCs) | `blinkengraphs-<version>-x64.msi` |
-| Snapdragon or other Arm | `blinkengraphs-<version>-arm64.msi` |
+   | Your PC | File |
+   |---|---|
+   | Intel or AMD (most PCs) | `blinkengraphs-<version>-x64.msi` |
+   | Snapdragon or other Arm | `blinkengraphs-<version>-arm64.msi` |
 
-**Settings → System → About → System type** says which: "x64-based processor" or "ARM-based processor". The Arm installer on an Intel or AMD PC stops with "not supported by this processor type".
+   Not sure? **Settings → System → About → System type** says "x64-based processor" or "ARM-based processor".
+2. Run it and choose **Just me** or **Everyone**. Builds are signed, but SmartScreen can still warn about a newly issued certificate until it builds reputation.
+3. Click the graphs in the taskbar. If you don't see them, Windows has put them in the tray's overflow menu: drag them out, or choose **Settings → Taskbar → Show → Strip** in blinkengraphs.
+
+It starts at sign-in and offers updates when there are any; nothing installs until you say so. Uninstall it from Windows Settings like any app. Your settings stay.
+
+A portable zip is in the same release; keep its programs together. Every push to `main` also publishes a prerelease on the [Releases page](https://github.com/reconbot/blinkengraphs-win/releases).
 
 <details><summary>Silent install and uninstall</summary>
 
@@ -45,11 +58,43 @@ Download the MSI for your PC's processor from the [latest release](https://githu
 
 </details>
 
-The installer also puts `blinkengraphs` on your PATH, and `blinken`, the same command with a shorter name. The portable zip holds the same programs; keep them together.
+<details><summary>Check where a file was built</summary>
+
+`gh attestation verify <file> -R reconbot/blinkengraphs-win` confirms this repository's workflow built it. Signing is Azure Artifact Signing ([ADR 0026](docs/adr/0026-artifact-signing.md)).
+
+</details>
+
+## Using it
+
+- Click a graph, or press `Ctrl+Alt+B`, to open the Panel. Click away or press `Esc` to close it.
+- Click the Verdict to see each check it made, in order.
+- Right-click a graph for Open, Settings and Quit.
+
+| Section | In the taskbar | In the Panel |
+|---|---|---|
+| CPU | a bar per logical CPU and total % | per-core, kernel share, top processes |
+| Memory | commit charge, paging in from disk | physical, compressed, top processes |
+| Network | download and upload on the adapter in use | per adapter, errors |
+| Disk | active time % | MB/s, response time, queue |
+| Latency | round trip and loss to 1.1.1.1 | checks of your router and Cloudflare by ping, HTTPS and DNS, over IPv4 and IPv6; a sign-in page check; a trace of each hop; and your own Probes |
+
+Every metric, Probe, interval, color and aggregate is configurable. Settings live in `%APPDATA%\blinkengraphs\config.toml`, and the Settings tab edits them live. History is `history-10.db` in the same folder.
+
+## Themes
+
+Pick a Light Theme and a Dark Theme, and the Panel switches between them with Windows. Hover a Theme in Settings to preview it.
+
+<p align="center">
+  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-themes-dark.png" width="420" alt="The Panel in each dark Theme: blinkengraphs, High contrast, Color-blind safe, GitHub, Dracula, SynthWave '84, Gruvbox, Everforest, Solarized and Hacker">
+  &nbsp;
+  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-themes-light.png" width="420" alt="The Panel in each light Theme, including Catppuccin Latte and Windows 95">
+</p>
 
 ## Command line
 
-`blinkengraphs.exe` is the command line; `blinkengraphs-tray.exe` is the app it starts (ADR 0024).
+The installer puts `blinkengraphs` on your PATH, and `blinken`, the same command with a shorter name. Start with `blinkengraphs status`, or `blinkengraphs probe example.com` for a live graph in the terminal.
+
+<details><summary>Every command</summary>
 
 | Command | Does |
 |---|---|
@@ -68,59 +113,34 @@ The installer also puts `blinkengraphs` on your PATH, and `blinken`, the same co
 | `blinkengraphs update` | install a newer release after asking; `--check` only reports it ([ADR 0028](docs/adr/0028-auto-update.md)) |
 | `blinkengraphs quit` | save and close the tray |
 
-The command line starts the tray only when asked. If the tray is another version, commands stop and say to run `blinkengraphs restart`, so two versions never share the same history and settings.
+</details>
 
-## What it shows
+`blinkengraphs.exe` is the command line; `blinkengraphs-tray.exe` is the app it starts ([ADR 0024](docs/adr/0024-command-line-and-tray.md)), only when asked. If the running app is another version, commands stop and say to run `blinkengraphs restart`, so two versions never share the same history and settings.
 
-| Section | Meter (always visible) | Panel (on click) |
-|---|---|---|
-| CPU | a bar per logical CPU and total % | per-core, kernel share, top processes |
-| Memory | commit charge, paging in from disk | physical, compressed, top processes |
-| Network | down/up on the followed adapter | per adapter, errors |
-| Disk | active time % | MB/s, response time, queue |
-| Latency | RTT + loss to 1.1.1.1 | Diagnostics: ICMP, HTTPS, DNS and trace Probes to the gateway and Cloudflare over IPv4 and IPv6, system DNS and the captive-portal check; Probe Groups of any URL Probes; per-hop trace |
+## Planned
 
-Every metric, Probe, interval, color and aggregate is configurable. Nothing needs Administrator.
-
-## Usage
-
-- Click any Meter, or press `Ctrl+Alt+B`, to open the Panel. Click away or press `Esc` to close it.
-- Right-click a Meter for Open, Settings and Quit.
-- Settings live in `%APPDATA%\blinkengraphs\config.toml`; the Settings tab edits them live. History is stored in `history-10.db` in the same folder. Upgrading from before 10.0 starts both over, keeping the old settings as `config.pre-10.toml` ([ADR 0037](docs/adr/0037-settings-and-history-start-over-at-spec-10.md)).
-- Windows 11 hides new tray icons in the overflow menu: drag them onto the taskbar, or set **Taskbar display** to **Strip**.
-
-## Milestones
-
-- [x] **M0: skeleton.** Cargo workspace, Windows CI for x64 and ARM64, screenshots from fixtures, release-please, rolling prereleases, TCP hop-trace spike ([ADR 0006](docs/adr/0006-tcp-hop-traces-experimental.md))
-- [x] **M1: Tray Icons, Probes, Panel.**
-  - Collectors (PDH, IP Helper) and ICMP/TCP/DNS probes with an ICMP hop trace
-  - Verdict
-  - egui Panel with Settings
-  - Hotkey
-  - Pause while locked, display off or screen saver running
-- [x] **M2: Taskbar Strip and History.**
-  - Strip docked in the taskbar, falling back to Tray Icons
-  - History in SQLite: raw samples, then 5-minute, hourly and daily Rollups for a year, browsable in the Panel
-- [x] **Customizing.** Per-Probe colors, time windows and aggregates (p99, p95, p50, avg, max)
-- [x] **M3: Distribution.** One MSI for per-user or per-machine installs, starting at sign-in ([ADR 0010](docs/adr/0010-single-dual-mode-msi.md))
-- [x] **5.0: command line and signing.** `blinkengraphs` command line over a named pipe ([ADR 0024](docs/adr/0024-command-line-and-tray.md)), signed builds ([ADR 0026](docs/adr/0026-artifact-signing.md))
-- [ ] **Next:** text labels on Tray Icons and Strip cells where the graph alone doesn't say what it shows
-- [ ] **M4: Elevated Extras.** Optional LocalSystem companion service for per-process network bytes and UDP hop traces ([ADR 0008](docs/adr/0008-elevated-extras-via-companion-service.md))
+- Text labels on Tray Icons and Strip cells where the graph alone doesn't say what it shows
+- Elevated Extras: an optional LocalSystem companion service for per-process network bytes and UDP hop traces ([ADR 0008](docs/adr/0008-elevated-extras-via-companion-service.md))
 
 ## Repositories
 
 | Repo | Contents |
 |---|---|
-| [blinkengraphs](https://github.com/reconbot/blinkengraphs) | Landing page and shared spec: vocabulary, Verdict rules, test vectors, tokens, icon |
-| [blinkengraphs-win](https://github.com/reconbot/blinkengraphs-win) | Windows 11 app (Rust) |
-| [blinkengraphs-mac](https://github.com/reconbot/blinkengraphs-mac) | macOS menu bar app (planned) |
-| [blinkengraphs-ios](https://github.com/reconbot/blinkengraphs-ios) | iOS network diagnosis app (planned) |
+| [blinkengraphs](https://github.com/reconbot/blinkengraphs) | Start here: what it is, downloads, and the shared spec |
+| [blinkengraphs-win](https://github.com/reconbot/blinkengraphs-win) | Windows 11 app and command line (Rust) |
+| [blinkengraphs-mac](https://github.com/reconbot/blinkengraphs-mac) | macOS menu bar app and command line (Swift) |
+| [blinkengraphs-ios](https://github.com/reconbot/blinkengraphs-ios) | iPhone, iPad and Apple TV app (Swift) |
+| [blinkengraphs-kit](https://github.com/reconbot/blinkengraphs-kit) | Swift package the Apple apps share |
 
-## Docs
+A Linux command line is planned.
+
+## For developers
 
 - [`docs/PLAN.md`](docs/PLAN.md): decisions, defaults, architecture
 - [`docs/adr/`](docs/adr/): why things are the way they are
 - [`docs/research/`](docs/research/): prior art and the Rust/Windows stack, with sources
+
+Screenshots are rendered by CI from demo data on every push to `main`.
 
 ## License
 
