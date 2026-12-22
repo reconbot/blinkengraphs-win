@@ -14,7 +14,7 @@ use range::Sources;
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     net::IpAddr,
     path::Path,
 };
@@ -73,6 +73,9 @@ pub struct Hop {
     pub best_ms: Option<f32>,
     pub avg_ms: Option<f32>,
     pub worst_ms: Option<f32>,
+    /// The latency graph: one entry per sweep, oldest first, `None` where this Hop timed out or
+    /// wasn't sent to, so every Hop's entries line up (spec `rules/hop-trace.md`, Latency graph).
+    pub rtts: Vec<Option<f32>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -106,7 +109,8 @@ pub struct Limits {
 #[derive(Default)]
 struct HopTrack {
     addr: Option<IpAddr>,
-    rtts: VecDeque<Option<f32>>,
+    /// `(at, rtt)`. One sweep's results share their `at`.
+    rtts: VecDeque<(u64, Option<f32>)>,
     reached: bool,
 }
 
@@ -414,7 +418,7 @@ impl History {
             t.addr = h.addr;
         }
         t.reached = h.reached;
-        t.rtts.push_back(h.rtt_ms);
+        t.rtts.push_back((h.at, h.rtt_ms));
         if t.rtts.len() > self.limits.hop_window {
             t.rtts.pop_front();
         }
@@ -558,11 +562,14 @@ impl History {
         let Some(track) = self.hops.get(&(self.followed.clone(), trace.clone())) else {
             return vec![];
         };
+        let sweeps: BTreeSet<u64> = track.iter().flat_map(|t| &t.rtts).map(|r| r.0).collect();
+        let oldest = sweeps.len().saturating_sub(self.limits.hop_window);
+        let sweeps: Vec<u64> = sweeps.into_iter().skip(oldest).collect();
         track
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let replies: Vec<f32> = t.rtts.iter().flatten().copied().collect();
+                let replies: Vec<f32> = t.rtts.iter().filter_map(|r| r.1).collect();
                 let sent = t.rtts.len() as u32;
                 Hop {
                     ttl: i as u8 + 1,
@@ -573,11 +580,20 @@ impl History {
                     } else {
                         1.0 - replies.len() as f32 / sent as f32
                     },
-                    last_ms: t.rtts.back().copied().flatten(),
+                    last_ms: t.rtts.back().and_then(|r| r.1),
                     best_ms: replies.iter().copied().reduce(f32::min),
                     avg_ms: (!replies.is_empty())
                         .then(|| replies.iter().sum::<f32>() / replies.len() as f32),
                     worst_ms: replies.iter().copied().reduce(f32::max),
+                    rtts: {
+                        let mut rtts = vec![None; sweeps.len()];
+                        for (at, rtt) in &t.rtts {
+                            if let Ok(i) = sweeps.binary_search(at) {
+                                rtts[i] = *rtt;
+                            }
+                        }
+                        rtts
+                    },
                 }
             })
             .collect()

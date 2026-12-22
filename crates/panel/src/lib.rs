@@ -2093,6 +2093,16 @@ pub(crate) fn table_cells(
     ui: &mut Ui,
     widths: &[f32],
     stripe: bool,
+    cell: impl FnMut(usize, &mut Ui),
+) {
+    table_cells_of_height(ui, widths, 18.0, stripe, cell);
+}
+
+fn table_cells_of_height(
+    ui: &mut Ui,
+    widths: &[f32],
+    height: f32,
+    stripe: bool,
     mut cell: impl FnMut(usize, &mut Ui),
 ) {
     let fixed: f32 = widths.iter().sum();
@@ -2116,7 +2126,7 @@ pub(crate) fn table_cells(
                     } else {
                         (*w, Layout::right_to_left(Align::Center))
                     };
-                    ui.allocate_ui_with_layout(vec2(width, 18.0), layout, |ui| {
+                    ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
                         ui.set_width(width);
                         cell(i, ui);
                     });
@@ -2153,6 +2163,19 @@ fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
         })
         .unwrap_or("—".into())
     };
+    // One scale for the table, so a spike stands as tall at each Hop it passes through (spec
+    // `rules/hop-trace.md`, Latency graph).
+    let top = nice_ceiling(
+        hops.iter()
+            .flat_map(|h| h.rtts.iter().flatten())
+            .fold(1.0f32, |a, b| a.max(*b)),
+    );
+    let window = config::defaults::get().hop_trace.hop_window;
+    // The sweep being read, counted back from the newest so it stays under a still pointer as
+    // sweeps arrive. Set by whichever row the pointer is on, for every row to mark next frame.
+    let reading = egui::Id::unique(("hop-reading", trace));
+    let read: Option<usize> = ui.data(|d| d.get_temp(reading));
+    let mut now_read = None;
     let cols: [(f32, &str); 7] = [
         (22.0, "#"),
         (0.0, "Host"),
@@ -2198,8 +2221,138 @@ fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
             (44.0, RichText::new(ms(hop.best_ms))),
             (44.0, RichText::new(ms(hop.worst_ms))),
         ];
-        table_row(ui, &cells, i % 2 == 1);
+        let widths = cells.each_ref().map(|c| c.0);
+        let height = if hop.addr.is_some() { 38.0 } else { 18.0 };
+        table_cells_of_height(ui, &widths, height, i % 2 == 1, |c, ui| {
+            let label = egui::Label::new(cells[c].1.clone()).truncate();
+            if c != 1 || hop.addr.is_none() {
+                ui.add(label);
+                return;
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                let host = ui.add(label);
+                let graph = hop_graph(ui, &hop.rtts, top, window, read);
+                // Half the gap to the next row, so crossing it doesn't drop the reading.
+                let cell = host.rect.union(graph).expand2(vec2(0.0, 4.0));
+                let cell = ui.interact(cell, reading.with(hop.ttl), egui::Sense::hover());
+                let age = cell
+                    .hover_pos()
+                    .and_then(|p| hop_age_at(p.x, graph, hop.rtts.len(), window));
+                if let Some(age) = age {
+                    now_read = Some(age);
+                    cell.on_hover_ui_at_pointer(|ui| hop_values(ui, &hops, age));
+                }
+            });
+        });
     }
+    if now_read != read {
+        ui.data_mut(|d| match now_read {
+            Some(age) => {
+                d.insert_temp(reading, age);
+            }
+            None => d.remove::<usize>(reading),
+        });
+        ui.ctx().request_repaint();
+    }
+    ui.label(
+        RichText::new(format!("Each graph: last {window} rounds, 0–{top} ms"))
+            .small()
+            .weak(),
+    );
+}
+
+/// A Hop's RTT per sweep, the newest at the right edge: a gap where it has none, and a dot for
+/// a reply with a gap on both sides. `read` marks the sweep that many back from the newest.
+/// Returns where it drew.
+fn hop_graph(
+    ui: &mut Ui,
+    rtts: &[Option<f32>],
+    top: f32,
+    window: usize,
+    read: Option<usize>,
+) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let color = accent(Section::Latency);
+    let area = rect.shrink(1.0);
+    let step = area.width() / (window.max(2) - 1) as f32;
+    let newest = rtts.len().saturating_sub(1);
+    let points: Vec<Option<egui::Pos2>> = rtts
+        .iter()
+        .enumerate()
+        .map(|(i, rtt)| {
+            rtt.map(|v| {
+                egui::pos2(
+                    area.right() - (newest - i) as f32 * step,
+                    area.bottom() - (v / top).min(1.0) * area.height(),
+                )
+            })
+        })
+        .collect();
+    for run in points.split(|p| p.is_none()) {
+        let run: Vec<egui::Pos2> = run.iter().flatten().copied().collect();
+        match run[..] {
+            [] => {}
+            [dot] => {
+                painter.circle_filled(dot, 1.0, color);
+            }
+            _ => {
+                painter.line(run, egui::Stroke::new(1.0, color));
+            }
+        }
+    }
+    if let Some(age) = read.filter(|age| *age < rtts.len()) {
+        painter.vline(
+            area.right() - age as f32 * step,
+            rect.y_range(),
+            egui::Stroke::new(1.0, theme::text_weak()),
+        );
+        if let Some(at) = points[newest - age] {
+            painter.circle_filled(at, 3.0, color);
+        }
+    }
+    rect
+}
+
+/// The tooltip of a hovered Hop graph: every Hop's RTT in the sweep `age` back from the newest,
+/// as the other graphs' tooltip lists their lines (`hover_values`).
+fn hop_values(ui: &mut Ui, hops: &[history::Hop], age: usize) {
+    let when = match age {
+        0 => "Latest round".into(),
+        1 => "1 round ago".into(),
+        _ => format!("{age} rounds ago"),
+    };
+    ui.label(RichText::new(when).small().weak());
+    for hop in hops.iter().filter(|h| h.addr.is_some()) {
+        // A timed-out sweep and one that skipped this TTL are both absent, so not "lost".
+        let rtt = hop.rtts.iter().rev().nth(age).copied().flatten();
+        let rtt = rtt.map_or("—".into(), |v| format!("{v:.0} ms"));
+        ui.label(
+            RichText::new(format!("{}  {}  {rtt}", hop.ttl, host(hop.addr)))
+                .color(accent(Section::Latency)),
+        );
+    }
+}
+
+/// The sweep under `x` in a graph drawn at `rect`, counted back from the newest; `None` left of
+/// the oldest one.
+fn hop_age_at(x: f32, rect: egui::Rect, sweeps: usize, window: usize) -> Option<usize> {
+    let area = rect.shrink(1.0);
+    let step = area.width() / (window.max(2) - 1) as f32;
+    let age = ((area.right() - x) / step).round().max(0.0) as usize;
+    (age < sweeps).then_some(age)
+}
+
+/// The smallest of 1, 1.5, 2, 2.5, 5 or 7.5 times a power of ten that is at least `v`, as the
+/// Apple apps round, so the scale changes only when the data crosses a round number.
+fn nice_ceiling(v: f32) -> f32 {
+    let magnitude = 10f32.powf(v.max(1.0).log10().floor());
+    [1.0, 1.5, 2.0, 2.5, 5.0, 7.5]
+        .into_iter()
+        .map(|s| s * magnitude)
+        .find(|c| *c >= v)
+        .unwrap_or(10.0 * magnitude)
 }
 
 /// The Hop's reverse-DNS name with its address, like mtr's `-b`, or the address alone.
@@ -3358,6 +3511,87 @@ mod tests {
             harness.query_by_label("2").is_none(),
             "silent hop 2 drew its own row"
         );
+    }
+
+    /// Each row is its address with its graph under it, inside the Panel's narrowest table.
+    #[test]
+    fn a_hop_table_fits_the_panel() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let trace: Probe = "trace://1.1.1.1".parse().unwrap();
+        for at in 100..160 {
+            h.record_hop(&model::HopResult {
+                trace: trace.clone(),
+                at,
+                ttl: 1,
+                addr: Some("1.1.1.1".parse().unwrap()),
+                rtt_ms: Some(if at == 130 { 38.0 } else { 8.0 }),
+                reached: true,
+            });
+        }
+        let harness = egui_kittest::Harness::builder()
+            .with_size(vec2(380.0, 200.0))
+            .allow_missing_glyphs()
+            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
+        harness.get_by_label("Each graph: last 60 rounds, 0–50 ms");
+        assert!(harness.get_by_label("Worst").rect().right() <= 380.0);
+    }
+
+    /// Hovering one Hop's graph reads the same sweep on every Hop.
+    #[test]
+    fn hovering_a_hop_reads_every_hop() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let trace: Probe = "trace://1.1.1.1".parse().unwrap();
+        for at in 100..160 {
+            for ttl in 1..=2u8 {
+                h.record_hop(&model::HopResult {
+                    trace: trace.clone(),
+                    at,
+                    ttl,
+                    addr: Some(format!("10.0.0.{ttl}").parse().unwrap()),
+                    rtt_ms: Some(ttl as f32 * 10.0),
+                    reached: ttl == 2,
+                });
+            }
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 300.0))
+            .allow_missing_glyphs()
+            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
+        harness.get_by_label("Each graph: last 60 rounds, 0–20 ms");
+        let host = harness.get_by_label("10.0.0.1").rect();
+        harness.hover_at(host.left_center() + vec2(60.0, 14.0));
+        harness.run_steps(6);
+        harness.get_by_label_contains("rounds ago");
+        harness.get_by_label("1  10.0.0.1  10 ms");
+        harness.get_by_label("2  10.0.0.2  20 ms");
+        harness.hover_at(egui::pos2(450.0, 295.0));
+        harness.run_steps(3);
+        assert!(harness.query_by_label_contains("rounds ago").is_none());
+    }
+
+    #[test]
+    fn a_hop_reading_is_the_nearest_sweep() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(120.0, 18.0));
+        assert_eq!(hop_age_at(119.0, rect, 60, 60), Some(0));
+        assert_eq!(hop_age_at(1.0, rect, 60, 60), Some(59));
+        assert_eq!(
+            hop_age_at(1.0, rect, 10, 60),
+            None,
+            "before the oldest sweep"
+        );
+    }
+
+    #[test]
+    fn the_hop_scale_is_a_round_number() {
+        for (v, top) in [
+            (1.0, 1.0),
+            (9.0, 10.0),
+            (38.0, 50.0),
+            (61.0, 75.0),
+            (100.0, 100.0),
+        ] {
+            assert_eq!(nice_ceiling(v), top);
+        }
     }
 
     #[test]
