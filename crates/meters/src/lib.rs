@@ -88,7 +88,8 @@ fn series(section: Section, h: &History, shown: &Shown, n: usize, now: u64) -> D
                 .collect(),
         );
     }
-    if section == Section::Cpu && has(shown, Series::Cores) {
+    // Always on: `meter` can't take `cores` off the CPU Meter (spec `rules/probe.md`).
+    if section == Section::Cpu {
         // The newest Sample only; a Pause or a stale Sample draws empty, as the graph would.
         let fresh = h.last_sample().filter(|s| s.at + 2 >= now);
         return Data::Cores(
@@ -191,7 +192,7 @@ fn value_text(section: Section, h: &History, config: &Config, shown: &Shown, now
         };
     }
     let mut metrics = metrics(shown);
-    if section == Section::Cpu && metrics.is_empty() && has(shown, Series::Cores) {
+    if section == Section::Cpu && metrics.is_empty() {
         metrics.push(Metric::CpuBusy);
     }
     if metrics.contains(&Metric::NetDown) && metrics.contains(&Metric::NetUp) {
@@ -548,10 +549,10 @@ mod tests {
         };
         assert_eq!(cores.len(), h.last_sample().unwrap().per_core.len());
         let busy = vec![("cpu://".parse().unwrap(), Series::Metric(Metric::CpuBusy))];
-        assert!(matches!(
-            series(Section::Cpu, &h, &busy, 60, at),
-            Data::Level(_)
-        ));
+        assert!(
+            matches!(series(Section::Cpu, &h, &busy, 60, at), Data::Cores(_)),
+            "a config without cores still draws them"
+        );
         let cores_only = vec![("cpu://".parse().unwrap(), Series::Cores)];
         assert!(value_text(Section::Cpu, &h, &c, &cores_only, at).ends_with('%'));
     }

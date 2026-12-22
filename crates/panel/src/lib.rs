@@ -482,6 +482,10 @@ impl Panel {
                 },
                 lines: vec![self.points(view, &[self.metric_key(m)])],
                 max: percent.then_some(100.0),
+                cores: match (section, s) {
+                    (Section::Cpu, Some(s)) => s.per_core.clone(),
+                    _ => vec![],
+                },
             });
         }
         let net = metrics(&config.graph(Section::Network));
@@ -502,6 +506,7 @@ impl Panel {
                     .map(|m| self.points(view, &[self.metric_key(*m)]))
                     .collect(),
                 max: None,
+                cores: vec![],
             });
         }
         if !drawn(&config.graph(Section::Latency)).is_empty()
@@ -523,6 +528,7 @@ impl Panel {
                 color,
                 lines: vec![self.points(view, &[Key::Probe(view.history.followed().cloned(), p)])],
                 max: None,
+                cores: vec![],
             });
         }
         let mut cards = Vec::new();
@@ -665,6 +671,10 @@ impl Panel {
             70.0,
             fmt,
             self.window(view),
+            match (section, s) {
+                (Section::Cpu, Some(s)) => &s.per_core,
+                _ => &[],
+            },
         );
         ui.horizontal_wrapped(|ui| {
             // An item moves whole to the next line rather than breaking inside.
@@ -681,11 +691,6 @@ impl Panel {
                 );
             }
         });
-        if section == Section::Cpu
-            && let Some(s) = s
-        {
-            cores(ui, &s.per_core);
-        }
     }
 
     fn latency_card(&self, ui: &mut Ui, view: &View, config: &Config, all: bool, shown: &[Series]) {
@@ -1056,6 +1061,8 @@ struct Tile {
     lines: Vec<Vec<Point>>,
     /// The graph's top, for percentages; otherwise the data's.
     max: Option<f64>,
+    /// Each logical CPU's busy %, drawn as bars beside the CPU line.
+    cores: Vec<f32>,
 }
 
 fn tile(ui: &mut Ui, t: &Tile, w: Window) {
@@ -1096,6 +1103,12 @@ fn tile(ui: &mut Ui, t: &Tile, w: Window) {
     // Keep the sparkline level with its neighbors' when the reading shrank.
     ui.add_space(shrunk);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), egui::Sense::hover());
+    // Each core now, muted, behind the history line in the text color with a card-colored halo,
+    // so the line reads over any bar and neither relies on hue alone.
+    let overlay = !t.cores.is_empty();
+    if overlay {
+        core_bars_muted(ui, rect, &t.cores);
+    }
     let top = t.max.unwrap_or_else(|| {
         t.lines
             .iter()
@@ -1105,8 +1118,41 @@ fn tile(ui: &mut Ui, t: &Tile, w: Window) {
     });
     let colors = [accent(t.section), theme::upload()];
     for (line, color) in t.lines.iter().zip(colors) {
-        spark(ui, rect, line, top, w, color);
+        if overlay {
+            spark_stroke(ui, rect, line, top, w, (4.0, theme::card_fill()));
+            spark_stroke(ui, rect, line, top, w, (1.5, theme::text()));
+        } else {
+            spark(ui, rect, line, top, w, color);
+        }
     }
+}
+
+/// One bar per logical CPU, faded to sit behind a line: each at a third of its load color with
+/// a full-color 1 px cap so its height still reads.
+fn core_bars_muted(ui: &Ui, rect: egui::Rect, per_core: &[f32]) {
+    ui.painter_at(rect)
+        .extend(muted_core_shapes(rect, per_core));
+}
+
+fn muted_core_shapes(rect: egui::Rect, per_core: &[f32]) -> Vec<egui::Shape> {
+    let w = rect.width() / per_core.len().max(1) as f32;
+    let gap = if w >= 4.0 {
+        (w * 0.15).clamp(1.0, 3.0)
+    } else {
+        0.0
+    };
+    let mut out = Vec::new();
+    for (i, v) in per_core.iter().enumerate() {
+        let share = (v / 100.0).clamp(0.0, 1.0);
+        let x = rect.left() + i as f32 * w;
+        let top = rect.bottom() - (rect.height() * share).max(1.0);
+        let bar = egui::Rect::from_x_y_ranges(x..=x + w - gap, top..=rect.bottom());
+        let c = theme::level(Section::Cpu, share);
+        out.push(egui::Shape::rect_filled(bar, 0.0, c.gamma_multiply(0.35)));
+        let cap = egui::Rect::from_x_y_ranges(bar.x_range(), top..=top + 1.0);
+        out.push(egui::Shape::rect_filled(cap, 0.0, c));
+    }
+    out
 }
 
 /// A Section's name as its tile shows it: the Meter's names, which fit a fifth of the Panel.
@@ -1120,6 +1166,17 @@ fn short_label(s: Section) -> &'static str {
 
 /// A line with no axes, the newest value at the right edge; a gap where nothing was recorded.
 fn spark(ui: &Ui, rect: egui::Rect, points: &[Point], top: f64, w: Window, color: Color32) {
+    spark_stroke(ui, rect, points, top, w, (1.5, color));
+}
+
+fn spark_stroke(
+    ui: &Ui,
+    rect: egui::Rect,
+    points: &[Point],
+    top: f64,
+    w: Window,
+    stroke: (f32, Color32),
+) {
     if top <= 0.0 || w.secs <= 0.0 {
         return;
     }
@@ -1134,11 +1191,11 @@ fn spark(ui: &Ui, rect: egui::Rect, points: &[Point], top: f64, w: Window, color
         match pt.value {
             Some(v) => run.push(at(pt, v)),
             None => {
-                p.add(egui::Shape::line(std::mem::take(&mut run), (1.5, color)));
+                p.add(egui::Shape::line(std::mem::take(&mut run), stroke));
             }
         }
     }
-    p.add(egui::Shape::line(run, (1.5, color)));
+    p.add(egui::Shape::line(run, stroke));
 }
 
 /// The Probe the path ends at and the PING tile reads: the first latency line that isn't the
@@ -1924,29 +1981,6 @@ fn dot(ui: &mut Ui, color: Color32, r: f32) {
     ui.painter().circle_filled(rect.center(), r, color);
 }
 
-fn cores(ui: &mut Ui, per_core: &[f32]) {
-    ui.label(RichText::new("Cores").small().weak());
-    let (rect, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width(), 10.0), egui::Sense::hover());
-    let n = per_core.len().max(1) as f32;
-    let w = rect.width() / n;
-    for (i, v) in per_core.iter().enumerate() {
-        let r = egui::Rect::from_min_size(
-            rect.min + vec2(i as f32 * w, 0.0),
-            vec2(w - 2.0, rect.height()),
-        );
-        let c = theme::level(Section::Cpu, v / 100.0);
-        ui.painter()
-            .rect_filled(r, 2.0, c.gamma_multiply(0.25 + 0.75 * v / 100.0));
-    }
-    if let Some(pos) = resp.hover_pos() {
-        let i = (((pos.x - rect.left()) / w) as usize).min(per_core.len().saturating_sub(1));
-        if let Some(v) = per_core.get(i) {
-            resp.on_hover_text_at_pointer(format!("Core {i}: {v:.0}%"));
-        }
-    }
-}
-
 fn processes(ui: &mut Ui, rows: &[ProcessRow], sort: &mut ProcessSort) {
     egui::Frame::new()
         .fill(theme::card_fill())
@@ -2430,6 +2464,7 @@ fn states<'a>(pu: &mut egui_plot::PlotUi, w: Window, series: impl Iterator<Item 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sparkplot(
     ui: &mut Ui,
     id: &str,
@@ -2438,7 +2473,20 @@ fn sparkplot(
     height: f32,
     fmt: impl Fn(f64) -> String + Clone + 'static,
     w: Window,
+    cores: &[f32],
 ) {
+    // Each core now, muted, under the lines (a slot reserved before the plot paints), and the
+    // lines in the text color over a card-colored halo, as the Overview's CPU tile draws them.
+    let under = ui.painter().add(egui::Shape::Noop);
+    let overlay = !cores.is_empty();
+    let series: Vec<_> = if overlay {
+        series
+            .into_iter()
+            .map(|(n, _, st, p)| (n, theme::text(), st, p))
+            .collect()
+    } else {
+        series
+    };
     let axis = fmt.clone();
     let mut plot = base_plot(id, height, w)
         .include_y(0.0)
@@ -2451,13 +2499,30 @@ fn sparkplot(
         states(pu, w, series.iter().map(|s| s.3.as_slice()));
         aggregate_tag(pu, w, data_top(series.iter().map(|s| s.3.as_slice()), max));
         for (name, color, stroke, pts) in &series {
-            for l in to_lines(name, *color, pts, true, *stroke, w) {
+            if overlay {
+                for l in to_lines(name, *color, pts, false, palette::Stroke::Solid, w) {
+                    pu.line(l.color(theme::card_fill()).width(4.0).allow_hover(false));
+                }
+            }
+            for l in to_lines(name, *color, pts, !overlay, *stroke, w) {
                 pu.line(l);
             }
         }
         hover_marker(pu, w, series.iter().map(|s| (s.1, s.3.as_slice())));
         pu.pointer_coordinate().map(|p| p.x)
     });
+    if overlay {
+        let t = &shown.transform;
+        let floor = t
+            .position_from_point(&egui_plot::PlotPoint::new(0.0, 0.0))
+            .y;
+        let full = t
+            .position_from_point(&egui_plot::PlotPoint::new(0.0, 100.0))
+            .y;
+        let x = t.frame().x_range();
+        let rect = egui::Rect::from_x_y_ranges(x, full..=floor);
+        ui.painter().set(under, muted_core_shapes(rect, cores));
+    }
     let lines: Vec<_> = series
         .iter()
         .map(|(n, c, _, p)| (n.to_string(), *c, p.as_slice()))

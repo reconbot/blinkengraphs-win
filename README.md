@@ -75,7 +75,7 @@ The command line starts the tray only when asked. If the tray is another version
 
 | Section | Meter (always visible) | Panel (on click) |
 |---|---|---|
-| CPU | a bar per logical CPU and total % (or total % history) | per-core, kernel share, top processes |
+| CPU | a bar per logical CPU and total % | per-core, kernel share, top processes |
 | Memory | commit charge, paging in from disk | physical, compressed, top processes |
 | Network | down/up on the followed adapter | per adapter, errors |
 | Disk | active time % | MB/s, response time, queue |
