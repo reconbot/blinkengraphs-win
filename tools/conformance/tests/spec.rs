@@ -286,6 +286,34 @@ fn hop_trace() {
 }
 
 #[test]
+fn hop_latency() {
+    let trace = icmp_1111();
+    for (name, v) in vectors("hop-latency") {
+        let mut limits = limits();
+        limits.hop_window = v["hop_window"].as_u64().unwrap() as usize;
+        let mut h = history::History::open(None, limits);
+        for (i, tick) in v["ticks"].as_array().unwrap().iter().enumerate() {
+            for hop in tick.as_array().unwrap() {
+                h.record_hop(&model::HopResult {
+                    trace: trace.clone(),
+                    at: NOW + i as u64,
+                    ttl: hop["ttl"].as_u64().unwrap() as u8,
+                    addr: hop["addr"].as_str().map(|a| a.parse().unwrap()),
+                    rtt_ms: opt(&hop["rtt_ms"]),
+                    reached: hop["reached"].as_bool().unwrap(),
+                });
+            }
+        }
+        let got: Vec<Value> = h
+            .hops(&trace)
+            .iter()
+            .map(|x| json!({"ttl": x.ttl, "rtts": x.rtts}))
+            .collect();
+        assert_eq!(json!(got), v["expected"], "hop-latency/{name}");
+    }
+}
+
+#[test]
 fn meters() {
     for p in load("vectors/meters/cube-root.json")["points"]
         .as_array()

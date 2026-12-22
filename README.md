@@ -13,7 +13,7 @@ Live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. Wh
 </p>
 
 - **Always visible.** Meters sit in the taskbar as a Strip, or as tray icons.
-- **A verdict, not just numbers.** Probes to your gateway, Cloudflare and Quad9 over ICMP, TCP and DNS separate local trouble from upstream trouble; a hop trace shows where loss starts.
+- **A verdict, not just numbers.** Probes to your gateway, Cloudflare and Quad9 over ICMP, TCP and DNS separate local trouble from upstream trouble; a hop trace shows where loss and latency spikes start.
 - **A network window.** The tray menu's **Network** opens the Network View: the Verdict on the network, every Link and Probe, the Public Address, hop traces and a report to copy, laid out like the iOS app ([ADR 0047](docs/adr/0047-the-network-view-is-its-own-window.md)).
 - **History.** Up to a year of rollups, browsable from one minute to all time.
 - **Light on the machine.** Native Rust, no Administrator rights, no account, no telemetry.

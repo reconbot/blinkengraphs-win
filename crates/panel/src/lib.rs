@@ -2059,6 +2059,16 @@ pub(crate) fn table_cells(
     ui: &mut Ui,
     widths: &[f32],
     stripe: bool,
+    cell: impl FnMut(usize, &mut Ui),
+) {
+    table_cells_of_height(ui, widths, 18.0, stripe, cell);
+}
+
+fn table_cells_of_height(
+    ui: &mut Ui,
+    widths: &[f32],
+    height: f32,
+    stripe: bool,
     mut cell: impl FnMut(usize, &mut Ui),
 ) {
     let fixed: f32 = widths.iter().sum();
@@ -2082,7 +2092,7 @@ pub(crate) fn table_cells(
                     } else {
                         (*w, Layout::right_to_left(Align::Center))
                     };
-                    ui.allocate_ui_with_layout(vec2(width, 18.0), layout, |ui| {
+                    ui.allocate_ui_with_layout(vec2(width, height), layout, |ui| {
                         ui.set_width(width);
                         cell(i, ui);
                     });
@@ -2119,6 +2129,14 @@ fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
         })
         .unwrap_or("—".into())
     };
+    // One scale for the table, so a spike stands as tall at each Hop it passes through (spec
+    // `rules/hop-trace.md`, Latency graph).
+    let top = nice_ceiling(
+        hops.iter()
+            .flat_map(|h| h.rtts.iter().flatten())
+            .fold(1.0f32, |a, b| a.max(*b)),
+    );
+    let window = config::defaults::get().hop_trace.hop_window;
     let cols: [(f32, &str); 7] = [
         (22.0, "#"),
         (0.0, "Host"),
@@ -2164,8 +2182,72 @@ fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
             (44.0, RichText::new(ms(hop.best_ms))),
             (44.0, RichText::new(ms(hop.worst_ms))),
         ];
-        table_row(ui, &cells, i % 2 == 1);
+        let widths = cells.each_ref().map(|c| c.0);
+        let height = if hop.addr.is_some() { 38.0 } else { 18.0 };
+        table_cells_of_height(ui, &widths, height, i % 2 == 1, |c, ui| {
+            let label = egui::Label::new(cells[c].1.clone()).truncate();
+            if c != 1 || hop.addr.is_none() {
+                ui.add(label);
+                return;
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.add(label);
+                hop_graph(ui, &hop.rtts, top, window);
+            });
+        });
     }
+    ui.label(
+        RichText::new(format!("Each graph: last {window} rounds, 0–{top} ms"))
+            .small()
+            .weak(),
+    );
+}
+
+/// A Hop's RTT per sweep, the newest at the right edge: a gap where it has none, and a dot for
+/// a reply with a gap on both sides.
+fn hop_graph(ui: &mut Ui, rtts: &[Option<f32>], top: f32, window: usize) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let color = accent(Section::Latency);
+    let area = rect.shrink(1.0);
+    let step = area.width() / (window.max(2) - 1) as f32;
+    let newest = rtts.len().saturating_sub(1);
+    let points: Vec<Option<egui::Pos2>> = rtts
+        .iter()
+        .enumerate()
+        .map(|(i, rtt)| {
+            rtt.map(|v| {
+                egui::pos2(
+                    area.right() - (newest - i) as f32 * step,
+                    area.bottom() - (v / top).min(1.0) * area.height(),
+                )
+            })
+        })
+        .collect();
+    for run in points.split(|p| p.is_none()) {
+        let run: Vec<egui::Pos2> = run.iter().flatten().copied().collect();
+        match run[..] {
+            [] => {}
+            [dot] => {
+                painter.circle_filled(dot, 1.0, color);
+            }
+            _ => {
+                painter.line(run, egui::Stroke::new(1.0, color));
+            }
+        }
+    }
+}
+
+/// The smallest of 1, 1.5, 2, 2.5, 5 or 7.5 times a power of ten that is at least `v`, as the
+/// Apple apps round, so the scale changes only when the data crosses a round number.
+fn nice_ceiling(v: f32) -> f32 {
+    let magnitude = 10f32.powf(v.max(1.0).log10().floor());
+    [1.0, 1.5, 2.0, 2.5, 5.0, 7.5]
+        .into_iter()
+        .map(|s| s * magnitude)
+        .find(|c| *c >= v)
+        .unwrap_or(10.0 * magnitude)
 }
 
 /// The Hop's reverse-DNS name with its address, like mtr's `-b`, or the address alone.
@@ -3293,6 +3375,42 @@ mod tests {
             harness.query_by_label("2").is_none(),
             "silent hop 2 drew its own row"
         );
+    }
+
+    /// Each row is its address with its graph under it, inside the Panel's narrowest table.
+    #[test]
+    fn a_hop_table_fits_the_panel() {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let trace: Probe = "trace://1.1.1.1".parse().unwrap();
+        for at in 100..160 {
+            h.record_hop(&model::HopResult {
+                trace: trace.clone(),
+                at,
+                ttl: 1,
+                addr: Some("1.1.1.1".parse().unwrap()),
+                rtt_ms: Some(if at == 130 { 38.0 } else { 8.0 }),
+                reached: true,
+            });
+        }
+        let harness = egui_kittest::Harness::builder()
+            .with_size(vec2(380.0, 200.0))
+            .allow_missing_glyphs()
+            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
+        harness.get_by_label("Each graph: last 60 rounds, 0–50 ms");
+        assert!(harness.get_by_label("Worst").rect().right() <= 380.0);
+    }
+
+    #[test]
+    fn the_hop_scale_is_a_round_number() {
+        for (v, top) in [
+            (1.0, 1.0),
+            (9.0, 10.0),
+            (38.0, 50.0),
+            (61.0, 75.0),
+            (100.0, 100.0),
+        ] {
+            assert_eq!(nice_ceiling(v), top);
+        }
     }
 
     #[test]
