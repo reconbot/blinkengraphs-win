@@ -48,7 +48,7 @@ impl Episodes {
         let mut shown: Vec<(Rule, &Finding)> = shown
             .iter()
             .filter_map(|f| Some((f.rule?, f)))
-            .filter(|(r, _)| *r != Rule::Resuming)
+            .filter(|(r, _)| !matches!(r, Rule::Resuming | Rule::Checking))
             .collect();
         // Episodes opened in the same run go in the id table's order.
         shown.sort_by_key(|(r, _)| *r);

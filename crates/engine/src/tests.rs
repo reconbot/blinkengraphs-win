@@ -447,10 +447,39 @@ fn ticks_a_second_apart_are_no_sleep() {
 fn the_verdict_says_resuming_after_a_pause() {
     let mut m = monitor(Fake::default(), false);
     let t0 = Instant::now();
+    // A launch, before the first tick, is Paused too.
+    assert_eq!(domains(&m), [FaultDomain::Paused]);
     m.command(Command::Suspend(WALL));
+    assert_eq!(domains(&m), [FaultDomain::Paused]);
     m.command(Command::Resume(WALL + 100.0));
+    // The Pause ends with the Wake Delay, and so does Resuming.
     m.tick(t0, WALL + 100.0 + wake_delay());
-    assert!(domains(&m).contains(&FaultDomain::Paused));
+    assert_eq!(domains(&m), [FaultDomain::Checking]);
+}
+
+#[test]
+fn all_clear_waits_for_a_result_on_this_link() {
+    let fake = Fake::default();
+    let wired = link(1, "Ethernet", true);
+    *fake.links.lock().unwrap() = vec![wired.clone()];
+    let links = fake.links.clone();
+    let mut m = monitor(fake, false);
+    let t0 = Instant::now();
+    let second = |m: &mut Monitor<Fake>, i: u64| {
+        m.tick(t0 + Duration::from_secs(i), WALL + i as f64);
+        domains(m)
+    };
+    // However long nothing answers or fails.
+    for i in 0..60 {
+        assert_eq!(second(&mut m, i), [FaultDomain::Checking], "at {i}");
+    }
+    second(&mut m, 60);
+    m.round(round_on(&wired, WALL + 60.1, WALL + 60.2));
+    assert_eq!(second(&mut m, 61), [FaultDomain::Clear]);
+    // Links are listed every 10 s; the new one has no results yet.
+    *links.lock().unwrap() = vec![link(2, "Wi-Fi", true)];
+    let shown: Vec<_> = (62..=72).map(|i| second(&mut m, i)).collect();
+    assert_eq!(shown.last().unwrap(), &[FaultDomain::Checking]);
 }
 
 #[test]

@@ -125,12 +125,8 @@ fn verdict() {
             local,
             captive,
             upload_peak_bps: i["upload_peak_bps"].as_f64().unwrap_or(0.0),
-            path_up: i["path_up"].as_bool().unwrap_or(true),
-            via_missing: i["via_missing"].as_str().map(str::to_string),
             via_vpn: i["via_vpn"].as_bool().unwrap_or(false),
             captive_portal: i["captive_portal"].as_bool().unwrap_or(false),
-            since_pause_s: i["since_pause_s"].as_u64(),
-            recent_window_s: limits().recent_window_s,
         });
         assert_eq!(json!(got), v["expected"], "verdict/{name}");
         // Settling tracks Findings by rule; only All clear has none.
@@ -172,6 +168,61 @@ fn episodes() {
     }
 }
 
+/// A step's `firing`: the rules' Findings, each with its `rule` id; none when left out.
+fn firing(step: &Value) -> Vec<verdict::Finding> {
+    step["firing"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| verdict::Finding {
+            rule: Some(serde_json::from_value(f["rule"].clone()).unwrap()),
+            domain: serde_json::from_value(f["domain"].clone()).unwrap(),
+            severity: serde_json::from_value(f["severity"].clone()).unwrap(),
+            headline: f["headline"].as_str().unwrap().into(),
+        })
+        .collect()
+}
+
+#[test]
+fn verdict_state() {
+    for (name, v) in vectors("verdict-state") {
+        let t = verdict::Timing {
+            sustain_s: v["sustain_s"].as_f64().unwrap(),
+            hold_s: v["hold_s"].as_f64().unwrap(),
+        };
+        let mut machine = verdict::Machine::default();
+        let mut link = "";
+        for step in v["steps"].as_array().unwrap() {
+            link = step["link"].as_str().unwrap_or(link);
+            let at = step["at"].as_f64().unwrap();
+            let firing = firing(step);
+            let run = verdict::Run {
+                diagnostics_on: step["diagnostics_on"].as_bool().unwrap_or(true),
+                paused: step["paused"].as_bool().unwrap_or(false),
+                offline: step["offline"].as_str().map(str::to_string),
+                link,
+                evidence: step["evidence"].as_bool().unwrap_or(false),
+                firing: &firing,
+            };
+            let got = machine.run(at, run, t);
+            let state = match machine.state() {
+                verdict::State::Off => "Off",
+                verdict::State::Paused => "Paused",
+                verdict::State::Offline(_) => "Offline",
+                verdict::State::Checking => "Checking",
+                verdict::State::Judged => "Judged",
+            };
+            let expected = &step["expected"];
+            assert_eq!(state, expected["state"], "verdict-state/{name} at {at}");
+            assert_eq!(
+                json!(got),
+                expected["verdict"],
+                "verdict-state/{name} at {at}"
+            );
+        }
+    }
+}
+
 #[test]
 fn verdict_settling() {
     for (name, v) in vectors("verdict-settling") {
@@ -184,17 +235,7 @@ fn verdict_settling() {
             if step["after_pause"].as_bool() == Some(true) {
                 settler.reset();
             }
-            let firing: Vec<verdict::Finding> = step["firing"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|f| verdict::Finding {
-                    rule: Some(serde_json::from_value(f["rule"].clone()).unwrap()),
-                    domain: serde_json::from_value(f["domain"].clone()).unwrap(),
-                    severity: serde_json::from_value(f["severity"].clone()).unwrap(),
-                    headline: f["headline"].as_str().unwrap().into(),
-                })
-                .collect();
+            let firing = firing(step);
             let at = step["at"].as_f64().unwrap();
             let got = settler.settle(at, &firing, t);
             assert_eq!(

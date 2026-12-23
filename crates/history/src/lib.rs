@@ -283,13 +283,9 @@ impl History {
         pause::cut(start, end, &self.pauses)
     }
 
-    /// Seconds since the last Pause ended, 0 while one lasts; `None` with no Pause kept.
-    pub fn since_pause_s(&self, now: f64) -> Option<u64> {
-        let last = self
-            .pauses
-            .iter()
-            .max_by(|a, b| a.begin.total_cmp(&b.begin))?;
-        Some((now - last.end).max(0.0) as u64)
+    /// When the last Pause ends: infinite while measuring is stopped, `None` with no Pause kept.
+    pub fn pause_end(&self) -> Option<f64> {
+        self.pauses.iter().map(|p| p.end).reduce(f64::max)
     }
 
     /// The Pauses Raw still spans, oldest first.
@@ -505,6 +501,12 @@ impl History {
             .map(|q| q.iter().copied().collect())
             .unwrap_or_default();
         probe_stats(&results, now, self.window_of(probe), self.limits.raw_s)
+    }
+
+    /// When `probe`'s newest result on `link` started, by its whole second.
+    pub fn newest_on(&self, link: Option<&LinkId>, probe: &Probe) -> Option<u64> {
+        let key = Key::Probe(link.cloned(), probe.clone());
+        self.raw.get(&key)?.iter().map(|r| r.0).max()
     }
 
     /// One value for `probe` over the `window_secs` back from `now`, with the share of Probes lost.
@@ -1524,16 +1526,14 @@ mod tests {
     }
 
     #[test]
-    fn since_pause_counts_from_the_end_of_the_settle_time() {
+    fn the_last_pause_ends_with_its_settle_time() {
         // A first launch is a Pause too: from the launch to the settle time after it.
         let mut h = History::open_at(None, limits(), 0.0, false);
-        assert_eq!(h.since_pause_s(1.0), Some(0));
-        assert_eq!(h.since_pause_s(50.0), Some(48));
+        assert_eq!(h.pause_end(), Some(2.0));
         h.begin_pause(100.0);
-        assert_eq!(h.since_pause_s(150.0), Some(0));
+        assert_eq!(h.pause_end(), Some(f64::INFINITY));
         h.end_pause(160.0);
-        assert_eq!(h.since_pause_s(159.0), Some(0));
-        assert_eq!(h.since_pause_s(170.5), Some(10));
+        assert_eq!(h.pause_end(), Some(160.0));
     }
 
     #[test]
