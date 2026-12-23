@@ -375,18 +375,19 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
         .captive
         .is_some_and(|c| c.http_status != 204 || c.body_bytes != 0);
     // A portal explains Internet loss and hijacked DNS, so nothing after this would add anything.
-    w.checked(
-        input.captive_portal || portal,
-        "No sign-in page",
-        match input.captive {
-            _ if input.captive_portal => "Windows reports a captive network".to_string(),
-            Some(c) => format!(
+    const SIGN_IN: &str = "No sign-in page";
+    match input.captive {
+        _ if input.captive_portal => w.fired(SIGN_IN, "Windows reports a captive network"),
+        Some(c) => w.checked(
+            portal,
+            SIGN_IN,
+            format!(
                 "plain HTTP answered {} with {} bytes; 204 and 0 means none",
                 c.http_status, c.body_bytes
             ),
-            None => "not measured".to_string(),
-        },
-    );
+        ),
+        None => w.skipped(SIGN_IN, "not measured"),
+    }
     if input.captive_portal || portal {
         out.push(warn(
             Rule::CaptivePortal,
@@ -496,6 +497,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
             .iter()
             .any(|m| !icmp(&m) && m.stat.loss < LOSS_WARN);
         let any_icmp = internet.iter().any(|m| icmp(&m));
+        let any_https = internet.iter().any(|m| !icmp(&m));
         // Without a measured Gateway (none found, or the OS denied local network access) the LAN can't be cleared.
         let gw = if gateway.is_empty() {
             ""
@@ -512,8 +514,10 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
         } else if any_icmp && icmp_lost && tcp_ok {
             w.fired(RULES[1], icmp_detail);
             fired_at(w, 1);
-        } else {
+        } else if any_icmp && any_https {
             w.passed(RULES[1], icmp_detail);
+        } else {
+            w.skipped(RULES[1], "only one of ICMP and HTTPS measured");
         }
         if net_best >= LOSS_DOWN && vpn {
             out.push(crit(
@@ -625,6 +629,7 @@ fn network(input: &Input, w: &mut Walk) -> Vec<Finding> {
                     w.fired(RULES[4], s.headline.clone());
                     out.push(s);
                 }
+                None if input.local.net_up.is_none() => w.skipped(RULES[4], "upload not measured"),
                 None => w.passed(
                     RULES[4],
                     "no RTT above 3× its baseline while upload is near its peak",
@@ -860,11 +865,40 @@ mod tests {
         assert_eq!(at("Upload not saturated").outcome, Outcome::Skipped);
         assert_eq!(at("CPU").outcome, Outcome::Skipped);
         assert_eq!(v.findings, diagnose(&input));
+        assert_eq!(at("No sign-in page").outcome, Outcome::Skipped);
         assert_eq!(at("Every host answers").reads.len(), 4);
         assert_eq!(
             at("CPU").reads,
             [Source::Metric(Metric::CpuBusy)],
             "a skipped rule still names what it reads"
+        );
+    }
+
+    #[test]
+    fn a_step_that_measured_nothing_is_skipped_not_passed() {
+        let members = [member(Role::IcmpIp4, "icmp://1.1.1.1", 0.0, 8.0)];
+        let v = explain(&Input {
+            members: &members,
+            local: Local::default(),
+            captive: None,
+            upload_peak_bps: 0.0,
+            via_vpn: false,
+            captive_portal: false,
+        });
+        let passed: Vec<_> = v
+            .walk
+            .iter()
+            .filter(|s| s.outcome == Outcome::Passed)
+            .map(|s| s.check)
+            .collect();
+        assert_eq!(
+            passed,
+            [
+                "Network connection",
+                "Internet reachable",
+                "ISP not losing packets",
+                "Every host answers"
+            ]
         );
     }
 }
