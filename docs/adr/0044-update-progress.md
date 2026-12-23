@@ -1,5 +1,7 @@
 # Settings → Updates shows one progress bar and every step, after Windows' own guidance
 
+[ADR 0050](0050-updates-are-offered-on-the-overview.md) moves the offer to the Overview too, with its change log, and fixes the space each step takes.
+
 Before this, an update showed a line of small grey text that changed in place, and nothing while the MSI downloaded. The owner asked for a progress bar and a flow that follows published UX guidance. `update::Step` names each state; the Panel draws it.
 
 - **Offer:** an InfoBar-style box with the version, the download size, one accent button, Update and restart, and Release notes ([InfoBar](https://learn.microsoft.com/windows/apps/design/controls/infobar)). The button says the app restarts, since Windows Installer closes the tray.

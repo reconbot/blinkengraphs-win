@@ -82,9 +82,8 @@ impl Step {
                 format!("Downloading {version}… {} of {}", mb(*got), mb(*size))
             }
             Step::Verifying => format!("Verifying {version}…"),
-            Step::Installing => format!(
-                "Installing {version}… blinkengraphs closes and reopens when Windows Installer is done."
-            ),
+            // One line in the Panel, which gives a longer one no room (ADR 0050).
+            Step::Installing => format!("Installing {version}… blinkengraphs will reopen."),
         })
     }
 }

@@ -637,11 +637,12 @@ impl App {
         }
         let shared = self.engine.shared.clone();
         let notice = self.export.lock().unwrap().clone();
-        let (offer, update_step) = {
+        let (offer, update_step, update_checked) = {
             let u = self.updates.lock().unwrap();
             (
                 u.checked.newer_than(model::VERSION).cloned(),
                 u.step.clone(),
+                u.checked.at,
             )
         };
         let s = shared.lock().unwrap();
@@ -665,6 +666,7 @@ impl App {
                 .filter(|_| !update::managed()),
             updates_managed: update::managed(),
             update_step: &update_step,
+            update_checked,
         };
         let dragged = self.config.panel_height;
         let actions = self.panel.show(ui, &view, &mut self.config);
@@ -813,8 +815,8 @@ fn save_dialog(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&file[..len])))
 }
 
-/// Checks GitHub once a day, while Settings allow it, and again at once when the prerelease
-/// choice changes. The result is also written for the command line (`update::Checked`).
+/// Checks GitHub at launch, then once a day (an hour after a failed check), while Settings allow
+/// it, and again when the prerelease choice changes. The result is also written for the command line (`update::Checked`).
 fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
     let updates = Arc::new(Mutex::new(Updates {
         checked: update::Checked::load(),
@@ -833,7 +835,27 @@ fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
                     update::win::check(model::VERSION, want.prereleases),
                 );
                 let _ = checked.save();
-                state.lock().unwrap().checked = checked;
+                let mut u = state.lock().unwrap();
+                // Settings says how the newest check went, but never over a click's own step.
+                match (&u.step, &checked.error) {
+                    (step, _) if step.busy() => {}
+                    (
+                        update::Step::Failed {
+                            during: update::Stage::Install,
+                            ..
+                        },
+                        _,
+                    ) => {}
+                    (_, Some(e)) => {
+                        u.step = update::Step::Failed {
+                            during: update::Stage::Check,
+                            error: e.clone(),
+                        }
+                    }
+                    (_, None) => u.step = update::Step::Idle,
+                }
+                u.checked = checked;
+                drop(u);
                 asked_for = Some(want.prereleases);
             }
             std::thread::sleep(Duration::from_secs(600));

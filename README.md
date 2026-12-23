@@ -43,7 +43,7 @@ Inspired by [iStat Menus](https://bjango.com/mac/istatmenus/), [MenuMeters](http
 2. Run it and choose **Just me** or **Everyone**. Builds are signed, but SmartScreen can still warn about a newly issued certificate until it builds reputation.
 3. Click the graphs in the taskbar. If you don't see them, Windows has put them in the tray's overflow menu: drag them out, or choose **Settings → Taskbar → Show → Strip** in blinkengraphs.
 
-It starts at sign-in and offers updates when there are any; nothing installs until you say so. Uninstall it from Windows Settings like any app. Your settings stay.
+It starts at sign-in. A newer release shows on the Overview with what's new in it; nothing installs until you say so. Uninstall it from Windows Settings like any app. Your settings stay.
 
 A portable zip is in the same release; keep its programs together. Every push to `main` also publishes a prerelease on the [Releases page](https://github.com/reconbot/blinkengraphs-win/releases).
 

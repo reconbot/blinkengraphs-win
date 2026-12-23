@@ -1,10 +1,12 @@
 //! Finding a newer release on GitHub, and the last check's result (ADR 0028). The download,
 //! its checks and the install are Windows-only, in [`win`].
 
+mod notes;
 mod step;
 #[cfg(windows)]
 pub mod win;
 
+pub use notes::{Group, Notes};
 pub use step::{Bar, Stage, Step, mb};
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,8 @@ pub const RELEASES: &str =
     "https://api.github.com/repos/reconbot/blinkengraphs-win/releases?per_page=20";
 /// How often the tray checks.
 pub const EVERY_SECS: u64 = 86_400;
+/// How soon it checks again after a failed one, such as at sign-in before the network is up.
+pub const RETRY_SECS: u64 = 3600;
 /// No MSI is near this; a bigger asset is not ours.
 pub const MAX_MSI: u64 = 200 << 20;
 
@@ -31,11 +35,16 @@ pub struct Offer {
     /// Lowercase hex, from the asset's `digest` in the release API.
     pub sha256: String,
     pub size: u64,
+    /// The change log since the running version, newest first.
+    #[serde(default)]
+    pub notes: Vec<Notes>,
 }
 
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -99,15 +108,20 @@ pub fn pick(
     let releases: Vec<Release> =
         serde_json::from_str(json).map_err(|e| format!("reading the release list: {e}"))?;
     let mut best: Option<Offer> = None;
+    let mut newer: Vec<(bool, Notes)> = Vec::new();
     for r in releases {
         if r.draft || (r.prerelease && !prereleases) {
             continue;
         }
         let version = r.tag_name.trim_start_matches('v').to_string();
-        if !ipc::newer(&version, current)
-            || best
-                .as_ref()
-                .is_some_and(|b| !ipc::newer(&version, &b.version))
+        if !ipc::newer(&version, current) {
+            continue;
+        }
+        let body = r.body.as_deref().unwrap_or_default();
+        newer.push((r.prerelease, notes::parse(&version, body)));
+        if best
+            .as_ref()
+            .is_some_and(|b| !ipc::newer(&version, &b.version))
         {
             continue;
         }
@@ -129,6 +143,24 @@ pub fn pick(
             url: a.browser_download_url,
             sha256,
             size: a.size,
+            notes: Vec::new(),
+        });
+    }
+    if let Some(b) = &mut best {
+        // A prerelease's notes cover everything since the last release, so only the offered
+        // one's are shown.
+        newer.retain(|(pre, n)| {
+            n.version == b.version || (!pre && ipc::newer(&b.version, &n.version))
+        });
+        b.notes = newer.into_iter().map(|(_, n)| n).collect();
+        b.notes.sort_by(|a, b| {
+            if ipc::newer(&a.version, &b.version) {
+                std::cmp::Ordering::Less
+            } else if ipc::newer(&b.version, &a.version) {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
         });
     }
     Ok(best)
@@ -176,9 +208,15 @@ pub struct Checked {
 }
 
 impl Checked {
-    /// Never checked, a day since the last check, or a clock that went backwards.
+    /// Never checked, a day since the last check or an hour since a failed one, or a clock
+    /// that went backwards.
     pub fn due(&self, now: u64) -> bool {
-        self.at == 0 || now < self.at || now - self.at >= EVERY_SECS
+        let every = if self.error.is_some() {
+            RETRY_SECS
+        } else {
+            EVERY_SECS
+        };
+        self.at == 0 || now < self.at || now - self.at >= every
     }
 
     /// Takes in a check made at `at`. A failed one keeps the previous offer and says why.
@@ -235,6 +273,7 @@ mod tests {
             url: String::new(),
             sha256: String::new(),
             size: 0,
+            notes: Vec::new(),
         }
     }
 
@@ -370,6 +409,57 @@ mod tests {
         assert!(c.due(1_000_000 + EVERY_SECS));
         assert!(c.due(999_999));
         assert!(Checked::default().due(5));
+    }
+
+    #[test]
+    fn a_failed_check_is_due_again_in_an_hour() {
+        let c = Checked {
+            at: 1_000_000,
+            error: Some("offline".into()),
+            ..Default::default()
+        };
+        assert!(!c.due(1_000_000 + RETRY_SECS - 1));
+        assert!(c.due(1_000_000 + RETRY_SECS));
+    }
+
+    /// The versions whose notes an offer to `current` carries.
+    fn noted(releases: &[(&str, bool)], current: &str, prereleases: bool) -> Vec<String> {
+        let rs: Vec<String> = releases
+            .iter()
+            .map(|(v, pre)| release(&format!("v{v}"), *pre, false, &msi(v, "x64")))
+            .collect();
+        let o = pick(&list(&rs), current, prereleases, "x64")
+            .unwrap()
+            .unwrap();
+        o.notes.into_iter().map(|n| n.version).collect()
+    }
+
+    #[test]
+    fn notes_cover_every_release_since_this_one_newest_first() {
+        let rs = [
+            ("5.3.1-prerelease.99", true),
+            ("5.2.0", false),
+            ("5.3.0", false),
+            ("5.1.0", false),
+        ];
+        assert_eq!(noted(&rs, "5.1.0", false), ["5.3.0", "5.2.0"]);
+    }
+
+    #[test]
+    fn a_prerelease_offer_leaves_out_the_prereleases_before_it() {
+        let rs = [
+            ("5.3.1-prerelease.99", true),
+            ("5.3.1-prerelease.98", true),
+            ("5.3.0", false),
+        ];
+        assert_eq!(noted(&rs, "5.2.0", true), ["5.3.1-prerelease.99", "5.3.0"]);
+    }
+
+    #[test]
+    fn a_cached_offer_from_before_notes_still_loads() {
+        let mut v = serde_json::to_value(offer("7.0.0")).unwrap();
+        v.as_object_mut().unwrap().remove("notes");
+        assert_eq!(serde_json::from_value::<Offer>(v).unwrap(), offer("7.0.0"));
     }
 
     #[test]

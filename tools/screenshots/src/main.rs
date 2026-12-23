@@ -207,6 +207,38 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
         file,
         "Network · hovering one hop's graph reads the same round on every hop".into(),
     ));
+    let mb = 1 << 20;
+    for (file, tab, pose, caption) in [
+        (
+            "panel-update-overview.png",
+            Tab::Overview,
+            Pose::Update(update::Step::Idle, false),
+            "Overview · a newer release",
+        ),
+        (
+            "panel-update-changes.png",
+            Tab::Overview,
+            Pose::Update(update::Step::Idle, true),
+            "Overview · the change log, from What's new",
+        ),
+        (
+            "panel-update-downloading.png",
+            Tab::Overview,
+            Pose::Update(
+                update::Step::Downloading {
+                    got: 5 * mb,
+                    size: 9 * mb,
+                },
+                true,
+            ),
+            "Overview · the update downloading, with nothing moved",
+        ),
+    ] {
+        let config = config::Config::default();
+        let img = panel_image("idle", tab, Range::Min1, config, 1400.0, 2.0, pose);
+        img.save(out.join(file)).unwrap();
+        shots.push((file.into(), caption.into()));
+    }
     for mode in [config::Mode::Dark, config::Mode::Light] {
         shots.push(themes(out, mode));
     }
@@ -287,13 +319,15 @@ fn name_image(name: &str, w: u32, h: u32) -> image::RgbaImage {
 }
 
 /// What a Panel screenshot shows beyond its data.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Pose {
     Still,
     /// The Verdict unfolded into the rules it checked.
     RulesOpen,
     /// The pointer resting here, in points.
     Hover(egui::Pos2),
+    /// A newer release at this step, its change log unfolded or not.
+    Update(update::Step, bool),
 }
 
 /// A point over the Latency graph in the 460-wide Overview, in points.
@@ -312,11 +346,16 @@ fn panel_image(
     pose: Pose,
 ) -> image::RgbaImage {
     use panel::Panel;
-    let scene = Scene::new(name, &config);
+    let mut scene = Scene::new(name, &config);
     let mut panel = Panel::default();
     panel.tab = tab;
     panel.range = range;
     panel.walk_open = pose == Pose::RulesOpen;
+    if let Pose::Update(step, open) = &pose {
+        scene.update = Some(offer());
+        scene.step = step.clone();
+        panel.notes_open = *open;
+    }
     let mut themed = false;
     let mut harness = egui_kittest::Harness::builder()
         .with_size(egui::vec2(460.0, height))
@@ -351,6 +390,41 @@ fn panel_image(
     }
 }
 
+/// A newer release, with the notes of the two since the running one.
+fn offer() -> update::Offer {
+    let notes = |version: &str, title: &str, items: &[&str]| update::Notes {
+        version: version.into(),
+        groups: vec![update::Group {
+            title: title.into(),
+            items: items.iter().map(|s| s.to_string()).collect(),
+        }],
+    };
+    update::Offer {
+        version: "99.1.0".into(),
+        prerelease: false,
+        page: "https://github.com/reconbot/blinkengraphs-win/releases".into(),
+        msi: String::new(),
+        url: String::new(),
+        sha256: String::new(),
+        size: 9 << 20,
+        notes: vec![
+            notes(
+                "99.1.0",
+                "Features",
+                &[
+                    "A latency graph under each Hop",
+                    "The CPU Meter draws one bar per logical CPU",
+                ],
+            ),
+            notes(
+                "99.0.1",
+                "Bug Fixes",
+                &["A tile whose value shrinks to fit keeps its height"],
+            ),
+        ],
+    }
+}
+
 /// A fixture scenario as the running app would hold it: History, the Verdict, processes,
 /// Episodes and a Public Address.
 struct Scene {
@@ -360,6 +434,8 @@ struct Scene {
     episodes: Vec<verdict::Episode>,
     public: [probe::public::Reading; 2],
     adapters: Vec<String>,
+    update: Option<update::Offer>,
+    step: update::Step,
 }
 
 impl Scene {
@@ -414,6 +490,8 @@ impl Scene {
             episodes,
             public,
             adapters,
+            update: None,
+            step: update::Step::Idle,
         }
     }
 
@@ -432,8 +510,9 @@ impl Scene {
             elevated: false,
             config_error: None,
             notice: None,
-            update: None,
-            update_step: &update::Step::Idle,
+            update: self.update.as_ref(),
+            update_step: &self.step,
+            update_checked: NOW - 3600,
             updates_managed: false,
         }
     }
