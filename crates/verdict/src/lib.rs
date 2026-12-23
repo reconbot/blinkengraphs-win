@@ -252,7 +252,7 @@ impl Verdict {
             State::Off => return vec![],
             State::Paused => {
                 return vec![because(
-                    "Measuring",
+                    "Measurements running",
                     "not measuring: in a Pause, or one just ended".into(),
                 )];
             }
@@ -260,7 +260,7 @@ impl Verdict {
             State::Checking if !evidence => vec![
                 walk.remove(0),
                 because(
-                    "Measuring",
+                    "Results to judge",
                     "no Gateway or Internet Probe has a result yet".into(),
                 ),
             ],
