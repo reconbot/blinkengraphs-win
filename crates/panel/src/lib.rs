@@ -1,5 +1,6 @@
 mod settings;
 pub mod theme;
+mod updates;
 
 use config::Config;
 use egui::{Align, Color32, Layout, RichText, Ui, vec2};
@@ -35,6 +36,8 @@ pub struct View<'a> {
     pub update: Option<&'a update::Offer>,
     /// Where a check or an install started here stands.
     pub update_step: &'a update::Step,
+    /// When the last check was, Unix seconds; 0 before the first.
+    pub update_checked: u64,
     /// Updates turned off by policy: Settings → Updates is locked (ADR 0029).
     pub updates_managed: bool,
 }
@@ -167,6 +170,8 @@ pub struct Panel {
     pub pinned: bool,
     /// The Verdict's rule walk is unfolded under it.
     pub walk_open: bool,
+    /// The change log is unfolded in the Overview's update offer.
+    pub notes_open: bool,
     /// What a rule clicked in the walk reads, flashed where its tab shows it.
     focus: Option<Focus>,
     /// Each tab's whole height in points as last drawn, by [`Tab::index`]; 0 until drawn.
@@ -204,6 +209,7 @@ impl Default for Panel {
             previewing: None,
             pinned: false,
             walk_open: false,
+            notes_open: false,
             focus: None,
             fit: [0.0; 4],
         }
@@ -257,6 +263,11 @@ impl Panel {
                 let tab = self.tab;
                 let out = scroll.show(ui, |ui| {
                     self.walk(ui, view);
+                    if self.tab == Tab::Overview {
+                        let mut asked = settings::Asked::default();
+                        updates::notice(ui, view, &mut self.notes_open, &mut asked);
+                        asked.updates(&mut actions);
+                    }
                     self.graph_picker(ui, view);
                     self.tab_content(ui, view, config, &mut actions)
                 });
@@ -298,18 +309,7 @@ impl Panel {
                 if asked.quit {
                     actions.push(Action::Quit);
                 }
-                if asked.check_update {
-                    actions.push(Action::CheckUpdate);
-                }
-                if asked.install_update {
-                    actions.push(Action::InstallUpdate);
-                }
-                if asked.cancel_update {
-                    actions.push(Action::CancelUpdate);
-                }
-                if asked.release_notes {
-                    actions.push(Action::ReleaseNotes);
-                }
+                asked.updates(actions);
             }
         }
     }
@@ -2842,7 +2842,6 @@ fn base_plot(id: &str, height: f32, w: Window) -> Plot<'static> {
         .show_y(false)
 }
 
-/// One line offering a newer release; nothing installs without the click (ADR 0028).
 pub fn severity_dot(s: Severity) -> Color32 {
     severity_color(s)
 }
@@ -2850,7 +2849,7 @@ pub fn severity_dot(s: Severity) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     #[test]
     fn a_click_reopens_where_it_was_then_goes_to_overview_then_closes() {
@@ -2930,6 +2929,7 @@ mod tests {
                     notice: None,
                     update: None,
                     update_step: &update::Step::Idle,
+                    update_checked: 0,
                     updates_managed: false,
                 };
                 panel.show(ui, &view, &mut config);
@@ -2991,6 +2991,7 @@ mod tests {
                         notice: None,
                         update: None,
                         update_step: &update::Step::Idle,
+                        update_checked: 0,
                         updates_managed: false,
                     };
                     panel.show(ui, &view, &mut config);
@@ -3039,6 +3040,7 @@ mod tests {
             notice: None,
             update: None,
             update_step: &update::Step::Idle,
+            update_checked: 0,
             updates_managed: false,
         };
         let actions = std::cell::RefCell::new(Vec::new());
@@ -3098,9 +3100,10 @@ mod tests {
                     notice: None,
                     update: offer.as_ref(),
                     update_step: &step,
+                    update_checked: 0,
                     updates_managed: false,
                 };
-                settings::updates(ui, &view, &mut asked.borrow_mut());
+                updates::section(ui, &view, &mut asked.borrow_mut());
             });
         harness.step();
         harness.get_by_label(expect);
@@ -3121,12 +3124,163 @@ mod tests {
             url: "https://github.com/x.msi".into(),
             sha256: "0".repeat(64),
             size: 10 << 20,
+            notes: vec![update::Notes {
+                version: "8.1.0".into(),
+                groups: vec![update::Group {
+                    title: "Features".into(),
+                    items: vec!["A graph under each Hop".into()],
+                }],
+            }],
         }
     }
 
     #[test]
     fn settings_says_up_to_date_when_a_check_finds_nothing() {
         updates_after(update::Step::Newest, None, None, "You're up to date.");
+    }
+
+    /// The Overview with `offer` at `step`: the actions a click on `click` asked for, whether
+    /// the change log shows after it, and where the CPU tile under the offer sits.
+    fn overview_offer(
+        step: update::Step,
+        offer: Option<update::Offer>,
+        click: Option<&str>,
+    ) -> (Vec<Action>, bool, f32) {
+        let mut h = History::open(None, config::Config::default().history_limits());
+        let now = 1_800_000_000;
+        fixtures::populate(&mut h, &fixtures::all().remove(2), now);
+        let mut config = config::Config::default();
+        let mut panel = Panel::default();
+        let actions = std::cell::RefCell::new(Vec::new());
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 1080.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(|ui| {
+                let view = View {
+                    history: &h,
+                    findings: &[],
+                    walk: &[],
+                    diagnostics_off: false,
+                    processes: &[],
+                    episodes: &[],
+                    adapters: &[],
+                    links: &[],
+                    public: None,
+                    now,
+                    elevated: false,
+                    config_error: None,
+                    notice: None,
+                    update: offer.as_ref(),
+                    update_step: &step,
+                    update_checked: now,
+                    updates_managed: false,
+                };
+                actions
+                    .borrow_mut()
+                    .extend(panel.show(ui, &view, &mut config));
+            });
+        harness.run_steps(3);
+        if let Some(c) = click {
+            harness.get_by_label(c).click();
+            harness.run_steps(3);
+        }
+        let log = harness.query_by_label("A graph under each Hop").is_some();
+        let below = harness.get_by_label("CPU").rect().top();
+        drop(harness);
+        (actions.into_inner(), log, below)
+    }
+
+    #[test]
+    fn the_overview_offers_an_update_and_unfolds_its_change_log() {
+        let (_, log, folded) = overview_offer(update::Step::Idle, Some(offer()), None);
+        assert!(!log);
+        let (actions, log, unfolded) =
+            overview_offer(update::Step::Idle, Some(offer()), Some("What's new ⌄"));
+        assert!(log && actions.is_empty());
+        assert!(unfolded > folded);
+        let (actions, ..) = overview_offer(
+            update::Step::Idle,
+            Some(offer()),
+            Some("Update and restart"),
+        );
+        assert!(actions.contains(&Action::InstallUpdate), "{actions:?}");
+        let (_, _, none) = overview_offer(update::Step::Idle, None, None);
+        assert!(none < folded, "no offer takes no room");
+    }
+
+    fn working() -> [update::Step; 5] {
+        [
+            update::Step::Checking,
+            update::Step::Downloading {
+                got: 0,
+                size: 10 << 20,
+            },
+            update::Step::Downloading {
+                got: 10 << 20,
+                size: 10 << 20,
+            },
+            update::Step::Verifying,
+            update::Step::Installing,
+        ]
+    }
+
+    #[test]
+    fn an_update_s_progress_moves_nothing_on_the_overview() {
+        let (_, _, idle) = overview_offer(update::Step::Idle, Some(offer()), None);
+        for step in working() {
+            let at = overview_offer(step.clone(), Some(offer()), None).2;
+            assert_eq!(at, idle, "{step:?}");
+        }
+    }
+
+    #[test]
+    fn neither_a_check_nor_its_result_moves_anything_in_settings() {
+        let h = History::open(None, config::Config::default().history_limits());
+        let end = |step: update::Step, offer: Option<update::Offer>| {
+            let bottom = std::cell::Cell::new(0.0);
+            let mut harness = egui_kittest::Harness::builder()
+                .allow_missing_glyphs()
+                .with_size(vec2(420.0, 400.0))
+                .build_ui(|ui| {
+                    let view = View {
+                        history: &h,
+                        findings: &[],
+                        walk: &[],
+                        diagnostics_off: false,
+                        processes: &[],
+                        episodes: &[],
+                        adapters: &[],
+                        links: &[],
+                        public: None,
+                        now: 100,
+                        elevated: false,
+                        config_error: None,
+                        notice: None,
+                        update: offer.as_ref(),
+                        update_step: &step,
+                        update_checked: 40,
+                        updates_managed: false,
+                    };
+                    updates::section(ui, &view, &mut settings::Asked::default());
+                    bottom.set(ui.cursor().top());
+                });
+            harness.run_steps(3);
+            drop(harness);
+            bottom.get()
+        };
+        let idle = end(update::Step::Idle, None);
+        let failed = update::Step::Failed {
+            during: update::Stage::Check,
+            error: "a reason far too long for one line of the Panel, so it is cut short".into(),
+        };
+        for step in [update::Step::Checking, update::Step::Newest, failed] {
+            assert_eq!(end(step.clone(), None), idle, "{step:?}");
+        }
+        let idle = end(update::Step::Idle, Some(offer()));
+        for step in working() {
+            assert_eq!(end(step.clone(), Some(offer())), idle, "{step:?}");
+        }
     }
 
     #[test]
@@ -3170,7 +3324,7 @@ mod tests {
     }
 
     #[test]
-    fn checking_hides_check_for_updates() {
+    fn checking_disables_check_for_updates() {
         let h = History::open(None, config::Config::default().history_limits());
         let mut harness = egui_kittest::Harness::builder()
             .allow_missing_glyphs()
@@ -3191,13 +3345,19 @@ mod tests {
                     notice: None,
                     update: None,
                     update_step: &update::Step::Checking,
+                    update_checked: 0,
                     updates_managed: false,
                 };
-                settings::updates(ui, &view, &mut settings::Asked::default());
+                updates::section(ui, &view, &mut settings::Asked::default());
             });
         harness.step();
         harness.get_by_label("Checking for updates…");
-        assert!(harness.query_by_label("Check for updates").is_none());
+        assert!(
+            harness
+                .get_by_label("Check for updates")
+                .accesskit_node()
+                .is_disabled()
+        );
     }
 
     #[test]
@@ -3228,6 +3388,7 @@ mod tests {
                     notice: None,
                     update: None,
                     update_step: &update::Step::Idle,
+                    update_checked: 0,
                     updates_managed: false,
                 };
                 panel.borrow_mut().show(ui, &view, &mut config);
@@ -3272,6 +3433,7 @@ mod tests {
                         notice: None,
                         update: None,
                         update_step: &update::Step::Idle,
+                        update_checked: 0,
                         updates_managed: false,
                     };
                     panel.show(ui, &view, &mut config);
@@ -3329,6 +3491,7 @@ mod tests {
                     notice: None,
                     update: None,
                     update_step: &update::Step::Idle,
+                    update_checked: 0,
                     updates_managed: false,
                 };
                 panel.borrow_mut().show(ui, &view, &mut config);
@@ -3425,6 +3588,7 @@ mod tests {
             notice: None,
             update: None,
             update_step: &update::Step::Idle,
+            update_checked: 0,
             updates_managed: false,
         };
         let mut panel = Panel::default();
