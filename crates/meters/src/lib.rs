@@ -260,8 +260,8 @@ pub fn menu_icon(
     match config.menu_icon {
         MenuIcon::App => render::app_icon(px, &config.appearance.taskbar_palette(taskbar), None),
         MenuIcon::Verdict => {
-            // No findings: Diagnostics is off, so the icon draws uncolored.
-            let status = findings.first().map(|f| match f.severity {
+            // Uncolored with Diagnostics off, and where the Verdict judges nothing yet.
+            let status = findings.first().and_then(|f| f.judged()).map(|s| match s {
                 verdict::Severity::Crit => Status::Crit,
                 verdict::Severity::Warn => Status::Warn,
                 _ => Status::Ok,

@@ -307,13 +307,50 @@ pub fn diagnose(h: &History, c: &Config, seen: &Seen, now: u64) -> Option<verdic
                 body_bytes: g.body_bytes,
             }),
         upload_peak_bps: peak,
-        path_up: seen.net.path_up,
-        via_missing: via_missing(c, seen.links),
         via_vpn: seen.net.via_vpn || tunnel,
         captive_portal: seen.net.captive_portal,
-        since_pause_s: h.since_pause_s(now as f64),
-        recent_window_s: h.window_s(),
     }))
+}
+
+/// The Offline headline, when there is no path or no adapter Diagnostics' `via` names.
+fn offline(c: &Config, net: &Network, links: &[model::Link]) -> Option<String> {
+    if !net.path_up {
+        return Some("No network connection".into());
+    }
+    via_missing(c, links).map(|a| format!("{a} not connected"))
+}
+
+/// Whether a Gateway or Internet member with stats has a Round started at or after `from`, or
+/// none of them is on (spec `rules/verdict-state.md`, Input).
+fn evidence(h: &History, c: &Config, links: &[model::Link], from: f64, now: u64) -> bool {
+    let judges = |r: Role| r == Role::Gateway || r.is_internet();
+    if !c
+        .diagnostics
+        .members
+        .iter()
+        .any(|m| judges(m.role) && m.row.enabled())
+    {
+        return true;
+    }
+    let (members, tunnel) = verdict_members(h, c, links, now);
+    // Set back, the wall clock would put every new Round before `from`.
+    let from = if from > now as f64 + 1.0 { 0.0 } else { from };
+    members.iter().filter(|m| judges(m.role)).any(|m| {
+        let link = match carrier(links) {
+            Some(c) if tunnel && m.role == Role::Gateway => Some(c),
+            _ => h.followed(),
+        };
+        h.newest_on(link, &m.probe)
+            .is_some_and(|at| at as f64 >= from)
+    })
+}
+
+/// The Link that carries a tunnel: the first active one that is not a tunnel itself.
+fn carrier(links: &[model::Link]) -> Option<&model::LinkId> {
+    links
+        .iter()
+        .find(|l| l.kind != model::LinkKind::Vpn)
+        .map(|l| &l.id)
 }
 
 /// The network members with stats on the followed Link, in role order, and whether that Link
@@ -330,11 +367,7 @@ pub fn verdict_members(
         .followed()
         .and_then(|f| links.iter().find(|l| &l.id == f))
         .is_some_and(|l| l.kind == model::LinkKind::Vpn);
-    let carrier = links
-        .iter()
-        .find(|l| l.kind != model::LinkKind::Vpn)
-        .map(|l| &l.id)
-        .filter(|_| tunnel);
+    let carrier = carrier(links).filter(|_| tunnel);
     let d = &c.diagnostics;
     let members = d
         .members
@@ -407,8 +440,13 @@ struct Monitor<S> {
     settles: HashMap<model::LinkId, Vec<history::pause::Pause>>,
     /// The Captive-portal member's last successful GET.
     captive: Option<HttpGet>,
-    /// Turns each run of the rules into the Verdict shown (spec `rules/verdict.md`, Settling).
-    settler: verdict::Settler,
+    /// The Verdict's state, and Settling inside it (spec `rules/verdict-state.md`).
+    machine: verdict::Machine<Option<model::LinkId>>,
+    /// When the path or the `via` adapter last came back, or the followed Link changed: a Round
+    /// from before says nothing about the network now.
+    network_since: f64,
+    was_offline: bool,
+    was_followed: Option<model::LinkId>,
     /// Each rule's stretch in the settled Verdict, kept as recent events.
     episodes: verdict::Episodes,
     timing: verdict::Timing,
@@ -490,7 +528,7 @@ impl<S: Sensors> Monitor<S> {
             e
         };
         let now = Instant::now();
-        Self {
+        let mut monitor = Self {
             config,
             shared,
             sensors,
@@ -506,7 +544,10 @@ impl<S: Sensors> Monitor<S> {
             delayed_until: wait_until,
             settles: HashMap::new(),
             captive: None,
-            settler: verdict::Settler::default(),
+            machine: verdict::Machine::default(),
+            network_since: 0.0,
+            was_offline: false,
+            was_followed: None,
             episodes,
             timing: {
                 let v = config::defaults::get().verdict;
@@ -519,7 +560,10 @@ impl<S: Sensors> Monitor<S> {
             next_sample: now,
             next_procs: now,
             next_adapters: now,
-        }
+        };
+        let shared = monitor.shared.clone();
+        monitor.pause_verdict(&mut shared.lock().unwrap());
+        monitor
     }
 
     fn command(&mut self, c: Command) {
@@ -572,12 +616,29 @@ impl<S: Sensors> Monitor<S> {
     /// Measuring stops at `at`: a Pause begins and the Prober rests.
     fn stop(&mut self, at: f64) {
         self.prober.set_paused(true);
-        self.settler.reset();
-        let mut s = self.shared.lock().unwrap();
+        let shared = self.shared.clone();
+        let mut s = shared.lock().unwrap();
+        self.pause_verdict(&mut s);
         let closed = self.episodes.pause();
         save_episodes(&self.episodes, &closed, &mut s);
         s.history.begin_pause(at);
         s.paused = true;
+    }
+
+    /// Shows the Verdict as Paused: at a launch, and as soon as measuring stops, since no tick
+    /// judges until it resumes.
+    fn pause_verdict(&mut self, s: &mut Shared) {
+        let run = verdict::Run {
+            diagnostics_on: self.config.diagnostics.enabled,
+            paused: true,
+            offline: None,
+            link: None,
+            evidence: false,
+            firing: &[],
+        };
+        let at = self.epoch.elapsed().as_secs_f64();
+        s.findings = self.machine.run(at, run, self.timing);
+        s.walk = verdict::Verdict::default().walk_in(self.machine.state(), false);
     }
 
     /// Measuring resumes at `at`; the Pause lasts `pause_s` more (spec `rules/history.md`,
@@ -771,23 +832,40 @@ impl<S: Sensors> Monitor<S> {
             captive: self.captive,
         };
         let v = diagnose(&s.history, &self.config, &seen, at);
+        let offline = offline(&self.config, &net, &s.links);
+        let link = s.history.followed().cloned();
+        if (self.was_offline && offline.is_none()) || self.was_followed != link {
+            self.network_since = wall;
+        }
+        self.was_offline = offline.is_some();
+        self.was_followed = link.clone();
+        let resumed = s.history.pause_end().unwrap_or(0.0);
+        let from = resumed.max(self.network_since);
+        let evidence = net.captive_portal || evidence(&s.history, &self.config, &s.links, from, at);
         s.diagnostics_off = v.is_none();
-        (s.findings, s.walk) = match v {
-            Some(v) => (
-                self.settler.settle(
-                    now.duration_since(self.epoch).as_secs_f64(),
-                    &v.findings,
-                    self.timing,
-                ),
-                v.walk,
-            ),
-            None => {
-                self.settler.reset();
-                (vec![], vec![])
-            }
+        let v = v.unwrap_or_default();
+        let firing: Vec<_> = v
+            .findings
+            .iter()
+            .filter(|f| f.rule.is_some())
+            .cloned()
+            .collect();
+        let run = verdict::Run {
+            diagnostics_on: !s.diagnostics_off,
+            paused: wall < resumed,
+            offline,
+            link,
+            evidence,
+            firing: &firing,
         };
+        let clock = now.saturating_duration_since(self.epoch).as_secs_f64();
+        s.findings = self.machine.run(clock, run, self.timing);
+        s.walk = v.walk_in(self.machine.state(), evidence);
         self.episodes.retain(s.history.episode_floor());
-        let changed = if s.diagnostics_off {
+        let changed = if matches!(
+            self.machine.state(),
+            verdict::State::Off | verdict::State::Paused
+        ) {
             self.episodes.pause()
         } else {
             let link = s.history.followed().cloned();

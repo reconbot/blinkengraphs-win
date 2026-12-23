@@ -3,8 +3,10 @@ use model::{Disk, Metric, Pressure, Probe, ProbeStat, Role};
 mod episode;
 pub mod path;
 mod settle;
+mod state;
 pub use episode::{Episode, Episodes};
 pub use settle::{Settler, Timing};
+pub use state::{Machine, Run, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FaultDomain {
@@ -24,6 +26,8 @@ pub enum FaultDomain {
     CaptivePortal,
     /// Measurements resuming after a Pause; never a fault.
     Paused,
+    /// Nothing to judge yet; never a fault.
+    Checking,
 }
 
 #[derive(
@@ -43,6 +47,15 @@ pub struct Finding {
     pub domain: FaultDomain,
     pub severity: Severity,
     pub headline: String,
+}
+
+impl Finding {
+    /// The severity to color it by; `None` for Paused and Checking, which judge nothing (spec
+    /// `rules/verdict-state.md`).
+    pub fn judged(&self) -> Option<Severity> {
+        (!matches!(self.domain, FaultDomain::Paused | FaultDomain::Checking))
+            .then_some(self.severity)
+    }
 }
 
 /// A network Diagnostics member with stats (spec `rules/verdict.md`, Input).
@@ -79,22 +92,15 @@ pub struct Input<'a> {
     pub captive: Option<Captive>,
     /// Highest upload rate in the `net` member's History; stands in for the unknown link capacity.
     pub upload_peak_bps: f64,
-    /// Whether the OS reports any usable network path.
-    pub path_up: bool,
-    /// The adapter Diagnostics' `via` names, when it is absent.
-    pub via_missing: Option<String>,
     /// Whether the traffic goes through a VPN tunnel.
     pub via_vpn: bool,
     /// The OS reports a captive network.
     pub captive_portal: bool,
-    /// Seconds since the last Pause ended; `None` when none has since launch.
-    pub since_pause_s: Option<u64>,
-    /// `defaults.json` `history.recent_window_s`.
-    pub recent_window_s: u64,
 }
 
 /// Each rule's id, in the spec's order, which breaks severity ties (spec `rules/verdict.md`,
-/// Settling). A VPN headline keeps the id of the rule it replaces.
+/// Settling), or the state a Finding speaks for: the first three. A VPN headline keeps the id of
+/// the rule it replaces.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -102,6 +108,7 @@ pub struct Input<'a> {
 pub enum Rule {
     Offline,
     Resuming,
+    Checking,
     GatewayUnreachable,
     LanUnstable,
     CaptivePortal,
@@ -117,6 +124,14 @@ pub enum Rule {
     MemoryExhausted,
     Paging,
     DiskSaturated,
+}
+
+impl Rule {
+    /// Whether it judges this machine rather than the network (spec `rules/verdict.md`, Local
+    /// rules).
+    pub fn is_local(self) -> bool {
+        self >= Rule::CpuPinned
+    }
 }
 
 const LOSS_WARN: f32 = 0.05;
@@ -195,38 +210,12 @@ pub fn diagnose(input: &Input) -> Vec<Finding> {
     explain(input).findings
 }
 
-/// The Findings, most severe first and never empty, with each rule as it was checked.
+/// The Findings, most severe first and never empty, with each rule as it was checked. They assume
+/// a network path and measurements: `Machine` decides whether there is a network to judge.
 pub fn explain(input: &Input) -> Verdict {
     let mut w = Walk::default();
-    let offline = |headline: String| {
-        vec![Finding {
-            rule: Some(Rule::Offline),
-            domain: FaultDomain::Offline,
-            severity: Severity::Crit,
-            headline,
-        }]
-    };
-    let mut out = if !input.path_up {
-        w.fired(
-            "Network connection",
-            "the OS reports no usable network path",
-        );
-        offline("No network connection".into())
-    } else if let Some(a) = &input.via_missing {
-        w.fired("Network connection", format!("{a} is absent"));
-        offline(format!("{a} not connected"))
-    } else if resuming(input) {
-        w.fired("Measuring", "a Pause just ended; no Probe has results yet");
-        vec![Finding {
-            rule: Some(Rule::Resuming),
-            domain: FaultDomain::Paused,
-            severity: Severity::Ok,
-            headline: "Resuming measurements".into(),
-        }]
-    } else {
-        w.passed("Network connection", "the OS reports a usable path");
-        network(input, &mut w)
-    };
+    w.passed("Network connection", "the OS reports a usable path");
+    let mut out = network(input, &mut w);
     out.extend(local(input, &mut w));
     if out.is_empty() {
         out.push(Finding {
@@ -244,6 +233,42 @@ pub fn explain(input: &Input) -> Verdict {
     Verdict {
         findings: out,
         walk,
+    }
+}
+
+impl Verdict {
+    /// The walk as the Panel shows it in `state`: how the state was reached, then the rules that
+    /// were checked in it.
+    pub fn walk_in(self, state: &State, evidence: bool) -> Vec<Step> {
+        const LOCAL: [&str; 3] = ["CPU", "Memory", "Disk"];
+        let because = |check, detail: String| Step {
+            outcome: Outcome::Fired,
+            check,
+            detail,
+            reads: vec![],
+        };
+        let mut walk = self.walk;
+        let mut first = match state {
+            State::Off => return vec![],
+            State::Paused => {
+                return vec![because(
+                    "Measuring",
+                    "not measuring: in a Pause, or one just ended".into(),
+                )];
+            }
+            State::Offline(headline) => vec![because("Network connection", headline.clone())],
+            State::Checking if !evidence => vec![
+                walk.remove(0),
+                because(
+                    "Measuring",
+                    "no Gateway or Internet Probe has a result yet".into(),
+                ),
+            ],
+            State::Checking | State::Judged => return walk,
+        };
+        walk.retain(|s| LOCAL.contains(&s.check));
+        first.extend(walk);
+        first
     }
 }
 
@@ -272,18 +297,6 @@ fn reads(input: &Input, check: &str) -> Vec<Source> {
         "Disk" => vec![Source::Metric(Metric::DiskBusy)],
         _ => vec![],
     }
-}
-
-/// Right after a Pause no Probe has stats yet; that is not a fault (spec `rules/verdict.md`, Resuming).
-fn resuming(input: &Input) -> bool {
-    let measured = input
-        .members
-        .iter()
-        .any(|m| m.role == Role::Gateway || m.role.is_internet());
-    !measured
-        && input
-            .since_pause_s
-            .is_some_and(|s| s < input.recent_window_s)
 }
 
 /// Loss as shown, a whole percent, so a fraction can't flip which Probe a headline names.
@@ -827,12 +840,8 @@ mod tests {
             local: Local::default(),
             captive: None,
             upload_peak_bps: 0.0,
-            path_up: true,
-            via_missing: None,
             via_vpn: false,
             captive_portal: false,
-            since_pause_s: None,
-            recent_window_s: 60,
         };
         let v = explain(&input);
         let fired: Vec<_> = v

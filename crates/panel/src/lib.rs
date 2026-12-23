@@ -333,7 +333,7 @@ impl Panel {
         let Some(top) = view.findings.first() else {
             return;
         };
-        let go = banner_frame(severity_color(top.severity))
+        let go = banner_frame(finding_color(top))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 rule_walk(ui, view)
@@ -378,11 +378,11 @@ impl Panel {
             }
             let now = ui.input(|i| i.time);
             // Settling already holds a line that flickers (spec `rules/verdict.md`).
-            let lower: Vec<(String, Severity)> = view
+            let lower: Vec<(String, Color32)> = view
                 .findings
                 .iter()
                 .skip(1)
-                .map(|f| (f.headline.clone(), f.severity))
+                .map(|f| (f.headline.clone(), finding_color(f)))
                 .collect();
             let (walk, sign_in) = verdict_banner(ui, view, &lower, self.walk_open);
             if walk {
@@ -1688,14 +1688,14 @@ fn pin(ui: &mut Ui, pinned: bool) -> egui::Response {
 fn verdict_banner(
     ui: &mut Ui,
     view: &View,
-    lower: &[(String, Severity)],
+    lower: &[(String, Color32)],
     open: bool,
 ) -> (bool, bool) {
     let (findings, walk) = (view.findings, view.walk);
     let Some(top) = findings.first() else {
         return (false, false);
     };
-    let color = severity_color(top.severity);
+    let color = finding_color(top);
     let mut clicked = false;
     let mut signed_in = false;
     banner_frame(color).show(ui, |ui| {
@@ -1722,12 +1722,12 @@ fn verdict_banner(
                     });
                 }
             });
-            for (headline, severity) in lower {
+            for (headline, color) in lower {
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!("   {headline}"))
                             .small()
-                            .color(severity_color(*severity)),
+                            .color(*color),
                     )
                     .selectable(false),
                 );
@@ -1778,6 +1778,11 @@ fn sign_in(ui: &mut Ui, findings: &[Finding]) -> bool {
             .clicked()
     })
     .inner
+}
+
+/// Its severity's color, or weak text where nothing is judged yet (spec `rules/verdict-state.md`).
+fn finding_color(f: &verdict::Finding) -> Color32 {
+    f.judged().map_or(theme::text_weak(), severity_color)
 }
 
 /// The Verdict's box, in its severity's color; the open rule walk below it takes the same.
@@ -1937,7 +1942,7 @@ fn network_severity(findings: &[verdict::Finding]) -> Severity {
     use verdict::FaultDomain as D;
     findings
         .iter()
-        .filter(|f| !matches!(f.domain, D::Clear | D::LocalLoad | D::Paused))
+        .filter(|f| !matches!(f.domain, D::Clear | D::LocalLoad | D::Paused | D::Checking))
         .map(|f| f.severity)
         .max()
         .unwrap_or(Severity::Ok)

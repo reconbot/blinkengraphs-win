@@ -33,6 +33,11 @@ impl Settler {
         self.tracks.clear();
     }
 
+    /// The same for the network and DNS rules alone: the network they judged is gone.
+    pub fn reset_network(&mut self) {
+        self.tracks.retain(|r, _| r.is_local());
+    }
+
     /// The Verdict shown at `at` (seconds) for the rules' `findings` then.
     pub fn settle(&mut self, at: f64, findings: &[Finding], t: Timing) -> Vec<Finding> {
         let firing: BTreeMap<Rule, &Finding> =
@@ -52,9 +57,9 @@ impl Settler {
             let start = *track.start.get_or_insert(at);
             track.last = at;
             track.finding = f.clone();
-            // The OS reports these; they are not measured, so they don't wait.
-            let at_once = matches!(rule, Rule::Offline | Rule::CaptivePortal | Rule::Resuming);
-            track.shown |= at_once || at - start >= t.sustain_s;
+            // A sign-in page is a state of the network, not a rate one lost Round can push past
+            // a threshold, so it doesn't wait.
+            track.shown |= rule == Rule::CaptivePortal || at - start >= t.sustain_s;
         }
         self.tracks.retain(|rule, track| {
             firing.contains_key(rule) || (track.shown && at - track.last < t.hold_s)
@@ -98,19 +103,6 @@ impl Settler {
 fn stops(rule: Rule) -> &'static [Rule] {
     use Rule::*;
     match rule {
-        Offline | Resuming => &[
-            GatewayUnreachable,
-            LanUnstable,
-            CaptivePortal,
-            Ipv6Broken,
-            Ipv4Broken,
-            InternetUnreachable,
-            IcmpFiltered,
-            IspLoss,
-            RemoteLoss,
-            UploadSaturated,
-            Dns,
-        ],
         CaptivePortal => &[
             Ipv6Broken,
             Ipv4Broken,
