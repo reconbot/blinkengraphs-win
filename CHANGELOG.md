@@ -1,5 +1,13 @@
 # Changelog
 
+## [8.6.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.5.0...v8.6.0) (2026-12-23)
+
+
+### Features
+
+* **panel:** the Overview offers a newer release with its change log ([#149](https://github.com/reconbot/blinkengraphs-win/issues/149)) ([9c03ac6](https://github.com/reconbot/blinkengraphs-win/commit/9c03ac61eae805f26a766df74d7038309d752b46))
+* the Verdict is a state machine that never says all clear unmeasured ([#148](https://github.com/reconbot/blinkengraphs-win/issues/148)) ([4d90fc4](https://github.com/reconbot/blinkengraphs-win/commit/4d90fc463946b10f6854391b5009a235f401daac))
+
 ## [8.5.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.4.0...v8.5.0) (2026-12-22)
 
 
