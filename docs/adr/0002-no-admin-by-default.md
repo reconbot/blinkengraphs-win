@@ -1,5 +1,7 @@
 # Never require Administrator; Elevated Extras light up only when elevated
 
+Superseded in part by [ADR 0008](0008-elevated-extras-via-companion-service.md), itself dropped: there are no Elevated Extras. Never requiring Administrator still holds.
+
 blinkengraphs must be useful to a standard user on a managed (Entra/Intune) machine, so every default feature uses only APIs that need no Administrator rights:
 - `IcmpSendEcho2` for ICMP Probes and ICMP Hop Traces.
 - Ordinary TCP `connect()` for TCP Probes.

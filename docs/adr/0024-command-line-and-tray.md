@@ -4,7 +4,8 @@ The owner wants `blinkengraphs status` in a terminal. A GUI-subsystem exe can't 
 
 - **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `export`, `series`, `set`, `get`, `ping`, `version`, `update` (ADR 0028), `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).
 - **`blinkengraphs-tray.exe`**, today's app. It measures, owns History and draws the Strip and Panel. The Run key and the Start menu shortcut start it.
-- Later, the companion service for the Elevated Extras (ADR 0008, ADR 0025).
+
+A third program, the companion service, was planned and dropped (ADR 0008, ADR 0025).
 
 The installer puts the folder on the user's PATH for Just me and on the machine's for Everyone. The portable download is a zip, since the two programs must stay side by side.
 

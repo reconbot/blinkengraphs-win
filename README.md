@@ -132,11 +132,6 @@ The same command line runs on Linux, with no background app: it measures while i
 
 If it says Linux doesn't let you ping, run the `sysctl` command it names. It keeps no History yet; `probe --log FILE` keeps a log. How it measures: [ADR 0052](docs/adr/0052-the-linux-command-line.md).
 
-## Planned
-
-- Text labels on Tray Icons and Strip cells where the graph alone doesn't say what it shows
-- Elevated Extras: an optional LocalSystem companion service for per-process network bytes and UDP hop traces ([ADR 0008](docs/adr/0008-elevated-extras-via-companion-service.md))
-
 ## Repositories
 
 | Repo | Contents |

@@ -1,5 +1,7 @@
 # 04 — Elevated Extras without an elevated UI
 
+The Elevated Extras were dropped on 2026-12-24 ([ADR 0008](../adr/0008-elevated-extras-via-companion-service.md)); nothing here is planned.
+
 Researched 2026-11-21. Question: how should blinkengraphs get its two privileged features without running the Panel and Tray Icons as Administrator? The features are:
 - bytes per process on the network;
 - raw-socket Hop Traces (UDP, and TCP if `TCP_ICMP_ERROR_INFO` falls short).
