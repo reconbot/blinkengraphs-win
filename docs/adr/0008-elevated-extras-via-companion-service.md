@@ -1,5 +1,7 @@
 # Elevated Extras come from an optional LocalSystem companion service, not an elevated app
 
+Status: dropped 2026-12-24, never built. The owner took the companion service off the plan, so the app has no network bytes per process and no UDP Hop Traces. The UI still never runs elevated. The rest is kept as the record of what was decided.
+
 Superseded in part: ADR 0002's "detected when the app is already elevated". The UI never runs elevated.
 
 An installer running as admin cannot make later launches elevated, and Administrator protection makes every elevation interactive ([research 04](../research/04-elevated-extras.md)). So:

@@ -119,11 +119,6 @@ The installer puts `blinkengraphs` on your PATH, and `blinken`, the same command
 
 `blinkengraphs.exe` is the command line; `blinkengraphs-tray.exe` is the app it starts ([ADR 0024](docs/adr/0024-command-line-and-tray.md)), only when asked. If the running app is another version, commands stop and say to run `blinkengraphs restart`, so two versions never share the same history and settings.
 
-## Planned
-
-- Text labels on Tray Icons and Strip cells where the graph alone doesn't say what it shows
-- Elevated Extras: an optional LocalSystem companion service for per-process network bytes and UDP hop traces ([ADR 0008](docs/adr/0008-elevated-extras-via-companion-service.md))
-
 ## Repositories
 
 | Repo | Contents |

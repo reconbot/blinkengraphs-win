@@ -1,5 +1,7 @@
 # Ship one dual-mode WiX MSI; system installs add the companion service
 
+Superseded in part: the companion service was dropped before it was built ([ADR 0008](0008-elevated-extras-via-companion-service.md)), so both installs carry the same programs. One dual-mode MSI still holds.
+
 One MSI with `Scope="perUserOrMachine"` ([research 05](../research/05-signing-and-installer.md)), installable two ways:
 
 | | Per-user | Per-machine |
