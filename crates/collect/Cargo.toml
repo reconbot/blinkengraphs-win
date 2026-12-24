@@ -8,6 +8,10 @@ publish = false
 [dependencies]
 model.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+netdev.workspace = true
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_System_SystemInformation",

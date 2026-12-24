@@ -57,7 +57,12 @@ fn lookup(addr: IpAddr) -> Option<String> {
     crate::win::reverse_dns(addr)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn lookup(addr: IpAddr) -> Option<String> {
+    crate::linux::reverse_dns(addr)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn lookup(_: IpAddr) -> Option<String> {
     None
 }

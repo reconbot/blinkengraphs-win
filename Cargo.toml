@@ -18,6 +18,7 @@ records = { path = "crates/records" }
 verdict = { path = "crates/verdict" }
 collect = { path = "crates/collect" }
 probe = { path = "crates/probe" }
+netdev = { path = "crates/netdev" }
 panel = { path = "crates/panel" }
 meters = { path = "crates/meters" }
 engine = { path = "crates/engine" }

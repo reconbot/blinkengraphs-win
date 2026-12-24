@@ -6,9 +6,11 @@ pub mod http;
 pub mod names;
 mod net;
 pub use net::ms as rtt_ms;
+#[cfg(target_os = "linux")]
+mod linux;
 pub mod public;
 mod resolve;
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 mod trace;
 pub mod transport;
 #[cfg(windows)]
@@ -19,7 +21,9 @@ mod win;
 pub fn family_up(v6: bool) -> bool {
     #[cfg(windows)]
     return win::family_up(v6);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return linux::family_up(v6);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = v6;
         true
@@ -32,12 +36,26 @@ pub fn path_up() -> bool {
     family_up(false) || family_up(true)
 }
 
-/// The Links up now. Off Windows none are listed, and every Probe goes where the OS routes it.
+/// The Links up now. Elsewhere none are listed, and every Probe goes where the OS routes it.
 pub fn links() -> Vec<Link> {
     #[cfg(windows)]
     return win::links();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return linux::links();
+    #[cfg(not(any(windows, target_os = "linux")))]
     Vec::new()
+}
+
+/// Why this user can't send ICMP, and what would let them, or `None` when they can.
+pub fn icmp_blocked() -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    if !linux::may_ping() {
+        return Some(
+            "Linux doesn't let this user ping, so ICMP Probes and Hop Traces are skipped. \
+             To allow it: sudo sysctl -w net.ipv4.ping_group_range=\"0 2147483647\"",
+        );
+    }
+    None
 }
 
 use model::{Family, HopResult, Link, LinkId, Probe, ProbeResult, Scheme, Target};

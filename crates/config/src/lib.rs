@@ -880,8 +880,11 @@ pub fn remove_old_history() -> bool {
     any
 }
 
+/// `%APPDATA%\blinkengraphs` on Windows, else under `$XDG_CONFIG_HOME` or `~/.config`.
+/// https://specifications.freedesktop.org/basedir-spec/latest/
 pub fn dir() -> PathBuf {
     std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME").filter(|d| !d.is_empty()))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .unwrap_or_default()

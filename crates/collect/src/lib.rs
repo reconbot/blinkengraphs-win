@@ -1,10 +1,14 @@
-//! Samples every Metric and takes Process Snapshots. Windows only; elsewhere every value is zero.
+//! Samples every Metric and takes Process Snapshots. Windows and Linux; elsewhere every value is zero.
 
 mod calc;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as imp;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod stub;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use stub as imp;
 #[cfg(windows)]
 mod win;
@@ -95,7 +99,7 @@ mod smoke {
 
 /// Seconds the machine has spent asleep since boot: interrupt time counts sleep and the
 /// unbiased one doesn't (research 07 §1). A jump between two readings is a suspend that sent
-/// no notice, such as a critical one. 0 off Windows.
+/// no notice, such as a critical one. 0 where neither Windows nor Linux says.
 pub fn slept_s() -> f64 {
     #[cfg(windows)]
     {
@@ -111,6 +115,8 @@ pub fn slept_s() -> f64 {
         // Both count 100 ns units.
         biased.saturating_sub(unbiased) as f64 / 1e7
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return linux::slept_s();
+    #[cfg(not(any(windows, target_os = "linux")))]
     0.0
 }

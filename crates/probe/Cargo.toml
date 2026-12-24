@@ -8,6 +8,13 @@ publish = false
 [dependencies]
 model = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+netdev.workspace = true
+libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "0.8"
+socket2 = { version = "0.6", features = ["all"] }
+
 [target.'cfg(windows)'.dependencies]
 socket2 = "0.6"
 windows-sys = { version = "0.61", features = [

@@ -79,6 +79,33 @@ pub fn lookup(
     read(v6, dns.as_deref(), https.as_deref())
 }
 
+/// One IP version's reading as text, and whether it is flagged (spec
+/// `rules/public-address.md`, Reading the answers).
+pub fn line(v6: bool, r: &Reading) -> (String, bool) {
+    let asn = |a: &Option<String>| a.as_ref().map(|a| format!(" · AS{a}")).unwrap_or_default();
+    match r {
+        Reading::Agree { address, asn: a } => (format!("{address}{}", asn(a)), false),
+        Reading::Differ { dns, https, .. } => (
+            format!("DNS {dns}, HTTPS {https}: different paths out"),
+            true,
+        ),
+        Reading::Nat64(_) => ("IPv6-only network with NAT64".into(), false),
+        Reading::None if v6 => ("No IPv6 internet".into(), false),
+        Reading::None => ("No IPv4 internet".into(), false),
+        Reading::Single {
+            address,
+            source,
+            asn: a,
+        } => {
+            let from = match source {
+                Source::Dns => "DNS",
+                Source::Https => "HTTPS",
+            };
+            (format!("{address}{} ({from} only)", asn(a)), false)
+        }
+    }
+}
+
 /// The TXT strings for `name`, asked of `server` over this IP version.
 fn dns_txt(server: &str, name: &str, v6: bool, timeout: Duration) -> Option<Vec<String>> {
     let addr = (server, 53)
@@ -110,12 +137,14 @@ fn txt_at(addr: SocketAddr, name: &str, timeout: Duration) -> Option<Vec<String>
     crate::dns::txt_answers(&buf[..n], id)
 }
 
-/// The body of `GET url` over HTTPS, through WinHTTP so TLS and proxies are Windows' own.
-/// Off Windows there is no HTTPS lookup, and the DNS one stands alone.
+/// The body of `GET url` over HTTPS: through WinHTTP on Windows, so TLS and proxies are its own.
+/// Off Windows and Linux there is no HTTPS lookup, and the DNS one stands alone.
 fn https_body(url: &str, timeout: Duration) -> Option<String> {
     #[cfg(windows)]
     return crate::win::https_get(url, timeout);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return crate::linux::https_get(url, timeout);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (url, timeout);
         None

@@ -1,7 +1,10 @@
 //! `blinkengraphs`: the command line. It starts the tray (`blinkengraphs-tray.exe`) when asked,
-//! and asks it over a pipe what it measures (ADR 0024).
+//! and asks it over a pipe what it measures (ADR 0024). On Linux there is no tray, and it
+//! measures for itself (ADR 0052).
 
 mod data;
+#[cfg(target_os = "linux")]
+mod linux;
 mod probing;
 #[cfg(windows)]
 mod tray;
@@ -11,6 +14,7 @@ mod updating;
 use ipc::Status;
 use std::time::Duration;
 
+#[cfg(not(target_os = "linux"))]
 const USAGE: &str = "\
 usage: blinkengraphs [command]
        blinken [command]       the same, shorter
@@ -50,6 +54,32 @@ usage: blinkengraphs [command]
                               reports it, --yes doesn't ask, --prerelease includes prereleases
                               this once (Settings can include them always)
   quit                        save and close the tray
+  help                        this text";
+
+/// What Linux has: no tray to start, quit or keep History (ADR 0052).
+#[cfg(target_os = "linux")]
+const USAGE: &str = "\
+usage: blinkengraphs [command]
+
+  (none)                      this version and help
+  status [--json]             measure for a few seconds, then say what is wrong, if anything
+  watch [--json] [--every S]  status, measured on and printed every S seconds (default 1) until
+                              Ctrl+C
+  set --KEY=VALUE ... [--reset=KEY ...]
+                              change settings by dotted key (`get` lists them), such as
+                              --groups.0.enabled=true, in ~/.config/blinkengraphs/config.toml
+  get [KEY ...] [--json]      every setting, or the ones named
+  probe [URL ...] [--view graph|hops|both] [--columns LIST] [--interval 1s] [--window 60s]
+        [--memory 24h] [--log FILE] [--log-format csv|jsonl] [--count N] [--plain | --json]
+                              round trips graphed live, and the hops to each. A Probe is a URL:
+                              icmp://host, tcp://host:port, dns://host, dns://system or an
+                              http(s):// URL; a bare host is icmp://host. With none, [cli.probe]
+                              probes in config.toml, else Diagnostics' and the Probe Groups'.
+                              Keys: a add, d remove, Tab view, g graph, h hops, c columns,
+                              p pause, q quit. --log appends every reply and hop, after
+                              replaying the file's last --memory. Piped, the same records go
+                              to stdout; --plain prints lines and a report
+  version                     this command line's version
   help                        this text";
 
 #[derive(Debug, PartialEq)]
@@ -219,7 +249,7 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
 }
 
 /// `get`'s output: every setting as TOML (or JSON), one value bare, several as `key = value`.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn settings_text(config: &config::Config, keys: &[String], json: bool) -> Result<String, String> {
     let values: Vec<(String, config::keys::Value)> = if keys.is_empty() {
         vec![(String::new(), config.get("")?)]
@@ -261,7 +291,7 @@ fn banner() -> String {
 
 /// `status --json`: the spec's Verdict record, with the rest of the Status beside it
 /// (spec `rules/records.md`, Verdict).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn status_json(s: &Status) -> String {
     let mut v = serde_json::to_value(s).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
@@ -272,7 +302,7 @@ fn status_json(s: &Status) -> String {
 }
 
 /// `status` as text: the Verdict, each Section, then each Link's Probes.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn render(s: &Status) -> String {
     let mut out = String::new();
     if s.paused {
@@ -325,6 +355,17 @@ fn render(s: &Status) -> String {
     out
 }
 
+/// The settings in `path`: the defaults if it doesn't exist, an error if it can't be read, so a
+/// change never replaces a file someone is still fixing.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+fn config_file(path: &std::path::Path) -> Result<config::Config, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => config::Config::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(config::Config::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 fn main() {
     let cmd = match parse(std::env::args().skip(1).collect()) {
         Ok(c) => c,
@@ -371,6 +412,10 @@ fn notice_is_noise(cmd: &Cmd) -> bool {
 /// Names the newer release the tray found, on stderr and only for a person at a console:
 /// never in a pipe, a redirect or JSON (ADR 0028).
 fn notice() {
+    // Nothing looks for releases there (ADR 0052).
+    if cfg!(target_os = "linux") {
+        return;
+    }
     use std::io::IsTerminal;
     if !(std::io::stdout().is_terminal() && std::io::stderr().is_terminal()) {
         return;
@@ -411,7 +456,30 @@ fn run(cmd: Cmd) -> i32 {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn run(cmd: Cmd) -> i32 {
+    let r = match cmd {
+        Cmd::Probe(o) => {
+            if let Some(why) = probe::icmp_blocked() {
+                eprintln!("blinkengraphs: {why}");
+            }
+            probing::run(o)
+        }
+        // Nothing records History on Linux yet, so these name the file they looked for.
+        Cmd::Export(e) => data::export(&e),
+        Cmd::Series { query, json } => data::series(&query, json),
+        other => linux::run(other),
+    };
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("blinkengraphs: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn run(cmd: Cmd) -> i32 {
     let r = match cmd {
         Cmd::Version => {

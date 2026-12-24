@@ -1,6 +1,6 @@
 //! Finding, starting, stopping and talking to the tray (ADR 0024).
 
-use crate::{Cmd, render};
+use crate::{Cmd, config_file, render};
 use ipc::{Hello, Meeting, Request, Response, Role, pipe};
 use std::{
     fs::File,
@@ -274,16 +274,6 @@ fn checked(s: Session) -> Result<Session, String> {
     match ipc::meet(&Hello::me(Role::Cli), &s.tray) {
         Meeting::Proceed => Ok(s),
         Meeting::Mismatch(m) => Err(m),
-    }
-}
-
-/// The settings in `path`: the defaults if it doesn't exist, an error if it can't be read, so a
-/// change never replaces a file someone is still fixing.
-fn config_file(path: &Path) -> Result<config::Config, String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => config::Config::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(config::Config::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
 

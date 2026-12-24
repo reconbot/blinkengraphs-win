@@ -71,7 +71,7 @@ pub struct HttpAnswer {
     pub status: u16,
     /// `1.1`, `2` or `3`.
     pub version: Option<String>,
-    /// From WinHTTP's request times, on Windows 10 1903 and later.
+    /// On Windows from WinHTTP's request times, on 1903 and later.
     pub timing: Option<HttpTiming>,
 }
 
@@ -178,7 +178,8 @@ pub trait Transport: Send + Sync + 'static {
     ) -> Option<Vec<Hop>>;
 }
 
-/// The OS adapter: IP Helper and sockets on Windows; sockets alone elsewhere, without ICMP.
+/// The OS adapter: IP Helper and sockets on Windows, rtnetlink and sockets on Linux; sockets
+/// alone elsewhere, without ICMP.
 pub struct SystemTransport {
     #[cfg(windows)]
     icmp: Option<crate::win::Icmp>,
@@ -203,7 +204,9 @@ impl Transport for SystemTransport {
     fn routes(&self, via: &Link, to: IpAddr) -> bool {
         #[cfg(windows)]
         return crate::win::routes(via, to);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        return crate::linux::routes(via, to);
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (via, to);
             true
@@ -259,7 +262,9 @@ impl Transport for SystemTransport {
                 })
                 .collect()
         });
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        return crate::linux::echo(via, requests, timeout);
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (via, requests, timeout);
             None
@@ -269,6 +274,11 @@ impl Transport for SystemTransport {
     #[cfg(windows)]
     fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<HttpAnswer> {
         crate::win::http(url, timeout)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn http(&self, url: &crate::http::Url, timeout: Duration) -> Sent<HttpAnswer> {
+        crate::linux::http(url, timeout)
     }
 
     fn tcp_trace(
@@ -281,7 +291,9 @@ impl Transport for SystemTransport {
     ) -> Option<Vec<Hop>> {
         #[cfg(windows)]
         return Some(crate::win::tcp_trace(via, to, port, max_ttl, timeout));
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        return Some(crate::linux::tcp_trace(via, to, port, max_ttl, timeout));
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = (via, to, port, max_ttl, timeout);
             None

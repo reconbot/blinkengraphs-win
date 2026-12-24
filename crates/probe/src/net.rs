@@ -21,10 +21,8 @@ pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<TcpA
     }
 }
 
-/// Off Windows a socket follows the routing table; binding to a device needs root.
 #[cfg(not(windows))]
 pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<TcpAnswer> {
-    let _ = via;
     let start = Instant::now();
     let answer = |open| {
         Sent::Reply(TcpAnswer {
@@ -32,7 +30,7 @@ pub fn tcp(via: Option<&Link>, addr: SocketAddr, timeout: Duration) -> Sent<TcpA
             open,
         })
     };
-    match std::net::TcpStream::connect_timeout(&addr, timeout) {
+    match open(via, addr, timeout) {
         Ok(_) => answer(true),
         Err(e) if e.kind() == ErrorKind::ConnectionRefused => answer(false),
         Err(e) => refused(&e),
@@ -49,7 +47,29 @@ pub(crate) fn refused<T>(e: &std::io::Error) -> Sent<T> {
     }
 }
 
-/// A TCP stream to `to`, from `via`'s interface on Windows.
+/// A TCP connection from `via`'s interface on Linux; elsewhere it follows the routing table.
+#[cfg(not(windows))]
+fn open(
+    via: Option<&Link>,
+    to: SocketAddr,
+    timeout: Duration,
+) -> std::io::Result<std::net::TcpStream> {
+    #[cfg(target_os = "linux")]
+    {
+        use socket2::{Domain, Protocol, Socket, Type};
+        let socket = Socket::new(Domain::for_address(to), Type::STREAM, Some(Protocol::TCP))?;
+        crate::linux::leave_from(&socket, via, to.ip())?;
+        socket.connect_timeout(&to.into(), timeout)?;
+        Ok(socket.into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = via;
+        std::net::TcpStream::connect_timeout(&to, timeout)
+    }
+}
+
+/// A TCP stream to `to`, from `via`'s interface.
 pub(crate) fn connect<T>(
     via: Option<&Link>,
     to: SocketAddr,
@@ -72,10 +92,7 @@ pub(crate) fn connect<T>(
         Ok(socket.into())
     }
     #[cfg(not(windows))]
-    {
-        let _ = via;
-        std::net::TcpStream::connect_timeout(&to, timeout).map_err(|e| refused(&e))
-    }
+    open(via, to, timeout).map_err(|e| refused(&e))
 }
 
 fn bound(via: Option<&Link>, addr: SocketAddr) -> Option<UdpSocket> {
@@ -89,7 +106,9 @@ fn bound(via: Option<&Link>, addr: SocketAddr) -> Option<UdpSocket> {
         use std::os::windows::io::AsRawSocket;
         crate::win::unicast_if(socket.as_raw_socket() as _, addr.is_ipv6(), link).then_some(())?;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    crate::linux::leave_from(&socket, via, addr.ip()).ok()?;
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = via;
     Some(socket)
 }

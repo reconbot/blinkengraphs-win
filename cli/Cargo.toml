@@ -18,6 +18,11 @@ serde_json.workspace = true
 serde.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+engine.workspace = true
+meters.workspace = true
+verdict.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

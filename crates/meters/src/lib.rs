@@ -304,7 +304,13 @@ pub fn detail(section: Section, h: &History, config: &Config, now: u64) -> Strin
     match section {
         Section::Cpu => format!("CPU {:.0}%", get(Metric::CpuBusy)),
         Section::Memory => format!(
-            "Commit {:.0}%  RAM {:.0}%  paging in {}/s",
+            "{} {:.0}%  RAM {:.0}%  paging in {}/s",
+            // What `MemCommit` holds there (ADR 0052).
+            if cfg!(target_os = "linux") {
+                "RAM+swap"
+            } else {
+                "Commit"
+            },
             get(Metric::MemCommit),
             get(Metric::MemPhysical),
             verdict::bytes(get(Metric::MemPageIns))
@@ -365,6 +371,8 @@ pub fn status(
             .filter(|(l, _)| l.as_ref() == id)
             .map(|(_, p)| p)
             .collect();
+        // History holds them in no order; a reader wants the same one every time.
+        probes.sort_by_key(ToString::to_string);
         probes.dedup();
         probes
             .into_iter()

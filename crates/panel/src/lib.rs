@@ -1483,34 +1483,7 @@ fn public_asn(r: &probe::public::Reading) -> Option<&str> {
     }
 }
 
-/// One IP version's reading as text, and whether it is flagged (spec
-/// `rules/public-address.md`, Reading the answers).
-/// A Public Address reading as one line, and whether it needs attention.
-pub fn public_line(v6: bool, r: &probe::public::Reading) -> (String, bool) {
-    use probe::public::{Reading, Source};
-    let asn = |a: &Option<String>| a.as_ref().map(|a| format!(" · AS{a}")).unwrap_or_default();
-    match r {
-        Reading::Agree { address, asn: a } => (format!("{address}{}", asn(a)), false),
-        Reading::Differ { dns, https, .. } => (
-            format!("DNS {dns}, HTTPS {https}: different paths out"),
-            true,
-        ),
-        Reading::Nat64(_) => ("IPv6-only network with NAT64".into(), false),
-        Reading::None if v6 => ("No IPv6 internet".into(), false),
-        Reading::None => ("No IPv4 internet".into(), false),
-        Reading::Single {
-            address,
-            source,
-            asn: a,
-        } => {
-            let from = match source {
-                Source::Dns => "DNS",
-                Source::Https => "HTTPS",
-            };
-            (format!("{address}{} ({from} only)", asn(a)), false)
-        }
-    }
-}
+pub use probe::public::line as public_line;
 
 /// "icmp 1.1.1.1 · Wi-Fi": the Probe, and its Link's adapter when known.
 /// The tab that holds a Section's details.

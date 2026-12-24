@@ -96,7 +96,7 @@ pub fn url(arg: &str) -> Result<(String, Kind), String> {
     let mut p: model::Probe = text.parse().map_err(|e| format!("{arg}: {e}"))?;
     if p.via.is_some() {
         return Err(format!(
-            "{arg}: `probe` sends where Windows routes it; drop via="
+            "{arg}: `probe` sends where the system routes it; drop via="
         ));
     }
     let kind = match p.scheme {
