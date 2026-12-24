@@ -145,7 +145,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
     for (gi, g) in config.groups.iter_mut().enumerate() {
         ui.push_id(("group", gi), |ui| {
             group(ui, "Probe Group", |ui| {
-                probe_group(ui, g, &mut remove_group, gi)
+                probe_group(ui, g, view.adapters, &mut remove_group, gi)
             });
         });
     }
@@ -794,9 +794,47 @@ fn member_error(role: Role, want: &str, p: &Probe) -> Option<String> {
     None
 }
 
-const ROW_WIDTHS: [f32; 4] = [0.0, 110.0, 20.0, 16.0];
+const ROW_WIDTHS: [f32; 5] = [0.0, 84.0, 84.0, 20.0, 16.0];
 
-fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>, gi: usize) {
+/// Which adapter a Probe goes out on: the default route's, or one the user picks (spec
+/// `rules/probe.md`, `via`). A chosen adapter that isn't up stays listed.
+fn adapter_picker(ui: &mut Ui, url: &mut Probe, adapters: &[String], taken: &[Probe]) {
+    // WinHTTP picks its own way out, and a local Probe has none.
+    if url.is_local() || matches!(url.scheme, model::Scheme::Http { .. }) {
+        ui.label(RichText::new("Auto").weak())
+            .on_hover_text("This kind of Probe goes where Windows routes it");
+        return;
+    }
+    let mut via = url.via.clone();
+    let mut names: Vec<&String> = adapters.iter().collect();
+    if let Some(a) = url.via.as_ref().filter(|a| !adapters.contains(a)) {
+        names.push(a);
+    }
+    egui::ComboBox::from_id_salt("probe-via")
+        .width(ui.available_width())
+        .truncate()
+        .selected_text(via.as_deref().unwrap_or("Auto"))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut via, None, "Auto");
+            for a in names {
+                ui.selectable_value(&mut via, Some(a.clone()), a);
+            }
+        })
+        .response
+        .on_hover_text("The adapter this Probe uses; Auto follows the default route");
+    let picked = url.with_via(via.as_deref());
+    if picked != *url && !taken.contains(&picked) {
+        *url = picked;
+    }
+}
+
+fn probe_group(
+    ui: &mut Ui,
+    g: &mut ProbeGroup,
+    adapters: &[String],
+    remove_group: &mut Option<usize>,
+    gi: usize,
+) {
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut g.name).desired_width(160.0));
         ui.checkbox(&mut g.enabled, "Enabled");
@@ -818,7 +856,8 @@ fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>
                         .filter(|&i| i != ri)
                         .map(|i| format!("Already listed as row {}", i + 1))
                 }),
-                1 => {
+                1 => adapter_picker(ui, &mut r.url, adapters, &urls),
+                2 => {
                     let mut text = r.options.label.clone().unwrap_or_default();
                     let edit = egui::TextEdit::singleline(&mut text)
                         .hint_text("Label")
@@ -832,7 +871,7 @@ fn probe_group(ui: &mut Ui, g: &mut ProbeGroup, remove_group: &mut Option<usize>
                         r.options.label = (!t.is_empty()).then(|| t.to_string());
                     }
                 }
-                2 => {
+                3 => {
                     let mut on = r.enabled();
                     if ui.add(egui::Checkbox::without_text(&mut on)).changed() {
                         r.options.enabled = (!on).then_some(false);
@@ -932,6 +971,29 @@ mod tests {
         harness.get_by_label_contains("Gateway").click();
         harness.run();
         assert_eq!(harness.state().to_string(), "icmp://gateway");
+    }
+
+    #[test]
+    fn picking_an_adapter_sets_a_hop_trace_to_it_and_auto_clears_it() {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(200.0, 200.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui_state(
+                |ui, url: &mut Probe| adapter_picker(ui, url, &["Ethernet".into()], &[]),
+                "trace://1.1.1.1".parse::<Probe>().unwrap(),
+            );
+        harness.run();
+        for (pick, url) in [
+            ("Ethernet", "trace://1.1.1.1?via=Ethernet"),
+            ("Auto", "trace://1.1.1.1"),
+        ] {
+            harness.get_by_role(A11y::ComboBox).click();
+            harness.run();
+            harness.get_by_label(pick).click();
+            harness.run();
+            assert_eq!(harness.state().to_string(), url);
+        }
     }
 
     #[test]

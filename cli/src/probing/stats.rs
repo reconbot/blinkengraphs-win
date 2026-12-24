@@ -236,6 +236,8 @@ pub struct Reply {
     pub denied: bool,
     /// The target had no address, and why: nothing was sent.
     pub unresolved: Option<String>,
+    /// The adapter its `via` names isn't up, or doesn't route the target: nothing was sent.
+    pub no_route: Option<String>,
     /// Why nothing could be sent, such as no ICMP on this system.
     pub error: Option<String>,
     /// Why it failed, when the answer was an error rather than silence: a failure, counted
@@ -309,7 +311,7 @@ impl Host {
             (Some(why), _) if why.is_empty() => Some("unresolved".into()),
             (Some(why), _) => Some(format!("unresolved: {why}")),
             (None, true) => Some(NOT_SENT.into()),
-            (None, false) => r.error.clone(),
+            (None, false) => r.no_route.clone().or_else(|| r.error.clone()),
         };
         if self.error.is_some() {
             return;

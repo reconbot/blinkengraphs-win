@@ -618,15 +618,21 @@ impl Config {
         diag.chain(user).filter(|(_, r)| r.enabled())
     }
 
-    /// The first row naming `p`'s URL, ignoring `via`.
+    /// The first row that runs as `p`, else the first with its URL on another adapter, such as
+    /// a Diagnostics member's before its Followed Adapter changed.
     pub fn row(&self, p: &Probe) -> Option<&Row> {
-        let bare = p.clone().with_via(None);
-        self.diagnostics
-            .members
-            .iter()
-            .map(|m| &m.row)
-            .chain(self.groups.iter().flat_map(|g| &g.probes))
-            .find(|r| r.url == bare)
+        let via = self.diagnostics.via();
+        let members = || self.diagnostics.members.iter().map(|m| &m.row);
+        let own = || self.groups.iter().flat_map(|g| &g.probes);
+        let bare = p.with_via(None);
+        members()
+            .find(|r| r.url.with_via(via) == *p)
+            .or_else(|| own().find(|r| r.url == *p))
+            .or_else(|| {
+                members()
+                    .chain(own())
+                    .find(|r| r.url.with_via(None) == bare)
+            })
     }
 
     /// What runs: one entry per URL and `via`, at the shortest interval among the groups that
@@ -719,6 +725,14 @@ impl Config {
     pub fn sign_in_url(&self) -> Option<String> {
         let url = &self.diagnostics.member(Role::CaptivePortal).row.url;
         matches!(url.scheme, Scheme::Http { .. }).then(|| url.to_string())
+    }
+
+    /// The Hop Trace whose hops the Path draws: the first `trace-*` member that runs (spec
+    /// `rules/path.md`, Inputs).
+    pub fn member_trace(&self) -> Option<Probe> {
+        self.rows()
+            .find(|(role, _)| matches!(role, Some(Role::TraceIp4 | Role::TraceIp6)))
+            .map(|(_, r)| r.url.with_via(self.diagnostics.via()))
     }
 
     /// Each Hop Trace that runs, with `via` applied, and its name.
@@ -890,6 +904,29 @@ pub fn dir() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_row_set_to_an_adapter_keeps_its_own_label() {
+        let mut c = Config::default();
+        let url = |u: &str| u.parse::<Probe>().unwrap();
+        let mut pinned = Row::new(url("trace://1.1.1.1?via=Ethernet"));
+        pinned.options.label = Some("Office line".into());
+        c.groups[0].probes.push(pinned);
+        assert_eq!(
+            c.probe_name(&url("trace://1.1.1.1?via=Ethernet")),
+            "Office line"
+        );
+        assert_eq!(c.probe_name(&url("trace://1.1.1.1")), "Cloudflare IPv4");
+        assert_eq!(
+            c.member_trace(),
+            Some(url("trace://1.1.1.1")),
+            "the Path reads Diagnostics' trace"
+        );
+        for m in &mut c.diagnostics.members {
+            m.row.options.enabled = Some(false);
+        }
+        assert_eq!(c.member_trace(), None, "not the user's");
+    }
+
     #[test]
     fn a_line_s_color_slot_follows_config_order_not_what_is_drawn() {
         let c = Config::default();

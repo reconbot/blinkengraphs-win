@@ -71,7 +71,11 @@ fn series(section: Section, h: &History, shown: &Shown, n: usize, now: u64) -> D
         // side by side. The newest seconds' Rounds may still be waiting for replies, so the
         // Meter ends where every Round has reported: a timeout plus a second.
         let end = now.saturating_sub(h.grace_s());
-        let raw = h.by_second(&Key::Probe(h.followed().cloned(), probe.clone()), end, n);
+        let raw = h.by_second(
+            &Key::Probe(h.link_of(probe).cloned(), probe.clone()),
+            end,
+            n,
+        );
         let latency = has(shown, Series::Latency);
         let loss = has(shown, Series::Loss);
         if !latency {
