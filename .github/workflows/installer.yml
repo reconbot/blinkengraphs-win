@@ -1,7 +1,8 @@
 name: installer
 on:
+  # main also covers the app itself, which most changes touch (docs/adr/0051).
   pull_request:
-    paths: [installer/**, tools/brand/**, app/**, cli/**, crates/ipc/**, crates/update/**, spec, .github/workflows/installer.yml]
+    paths: [installer/**, tools/brand/**, cli/**, crates/ipc/**, crates/update/**, .github/workflows/installer.yml]
   push:
     branches: [main]
     paths: [installer/**, tools/brand/**, app/**, cli/**, crates/ipc/**, crates/update/**, spec, .github/workflows/installer.yml]
@@ -24,6 +25,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: installer
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release -p blinkengraphs -p blinkengraphs-tray
       - name: build MSI
         shell: bash
@@ -277,6 +279,7 @@ jobs:
         with:
           name: installer-screenshots
           path: shots/
+          retention-days: 7
           if-no-files-found: ignore
 
   publish:

@@ -35,7 +35,11 @@ jobs:
   # or for a push to main, the version release-please has pending plus this run's number.
   version:
     needs: release-please
-    if: ${{ !cancelled() }}
+    # A docs, ci or test commit ships the same app, so it publishes no prerelease (docs/adr/0051).
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.release-please.outputs.created == 'true'
+      || !(startsWith(github.event.head_commit.message, 'docs') || startsWith(github.event.head_commit.message, 'ci')
+      || startsWith(github.event.head_commit.message, 'test'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -104,6 +108,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: exe-${{ matrix.arch }}
+          retention-days: 3
           path: |
             target/${{ matrix.target }}/release/blinkengraphs.exe
             target/${{ matrix.target }}/release/blinkengraphs-tray.exe
@@ -160,6 +165,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: signed-exe-${{ matrix.arch }}
+          retention-days: 3
           path: bin/
 
   # Builds the MSI and the portable zip from the signed exes. WiX and the icon renderer run
@@ -203,6 +209,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: unsigned-msi-${{ matrix.arch }}
+          retention-days: 3
           path: dist/
 
   # Signs the MSI and checks every signature. As in sign-exes, only the Azure actions run here.
@@ -266,6 +273,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dist-${{ matrix.arch }}
+          retention-days: 3
           path: dist/
 
   publish:
@@ -327,6 +335,7 @@ jobs:
     needs: [release-please, version, publish]
     permissions:
       contents: write
+      actions: read
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     uses: ./.github/workflows/release-screenshots.yml
     with:

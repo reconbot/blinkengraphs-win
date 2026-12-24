@@ -1,8 +1,13 @@
 name: ci
+# What runs when, and why: docs/adr/0051.
 on:
   pull_request:
+    paths: ['**', '!**/*.md', '!docs/**', '!.github/**', .github/workflows/ci.yml]
   push:
     branches: [main]
+    paths: ['**', '!**/*.md', '!docs/**', '!.github/**', .github/workflows/ci.yml]
+  # By hand on a branch: the release exes to try, and the Footprint.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -56,44 +61,46 @@ jobs:
     # passed on its own merge; the release workflow builds it again (ADR 0027).
     if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ')) }}"
     runs-on: windows-latest
-    strategy:
-      matrix:
-        target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
+    env:
+      # release.yml builds arm64 on every push to main; no pull request builds it.
+      TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: ${{ matrix.target }}
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
-      - if: matrix.target == 'x86_64-pc-windows-msvc'
-        run: cargo clippy --all-targets --target ${{ matrix.target }} -- -D warnings
-      - if: matrix.target == 'x86_64-pc-windows-msvc'
-        run: cargo test --target ${{ matrix.target }}
-      - if: matrix.target == 'x86_64-pc-windows-msvc'
+          key: x86_64-pc-windows-msvc
+          # A pull request can read only main's caches and its own, so its own are rarely worth the upload.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy --all-targets --target ${{ env.TARGET }} -- -D warnings
+      - run: cargo test --target ${{ env.TARGET }}
+      # Everything below needs the slow release build and only reports, so pull requests skip it.
+      - if: github.event_name != 'pull_request'
+        run: cargo build --release --target ${{ env.TARGET }}
+      - if: github.event_name != 'pull_request'
         name: tcp-hop spike
         shell: bash
         run: |
           {
             echo "## tcp-hop spike (ADR 0002)"
-            ./target/${{ matrix.target }}/release/tcp-hop.exe 1.1.1.1 443 15
+            ./target/${{ env.TARGET }}/release/tcp-hop.exe 1.1.1.1 443 15
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: matrix.target == 'x86_64-pc-windows-msvc'
+      - if: github.event_name != 'pull_request'
         name: linkcheck (research 08)
         shell: bash
-        run: ./target/${{ matrix.target }}/release/blinkengraphs.exe linkcheck --label "CI runner" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: exe sizes (ADR 0007)
+        run: ./target/${{ env.TARGET }}/release/blinkengraphs.exe linkcheck --label "CI runner" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: github.event_name != 'pull_request'
+        name: exe sizes (ADR 0007)
         shell: bash
         run: |
           for exe in blinkengraphs-tray blinkengraphs; do
-            echo "$exe.exe (${{ matrix.target }}): $(stat -c %s target/${{ matrix.target }}/release/$exe.exe) bytes"
+            echo "$exe.exe (${{ env.TARGET }}): $(stat -c %s target/${{ env.TARGET }}/release/$exe.exe) bytes"
           done | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: matrix.target == 'x86_64-pc-windows-msvc'
+      - if: github.event_name != 'pull_request'
         name: footprint
         shell: bash
         run: |
@@ -101,11 +108,12 @@ jobs:
             echo "## Footprint (60 s, default config, Panel closed)"
             cargo run -q --release -p footprint -- 60 target/x86_64-pc-windows-msvc/release/blinkengraphs-tray.exe
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: blinkengraphs-${{ matrix.target }}
+          name: blinkengraphs-${{ env.TARGET }}
           path: |
-            target/${{ matrix.target }}/release/blinkengraphs.exe
-            target/${{ matrix.target }}/release/blinkengraphs-tray.exe
-            target/${{ matrix.target }}/release/tcp-hop.exe
-
+            target/${{ env.TARGET }}/release/blinkengraphs.exe
+            target/${{ env.TARGET }}/release/blinkengraphs-tray.exe
+            target/${{ env.TARGET }}/release/tcp-hop.exe
+          retention-days: 7
