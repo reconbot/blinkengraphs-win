@@ -137,6 +137,8 @@ pub struct History {
     intervals: HashMap<Probe, f64>,
     /// The Followed Adapter's Link, which the Verdict and Meters speak for.
     followed: Option<LinkId>,
+    /// The Links that are up, by adapter alias: where a Probe with `via` runs.
+    adapters: HashMap<String, LinkId>,
     /// When the followed Link changed, for markers on Raw ranges.
     link_changes: VecDeque<(u64, Option<LinkId>)>,
     last_sample: Option<Sample>,
@@ -201,6 +203,7 @@ impl History {
             denied: HashMap::new(),
             intervals: HashMap::new(),
             followed: None,
+            adapters: HashMap::new(),
             link_changes: VecDeque::new(),
             last_sample: None,
             unwritten: Vec::new(),
@@ -337,7 +340,8 @@ impl History {
     pub fn window_of(&self, probe: &Probe) -> u64 {
         let interval = self
             .intervals
-            .get(&probe.with_via(None))
+            .get(probe)
+            .or_else(|| self.intervals.get(&probe.with_via(None)))
             .copied()
             .unwrap_or(1.0);
         window_s(self.limits.recent_window_s, interval)
@@ -384,6 +388,29 @@ impl History {
 
     pub fn followed(&self) -> Option<&LinkId> {
         self.followed.as_ref()
+    }
+
+    /// The Links that are up, by adapter alias.
+    pub fn set_adapters(&mut self, adapters: HashMap<String, LinkId>) {
+        self.adapters = adapters;
+    }
+
+    /// Whether the adapter `probe` is set to isn't up, so it sends nothing (spec
+    /// `rules/probe.md`, `via`).
+    pub fn adapter_missing(&self, probe: &Probe) -> bool {
+        probe
+            .via
+            .as_ref()
+            .is_some_and(|a| !self.adapters.contains_key(a))
+    }
+
+    /// The Link `probe` runs on: its `via` adapter's, else the followed one. `None` too while
+    /// its adapter isn't up, where no result of a Probe with `via` is ever filed.
+    pub fn link_of(&self, probe: &Probe) -> Option<&LinkId> {
+        match &probe.via {
+            Some(alias) => self.adapters.get(alias),
+            None => self.followed.as_ref(),
+        }
     }
 
     /// When the followed Link changed, oldest first, within Raw.
@@ -484,10 +511,10 @@ impl History {
         out
     }
 
-    /// The Probe's stats over the recent window (`Limits::recent_window_s`) back from `now`;
-    /// `None` while that window is empty.
+    /// The Probe's stats on its own Link over the recent window (`Limits::recent_window_s`)
+    /// back from `now`; `None` while that window is empty.
     pub fn now(&self, probe: &Probe, now: u64) -> Option<ProbeStat> {
-        self.now_on(self.followed.as_ref(), probe, now)
+        self.now_on(self.link_of(probe), probe, now)
     }
 
     /// As `now`, on any Link.
@@ -511,7 +538,7 @@ impl History {
 
     /// One value for `probe` over the `window_secs` back from `now`, with the share of Probes lost.
     pub fn aggregate(&self, probe: &Probe, now: u64, window_secs: u64, agg: Aggregate) -> Summary {
-        self.aggregate_on(self.followed.as_ref(), probe, now, window_secs, agg)
+        self.aggregate_on(self.link_of(probe), probe, now, window_secs, agg)
     }
 
     /// As `aggregate`, on any Link.
@@ -559,9 +586,12 @@ impl History {
         self.limits.recent_window_s
     }
 
-    /// The followed Link's Hop rows for `trace`.
+    /// The Hop rows for `trace` on its own Link.
     pub fn hops(&self, trace: &Probe) -> Vec<Hop> {
-        let Some(track) = self.hops.get(&(self.followed.clone(), trace.clone())) else {
+        let Some(track) = self
+            .hops
+            .get(&(self.link_of(trace).cloned(), trace.clone()))
+        else {
             return vec![];
         };
         let sweeps: BTreeSet<u64> = track.iter().flat_map(|t| &t.rtts).map(|r| r.0).collect();
@@ -1691,6 +1721,51 @@ mod tests {
         let mut all = h.series_keys();
         all.sort_by_key(|(l, _)| l.clone());
         assert_eq!(all, [(Some(wifi), probe()), (Some(eth), probe())]);
+    }
+
+    #[test]
+    fn a_probe_set_to_an_adapter_reads_that_link_not_the_followed_one() {
+        let mut h = History::open(None, limits());
+        let (wifi, eth) = (link(1), link(2));
+        h.set_followed(Some(wifi.clone()), 0);
+        h.set_adapters([("Ethernet".to_string(), eth.clone())].into());
+        let trace = |u: &str| u.parse::<Probe>().unwrap();
+        let (auto, pinned) = (
+            trace("trace://1.1.1.1"),
+            trace("trace://1.1.1.1?via=Ethernet"),
+        );
+        for (id, trace, rtt) in [(&wifi, &auto, 10.0), (&eth, &pinned, 30.0)] {
+            let r = ProbeResult {
+                probe: trace.clone(),
+                at: 5,
+                rtt_ms: Some(rtt),
+            };
+            let hop = HopResult {
+                trace: trace.clone(),
+                at: 5,
+                ttl: 1,
+                addr: None,
+                rtt_ms: Some(rtt),
+                reached: true,
+            };
+            h.record_round(Some(id), &[r], &[hop]);
+        }
+        assert_eq!(h.now(&auto, 5).unwrap().rtt_ms, Some(10.0));
+        assert_eq!(h.now(&pinned, 5).unwrap().rtt_ms, Some(30.0));
+        assert_eq!(h.hops(&auto)[0].last_ms, Some(10.0));
+        assert_eq!(h.hops(&pinned)[0].last_ms, Some(30.0));
+
+        h.set_adapters(HashMap::new());
+        assert!(h.hops(&pinned).is_empty(), "its adapter is gone");
+        assert!(h.now(&pinned, 5).is_none(), "never the followed Link's");
+    }
+
+    #[test]
+    fn a_slow_probe_set_to_an_adapter_keeps_its_window() {
+        let mut h = History::open(None, limits());
+        let pinned: Probe = "icmp://1.1.1.1?via=Ethernet".parse().unwrap();
+        h.set_intervals([(probe(), 1.0), (pinned.clone(), 20.0)].into());
+        assert_eq!(h.window_of(&pinned), 60);
     }
 
     #[test]

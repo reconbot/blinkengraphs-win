@@ -138,15 +138,13 @@ fn panels(out: &std::path::Path) -> Vec<(String, String)> {
     for (name, tab, range) in targets {
         // Settings fits whole under the GPU's 8192 px texture limit at 2x.
         let height = if tab == Tab::Settings { 3800.0 } else { 1080.0 };
-        let img = panel_image(
-            name,
-            tab,
-            range,
-            config::Config::default(),
-            height,
-            2.0,
-            Pose::Still,
-        );
+        let mut config = config::Config::default();
+        if tab == Tab::Settings {
+            // Shows the adapter picker, which an empty Probe Group has no row for.
+            let url = "trace://1.1.1.1?via=Ethernet".parse().unwrap();
+            config.groups[0].probes.push(config::Row::new(url));
+        }
+        let img = panel_image(name, tab, range, config, height, 2.0, Pose::Still);
         let suffix = if range == Range::Min1 {
             String::new()
         } else {

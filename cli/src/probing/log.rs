@@ -197,6 +197,9 @@ pub fn record(at_ms: u64, name: &str, kind: Kind, r: &Reply, cx: &Context) -> Op
     if r.unresolved.is_some() {
         return Some(skipped("unresolved"));
     }
+    if r.no_route.is_some() {
+        return Some(skipped("no_route"));
+    }
     if r.denied {
         return Some(skipped("denied"));
     }
@@ -355,7 +358,8 @@ pub fn replay(records: &[Record], target: &str, since_ms: u64) -> Vec<(u64, Repl
             let reply = match r {
                 Record::Skipped { reason, .. } => Reply {
                     denied: reason == "denied",
-                    unresolved: (reason != "denied").then(String::new),
+                    no_route: (reason == "no_route").then(|| "no route".into()),
+                    unresolved: (reason != "denied" && reason != "no_route").then(String::new),
                     ..Default::default()
                 },
                 Record::Sent {
