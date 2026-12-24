@@ -1,4 +1,4 @@
-//! Linux's half of the Transport, with no root and no capabilities (ADR 0052).
+//! Linux's half of the Transport, with no root and no capabilities (ADR 0053).
 
 use crate::{
     http::Url,

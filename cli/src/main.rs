@@ -1,6 +1,6 @@
 //! `blinkengraphs`: the command line. It starts the tray (`blinkengraphs-tray.exe`) when asked,
 //! and asks it over a pipe what it measures (ADR 0024). On Linux there is no tray, and it
-//! measures for itself (ADR 0052).
+//! measures for itself (ADR 0053).
 
 mod data;
 #[cfg(target_os = "linux")]
@@ -56,7 +56,7 @@ usage: blinkengraphs [command]
   quit                        save and close the tray
   help                        this text";
 
-/// What Linux has: no tray to start, quit or keep History (ADR 0052).
+/// What Linux has: no tray to start, quit or keep History (ADR 0053).
 #[cfg(target_os = "linux")]
 const USAGE: &str = "\
 usage: blinkengraphs [command]
@@ -412,7 +412,7 @@ fn notice_is_noise(cmd: &Cmd) -> bool {
 /// Names the newer release the tray found, on stderr and only for a person at a console:
 /// never in a pipe, a redirect or JSON (ADR 0028).
 fn notice() {
-    // Nothing looks for releases there (ADR 0052).
+    // Nothing looks for releases there (ADR 0053).
     if cfg!(target_os = "linux") {
         return;
     }

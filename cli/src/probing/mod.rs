@@ -94,9 +94,10 @@ pub fn url(arg: &str) -> Result<(String, Kind), String> {
         format!("icmp://{arg}")
     };
     let mut p: model::Probe = text.parse().map_err(|e| format!("{arg}: {e}"))?;
-    if p.via.is_some() {
+    // WinHTTP picks its own way out.
+    if p.via.is_some() && matches!(p.scheme, model::Scheme::Http { .. }) {
         return Err(format!(
-            "{arg}: `probe` sends where the system routes it; drop via="
+            "{arg}: an HTTP request goes where the system routes it; drop via="
         ));
     }
     let kind = match p.scheme {
@@ -247,15 +248,38 @@ fn hop(e: Sent<probe::Echo>) -> stats::PathHop {
     })
 }
 
-/// One round to one host; `name` is its canonical URL.
-pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply {
+/// One round to one host; `name` is its canonical URL, whose `via` names one of `links`.
+pub fn probe_once(
+    t: &dyn Transport,
+    name: &str,
+    kind: Kind,
+    p: &Probe,
+    links: &[model::Link],
+) -> Reply {
     let Ok(url) = name.parse::<model::Probe>() else {
         return Reply {
             error: Some(format!("{name} isn't a Probe URL")),
             ..Default::default()
         };
     };
-    let Some(addr) = t.lookup(&url.target, url.family()) else {
+    let no_route = |why: String| Reply {
+        no_route: Some(why),
+        ..Default::default()
+    };
+    // An adapter that isn't up sends nothing, never another in its place (spec
+    // `rules/probe.md`, `via`).
+    let via = match &url.via {
+        None => None,
+        Some(alias) => match links.iter().find(|l| &l.alias == alias) {
+            Some(l) => Some(l),
+            None => return no_route(format!("{alias} is not connected")),
+        },
+    };
+    let addr = match (&url.target, via) {
+        (model::Target::Gateway, Some(l)) => l.id.gateway,
+        _ => t.lookup(&url.target, url.family()),
+    };
+    let Some(addr) = addr else {
         let why = if url.target == model::Target::Gateway {
             "no gateway"
         } else {
@@ -266,9 +290,12 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
             ..Default::default()
         };
     };
+    if let Some(l) = via.filter(|l| !t.routes(l, addr)) {
+        return no_route(format!("{} has no route to it", l.alias));
+    }
     let echo_path = |addr: IpAddr| -> Option<Vec<stats::PathHop>> {
         let reqs: Vec<(IpAddr, u8)> = (1..=p.max_ttl).map(|ttl| (addr, ttl)).collect();
-        t.echo(None, &reqs, p.timeout)
+        t.echo(via, &reqs, p.timeout)
             .map(|v| v.into_iter().map(hop).collect())
     };
     match kind {
@@ -277,7 +304,7 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
             if p.trace {
                 reqs.extend((1..=p.max_ttl).map(|ttl| (addr, ttl)));
             }
-            let Some(echoes) = t.echo(None, &reqs, p.timeout) else {
+            let Some(echoes) = t.echo(via, &reqs, p.timeout) else {
                 return Reply {
                     addr: Some(addr),
                     error: Some("ICMP isn't available here".into()),
@@ -304,10 +331,10 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
             }
         }
         Kind::Tcp(port) => {
-            let (answer, denied) = outcome(t.tcp(None, SocketAddr::new(addr, port), p.timeout));
+            let (answer, denied) = outcome(t.tcp(via, SocketAddr::new(addr, port), p.timeout));
             let path = match addr {
                 IpAddr::V4(v4) if p.trace => {
-                    t.tcp_trace(None, v4, port, p.max_ttl, p.timeout)
+                    t.tcp_trace(via, v4, port, p.max_ttl, p.timeout)
                         .map(|hops| {
                             let mut path = vec![None; p.max_ttl as usize];
                             for h in hops {
@@ -359,7 +386,7 @@ pub fn probe_once(t: &dyn Transport, name: &str, kind: Kind, p: &Probe) -> Reply
                 .filter(|n| n != model::DNS_QUERY_NAME)
                 .unwrap_or_else(|| p.dns_name.clone());
             let (answer, denied) =
-                outcome(t.dns(None, SocketAddr::new(addr, port), p.timeout, &query));
+                outcome(t.dns(via, SocketAddr::new(addr, port), p.timeout, &query));
             Reply {
                 addr: Some(addr),
                 rtt_ms: answer.map(|a| ms(a.rtt)),
@@ -435,8 +462,8 @@ pub fn start(
                     let handles: Vec<_> = list
                         .iter()
                         .map(|(id, name, kind)| {
-                            let (t, probe) = (&t, &probe);
-                            s.spawn(move || (*id, probe_once(t, name, *kind, probe)))
+                            let (t, probe, links) = (&t, &probe, &links);
+                            s.spawn(move || (*id, probe_once(t, name, *kind, probe, links)))
                         })
                         .collect();
                     handles.into_iter().filter_map(|h| h.join().ok()).collect()
@@ -726,7 +753,13 @@ mod tests {
         assert_eq!((d.view, d.output), (View::Both, None));
         assert!(args("--tcp 443").is_err(), "the URL names the kind");
         assert!(args("cpu://").is_err());
-        assert!(args("icmp://1.1.1.1?via=Wi-Fi").is_err());
+        assert_eq!(
+            args("trace://1.1.1.1?via=Wi-Fi tcp://1.1.1.1:443?via=Wi-Fi")
+                .unwrap()
+                .hosts,
+            ["icmp://1.1.1.1?via=Wi-Fi", "tcp://1.1.1.1:443?via=Wi-Fi"]
+        );
+        assert!(args("https://1.1.1.1?via=Wi-Fi").is_err());
         assert!(args("--interval 0.01").is_err());
         assert!(args("--view table").is_err());
         assert!(args("--count 0").is_err());
@@ -737,6 +770,21 @@ mod tests {
         assert_eq!(l.memory, 43_200.0);
         assert!(args("--log-format xml").is_err());
         assert_eq!(args("").unwrap().memory, 86_400.0, "a day by default");
+    }
+
+    #[test]
+    fn a_probe_whose_adapter_is_not_up_sends_nothing() {
+        let p = Probe {
+            timeout: Duration::from_millis(1),
+            max_ttl: 1,
+            dns_name: String::new(),
+            trace: true,
+        };
+        let t = probe::SystemTransport::default();
+        let name = "icmp://1.1.1.1?via=Ethernet";
+        let r = probe_once(&t, name, Kind::Icmp, &p, &[]);
+        assert_eq!(r.no_route.as_deref(), Some("Ethernet is not connected"));
+        assert_eq!((r.addr, r.path), (None, None));
     }
 
     #[test]

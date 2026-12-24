@@ -193,6 +193,14 @@ fn followed_link<'a>(c: &Config, links: &'a [model::Link]) -> Option<&'a model::
     }
 }
 
+/// Each Link by the alias a Probe's `via` names it with.
+fn by_alias(links: &[model::Link]) -> HashMap<String, model::LinkId> {
+    links
+        .iter()
+        .map(|l| (l.alias.clone(), l.id.clone()))
+        .collect()
+}
+
 /// The followed Link's id.
 pub fn followed(c: &Config, links: &[model::Link]) -> Option<model::LinkId> {
     followed_link(c, links).map(|l| l.id.clone())
@@ -511,6 +519,7 @@ impl<S: Sensors> Monitor<S> {
             s.paused = wait_until.is_some();
             let f = followed(&config, &links);
             s.history.set_followed(f, model::now());
+            s.history.set_adapters(by_alias(&links));
             s.history.set_intervals(intervals(&config));
             s.links = links;
         }
@@ -684,7 +693,7 @@ impl<S: Sensors> Monitor<S> {
     }
 
     /// Takes up the Links up now: History follows the Followed Adapter's, and the Probe Groups
-    /// move to it when it changes.
+    /// move when a Link they run on changes.
     fn update_links(&mut self, links: Vec<model::Link>, wall: f64) {
         let mut s = self.shared.lock().unwrap();
         if links != s.links {
@@ -701,13 +710,16 @@ impl<S: Sensors> Monitor<S> {
             for v in self.settles.values_mut() {
                 v.retain(|p| p.end > wall - 60.0);
             }
-            if followed_link(&self.config, &links) != followed_link(&self.config, &s.links) {
-                self.prober.reconfigure(groups_on(&self.config, &links));
+            // A Probe set to an adapter moves with it, whichever Link is followed.
+            let groups = groups_on(&self.config, &links);
+            if groups != groups_on(&self.config, &s.links) {
+                self.prober.reconfigure(groups);
             }
             self.sensors
                 .set_links(links.iter().map(|l| l.id.luid).collect());
             // The way out may have changed (spec `rules/public-address.md`, Refresh).
             self.sensors.refresh_public();
+            s.history.set_adapters(by_alias(&links));
             s.links = links;
         }
         let f = followed(&self.config, &s.links);

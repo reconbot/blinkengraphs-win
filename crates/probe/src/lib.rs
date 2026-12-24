@@ -89,7 +89,7 @@ const MIN_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Probes that share an interval, a timeout and a Link, so one thread fires them together.
 /// Local and `public` Probes are not the Prober's: the engine measures those.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProbeGroup {
     pub name: String,
     pub interval: Duration,

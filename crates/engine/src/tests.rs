@@ -548,6 +548,28 @@ fn probe_groups_run_on_the_followed_link_alone() {
 }
 
 #[test]
+fn a_hop_trace_set_to_an_adapter_runs_there_and_nowhere_else() {
+    let links = [link(1, "Ethernet", true), link(2, "Wi-Fi", false)];
+    let pinned: Probe = "trace://9.9.9.9?via=Wi-Fi".parse().unwrap();
+    let mut c = Config::default();
+    c.groups[0].probes.push(config::Row::new(pinned.clone()));
+    let on = |links: &[model::Link]| -> Vec<u64> {
+        groups_on(&c, links)
+            .iter()
+            .filter(|g| g.probes.contains(&pinned))
+            .map(|g| g.link.as_ref().unwrap().id.luid)
+            .collect()
+    };
+    assert_eq!(on(&links), [2]);
+    assert!(on(&links[..1]).is_empty(), "never falls back to another");
+    assert_ne!(
+        groups_on(&c, &links),
+        groups_on(&c, &links[..1]),
+        "the Prober is told when the adapter comes or goes"
+    );
+}
+
+#[test]
 fn the_followed_link_is_the_pinned_adapter_s_else_the_default_route_s() {
     let links = [link(1, "Ethernet", false), link(2, "Wi-Fi", true)];
     let mut c = Config::default();

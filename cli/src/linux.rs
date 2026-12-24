@@ -1,5 +1,5 @@
 //! Linux has no tray, so `status` and `watch` measure for themselves and record nothing
-//! (ADR 0052).
+//! (ADR 0053).
 
 use crate::{Cmd, config_file, render, status_json};
 use config::Config;

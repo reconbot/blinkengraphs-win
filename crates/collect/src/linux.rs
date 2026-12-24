@@ -1,4 +1,4 @@
-//! Every Metric from /proc, which any user may read (ADR 0052).
+//! Every Metric from /proc, which any user may read (ADR 0053).
 //! https://man7.org/linux/man-pages/man5/proc.5.html
 
 use crate::calc::{LinkTracker, NetCounters, NetTracker, counter_delta, per_sec, share_pct};

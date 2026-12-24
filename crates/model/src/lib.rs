@@ -410,7 +410,7 @@ pub enum Pressure {
 impl Pressure {
     /// Windows reports no level, so it is derived from commit charge: at 90% of the commit
     /// limit processes start failing to commit memory (spec `rules/verdict.md`). Linux reports
-    /// none either, and counts RAM and swap in use instead (ADR 0052).
+    /// none either, and counts RAM and swap in use instead (ADR 0053).
     pub fn from_commit(commit_pct: f64) -> Pressure {
         if commit_pct >= 90.0 {
             Pressure::Critical

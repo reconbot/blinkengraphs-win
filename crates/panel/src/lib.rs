@@ -518,7 +518,7 @@ impl Panel {
                 section: Section::Latency,
                 value,
                 color,
-                lines: vec![self.points(view, &[Key::Probe(view.history.followed().cloned(), p)])],
+                lines: vec![self.points(view, &[Key::Probe(view.history.link_of(&p).cloned(), p)])],
                 max: None,
                 cores: vec![],
             });
@@ -960,7 +960,7 @@ impl Panel {
                         LatencyLine {
                             points: self.points(view, &of),
                             named: None,
-                            link: view.history.followed().cloned(),
+                            link: view.history.link_of(&p).cloned(),
                             probe: p,
                         }
                     })
@@ -1214,9 +1214,8 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
         .find(|p| p.target == model::Target::Gateway)
         .map(|g| stat(probe_summary(view, config, &g)));
     let hops: Option<Vec<path::Hop>> = config
-        .traces()
-        .first()
-        .map(|(trace, _)| view.history.hops(trace).iter().map(path_hop).collect());
+        .member_trace()
+        .map(|trace| view.history.hops(&trace).iter().map(path_hop).collect());
     let stops: Vec<Stop> = path::stops(
         gateway,
         stat(probe_summary(view, config, &target)),
@@ -1863,7 +1862,7 @@ fn walk_spark(ui: &mut Ui, view: &View, reads: &[verdict::Source], line: Color32
         .iter()
         .map(|r| match r {
             Source::Probe(p) => (
-                h.by_second(&Key::Probe(h.followed().cloned(), p.clone()), end, n),
+                h.by_second(&Key::Probe(h.link_of(p).cloned(), p.clone()), end, n),
                 None,
             ),
             // On the Probes' time axis, so a row's spike lines up with the rows above it.
@@ -2094,14 +2093,20 @@ fn table_row(ui: &mut Ui, cells: &[(f32, RichText)], stripe: bool) {
 }
 
 fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
+    // Two traces to one host differ only by the adapter the user chose.
+    let on = trace.via.as_ref().map(|a| format!(" · {a}"));
     ui.label(
-        RichText::new(format!("Hop trace · {name}"))
+        RichText::new(format!("Hop trace · {name}{}", on.unwrap_or_default()))
             .color(accent(Section::Latency))
             .strong(),
     );
     let hops = h.hops(trace);
     if hops.is_empty() {
-        ui.label(RichText::new("Waiting for replies…").weak());
+        let why = match &trace.via {
+            Some(alias) if h.adapter_missing(trace) => format!("{alias} is not connected"),
+            _ => "Waiting for replies…".into(),
+        };
+        ui.label(RichText::new(why).weak());
         return;
     }
     let ms = |v: Option<f32>| {

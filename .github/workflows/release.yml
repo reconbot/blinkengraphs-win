@@ -113,7 +113,7 @@ jobs:
             target/${{ matrix.target }}/release/blinkengraphs.exe
             target/${{ matrix.target }}/release/blinkengraphs-tray.exe
 
-  # The Linux command line, static so one file runs on any distribution (ADR 0052).
+  # The Linux command line, static so one file runs on any distribution (ADR 0053).
   linux:
     needs: version
     if: ${{ !cancelled() && needs.version.result == 'success' }}
