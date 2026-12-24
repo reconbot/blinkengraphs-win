@@ -1,14 +1,20 @@
 name: screenshots
 on:
+  # Opt-in: these are the most expensive runs a pull request can start. The `screenshots`
+  # label renders it, then every later push until the label comes off (docs/adr/0051).
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths: ['**', '!**/*.md', '!docs/**', '!.github/**', .github/workflows/screenshots.yml]
   push:
     branches: [main]
+    paths: ['**', '!**/*.md', '!docs/**', '!.github/**', .github/workflows/screenshots.yml]
+  workflow_dispatch:
 
 # A newer push to a pull request supersedes its last render. Each commit on main keeps its
 # own: the release notes show the commit a release is built from, and release-please's release
 # commit, pushed right after it, would otherwise cancel that render.
 concurrency:
-  group: screenshots-${{ github.event_name == 'push' && github.sha || github.ref }}
+  group: screenshots-${{ github.event_name == 'push' && github.sha || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'screenshots' && '-other-label' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -18,7 +24,12 @@ jobs:
   render:
     # A release-please release commit changes only the version and changelog of code that
     # passed on its own merge; the release workflow builds it again (ADR 0027).
-    if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ')) }}"
+    if: >-
+      ${{ github.event_name == 'pull_request'
+      && contains(github.event.pull_request.labels.*.name, 'screenshots')
+      && (github.event.action != 'labeled' || github.event.label.name == 'screenshots')
+      || github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'chore(main): release ')
+      || github.event_name == 'workflow_dispatch' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -28,15 +39,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: screenshots
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo run --release -p screenshots -- out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: screenshots
           path: out/
+          retention-days: 7
 
   publish:
     needs: render
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: write
