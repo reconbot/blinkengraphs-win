@@ -30,31 +30,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: spec submodule is the shared crates' (ADR 0053)
+        run: .github/scripts/spec_matches.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-
-  # The `spec` submodule is the pin; it must sit on a spec release tag.
-  spec:
-    # A release-please release commit changes only the version and changelog of code that
-    # passed on its own merge; the release workflow builds it again (ADR 0027).
-    if: "${{ !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release ')) }}"
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          submodules: true
-          fetch-depth: 0
-      - id: pin
-        name: spec submodule is on a release tag
-        run: |
-          git -C spec fetch --tags --quiet
-          ref=$(git -C spec describe --tags --exact-match HEAD)
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: passes spec ${{ steps.pin.outputs.ref }} vectors
-        run: cargo test -p conformance
 
   windows:
     # A release-please release commit changes only the version and changelog of code that

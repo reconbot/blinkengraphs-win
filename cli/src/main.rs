@@ -1,15 +1,12 @@
 //! `blinkengraphs`: the command line. It starts the tray (`blinkengraphs-tray.exe`) when asked,
 //! and asks it over a pipe what it measures (ADR 0024).
 
-mod data;
-mod probing;
 #[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod updating;
 
-use ipc::Status;
-use std::time::Duration;
+use cli::Cmd as Shared;
 
 const USAGE: &str = "\
 usage: blinkengraphs [command]
@@ -57,28 +54,7 @@ enum Cmd {
     Banner,
     Start,
     Restart,
-    Status {
-        json: bool,
-    },
-    Watch {
-        json: bool,
-        every: Duration,
-    },
     Linkcheck(Vec<String>),
-    Export(data::Export),
-    Series {
-        query: data::Query,
-        json: bool,
-    },
-    Set {
-        set: Vec<(String, String)>,
-        reset: Vec<String>,
-    },
-    Get {
-        keys: Vec<String>,
-        json: bool,
-    },
-    Probe(probing::Options),
     Version,
     Update {
         check: bool,
@@ -87,6 +63,8 @@ enum Cmd {
     },
     Quit,
     Help,
+    /// One Linux has too.
+    Shared(Shared),
 }
 
 fn parse(args: Vec<String>) -> Result<Cmd, String> {
@@ -95,106 +73,13 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
         return Ok(Cmd::Banner);
     };
     let rest: Vec<String> = it.collect();
-    let flags = |allowed: &[&str]| -> Result<(bool, Option<f64>), String> {
-        let (mut json, mut every) = (false, None);
-        let mut it = rest.iter();
-        while let Some(a) = it.next() {
-            match a.as_str() {
-                "--json" if allowed.contains(&"--json") => json = true,
-                "--every" if allowed.contains(&"--every") => {
-                    let v = it.next().and_then(|v| v.parse::<f64>().ok());
-                    every = Some(
-                        v.filter(|v| *v >= 0.2)
-                            .ok_or("--every needs seconds, 0.2 or more")?,
-                    );
-                }
-                other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
-            }
-        }
-        Ok((json, every))
-    };
     Ok(match cmd.as_str() {
-        "status" => Cmd::Status {
-            json: flags(&["--json"])?.0,
-        },
-        "watch" => {
-            let (json, every) = flags(&["--json", "--every"])?;
-            Cmd::Watch {
-                json,
-                every: Duration::from_secs_f64(every.unwrap_or(1.0)),
-            }
-        }
         "start" | "restart" if !rest.is_empty() => {
             return Err(format!("{cmd} takes no arguments\n\n{USAGE}"));
         }
         "start" => Cmd::Start,
         "restart" => Cmd::Restart,
         "linkcheck" => Cmd::Linkcheck(rest),
-        "export" => {
-            let (mut path, mut format, mut query) = (None, None, data::Query::default());
-            let mut it = rest.iter();
-            while let Some(a) = it.next() {
-                if a == "--format" {
-                    format = Some(match it.next().map(String::as_str) {
-                        Some("csv") => history::Format::Csv,
-                        Some("jsonl") => history::Format::Jsonl,
-                        _ => return Err("--format is csv or jsonl".into()),
-                    });
-                } else if data::QUERY_FLAGS.contains(&a.as_str()) {
-                    data::query_flag(&mut query, a, it.next())?;
-                } else if path.is_none() && (a == "-" || !a.starts_with('-')) {
-                    path = Some(a.clone());
-                } else {
-                    return Err(format!("unknown argument {a}\n\n{USAGE}"));
-                }
-            }
-            Cmd::Export(data::Export {
-                path,
-                format,
-                query,
-            })
-        }
-        "series" => {
-            let (mut json, mut query) = (false, data::Query::default());
-            let mut it = rest.iter();
-            while let Some(a) = it.next() {
-                if a == "--json" {
-                    json = true;
-                } else if data::QUERY_FLAGS.contains(&a.as_str()) {
-                    data::query_flag(&mut query, a, it.next())?;
-                } else {
-                    return Err(format!("unknown argument {a}\n\n{USAGE}"));
-                }
-            }
-            Cmd::Series { query, json }
-        }
-        "set" => {
-            let (mut set, mut reset) = (Vec::new(), Vec::new());
-            for a in &rest {
-                let kv = a
-                    .strip_prefix("--")
-                    .and_then(|a| a.split_once('='))
-                    .filter(|(k, _)| !k.is_empty())
-                    .ok_or(format!("{a}: write settings as --key=value\n\n{USAGE}"))?;
-                match kv {
-                    ("reset", k) => reset.push(k.to_string()),
-                    (k, v) => set.push((k.to_string(), v.to_string())),
-                }
-            }
-            if set.is_empty() && reset.is_empty() {
-                return Err(format!("set needs --key=value\n\n{USAGE}"));
-            }
-            Cmd::Set { set, reset }
-        }
-        "get" => {
-            let json = rest.iter().any(|a| a == "--json");
-            let keys: Vec<String> = rest.iter().filter(|a| *a != "--json").cloned().collect();
-            if let Some(bad) = keys.iter().find(|k| k.starts_with('-')) {
-                return Err(format!("unknown argument {bad}\n\n{USAGE}"));
-            }
-            Cmd::Get { keys, json }
-        }
-        "probe" => Cmd::Probe(probing::parse(&rest).map_err(|e| format!("{e}\n\n{USAGE}"))?),
         "update" => {
             let (mut check, mut yes, mut prerelease) = (false, false, false);
             for a in &rest {
@@ -214,115 +99,16 @@ fn parse(args: Vec<String>) -> Result<Cmd, String> {
         "version" | "--version" | "-V" => Cmd::Version,
         "quit" => Cmd::Quit,
         "help" | "--help" | "-h" | "/?" => Cmd::Help,
-        other => return Err(format!("unknown command {other}\n\n{USAGE}")),
-    })
-}
-
-/// `get`'s output: every setting as TOML (or JSON), one value bare, several as `key = value`.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn settings_text(config: &config::Config, keys: &[String], json: bool) -> Result<String, String> {
-    let values: Vec<(String, config::keys::Value)> = if keys.is_empty() {
-        vec![(String::new(), config.get("")?)]
-    } else {
-        keys.iter()
-            .map(|k| Ok((k.clone(), config.get(k)?)))
-            .collect::<Result<_, String>>()?
-    };
-    if json {
-        let v = if keys.is_empty() {
-            serde_json::to_value(&values[0].1)
-        } else {
-            serde_json::to_value(
-                values
-                    .iter()
-                    .cloned()
-                    .collect::<std::collections::BTreeMap<_, _>>(),
-            )
-        }
-        .map_err(|e| e.to_string())?;
-        return Ok(format!("{v}\n"));
-    }
-    Ok(match values.as_slice() {
-        [(_, v)] => {
-            let s = config::keys::show(v);
-            if s.ends_with('\n') { s } else { s + "\n" }
-        }
-        many => many
-            .iter()
-            .map(|(k, v)| format!("{k} = {}\n", config::keys::show(v)))
-            .collect(),
+        other => match Shared::parse(other, &rest) {
+            Some(shared) => Cmd::Shared(shared.map_err(|e| format!("{e}\n\n{USAGE}"))?),
+            None => return Err(format!("unknown command {other}\n\n{USAGE}")),
+        },
     })
 }
 
 /// What a bare `blinkengraphs` prints first.
 fn banner() -> String {
     format!("blinkengraphs {}\n\n{USAGE}\n", model::VERSION)
-}
-
-/// `status --json`: the spec's Verdict record, with the rest of the Status beside it
-/// (spec `rules/records.md`, Verdict).
-#[cfg_attr(not(windows), allow(dead_code))]
-fn status_json(s: &Status) -> String {
-    let mut v = serde_json::to_value(s).unwrap_or_default();
-    if let Some(o) = v.as_object_mut() {
-        o.insert("record".into(), "verdict".into());
-        o.insert("at".into(), records::At::secs(s.at).rfc3339().into());
-    }
-    v.to_string()
-}
-
-/// `status` as text: the Verdict, each Section, then each Link's Probes.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn render(s: &Status) -> String {
-    let mut out = String::new();
-    if s.paused {
-        out += "Paused: not measuring while the machine rests\n";
-    }
-    for f in &s.findings {
-        out += &format!("{:<5} {}\n", f.severity.to_uppercase(), f.headline);
-    }
-    out += "\n";
-    for x in &s.sections {
-        out += &format!("{:<5} {:<9} {}\n", x.section, x.value, x.detail);
-    }
-    for l in &s.links {
-        out += "\n";
-        let name = if l.alias.is_empty() {
-            "Probes"
-        } else {
-            &l.alias
-        };
-        out += name;
-        if !l.kind.is_empty() {
-            out += &format!(" ({})", l.kind);
-        }
-        if l.followed && !l.alias.is_empty() {
-            out += ", followed";
-        }
-        out += "\n";
-        if l.probes.is_empty() {
-            out += "  no Probe has results yet\n";
-        }
-        let ms = |v: Option<f32>| v.map_or("–".to_string(), |v| format!("{v:.1} ms"));
-        for p in &l.probes {
-            if p.denied {
-                out += &format!("  {:<34} not sent: refused by a firewall\n", p.probe);
-                continue;
-            }
-            out += &format!(
-                "  {:<34} {:>9}  loss {:>3.0}%  baseline {:>9}  jitter {:>8}\n",
-                p.probe,
-                ms(p.rtt_ms),
-                p.loss * 100.0,
-                ms(p.baseline_ms),
-                ms(p.jitter_ms)
-            );
-        }
-    }
-    if !s.public.is_empty() {
-        out += &format!("\nPublic address: {}\n", s.public.join("; "));
-    }
-    out
 }
 
 fn main() {
@@ -357,15 +143,20 @@ fn main() {
 
 /// Output a script reads, or a command that already says what it found.
 fn notice_is_noise(cmd: &Cmd) -> bool {
-    matches!(
-        cmd,
-        Cmd::Status { json: true }
-            | Cmd::Watch { .. }
-            | Cmd::Update { .. }
-            | Cmd::Series { json: true, .. }
-            | Cmd::Get { json: true, .. }
-            | Cmd::Probe(_)
-    ) || matches!(cmd, Cmd::Export(e) if e.path.as_deref() == Some("-"))
+    match cmd {
+        Cmd::Update { .. } => true,
+        Cmd::Shared(c) => {
+            matches!(
+                c,
+                Shared::Status { json: true }
+                    | Shared::Watch { .. }
+                    | Shared::Series { json: true, .. }
+                    | Shared::Get { json: true, .. }
+                    | Shared::Probe(_)
+            ) || matches!(c, Shared::Export(e) if e.path.as_deref() == Some("-"))
+        }
+        _ => false,
+    }
 }
 
 /// Names the newer release the tray found, on stderr and only for a person at a console:
@@ -395,10 +186,12 @@ fn run(cmd: Cmd) -> i32 {
             yes,
             prerelease,
         } => updating::run(check, yes, prerelease),
-        Cmd::Export(e) => tray::same_version_if_running().and_then(|()| data::export(&e)),
-        Cmd::Probe(o) => probing::run(o),
-        Cmd::Series { query, json } => {
-            tray::same_version_if_running().and_then(|()| data::series(&query, json))
+        Cmd::Shared(Shared::Export(e)) => {
+            tray::same_version_if_running().and_then(|()| cli::data::export(&e))
+        }
+        Cmd::Shared(Shared::Probe(o)) => cli::probing::run(o),
+        Cmd::Shared(Shared::Series { query, json }) => {
+            tray::same_version_if_running().and_then(|()| cli::data::series(&query, json))
         }
         other => tray::run(other),
     };
@@ -419,9 +212,9 @@ fn run(cmd: Cmd) -> i32 {
             return 0;
         }
         // History reads and probe need no tray.
-        Cmd::Export(e) => data::export(&e),
-        Cmd::Probe(o) => probing::run(o),
-        Cmd::Series { query, json } => data::series(&query, json),
+        Cmd::Shared(Shared::Export(e)) => cli::data::export(&e),
+        Cmd::Shared(Shared::Probe(o)) => cli::probing::run(o),
+        Cmd::Shared(Shared::Series { query, json }) => cli::data::series(&query, json),
         _ => Err("the tray runs only on Windows".to_string()),
     };
     if let Err(e) = r {
@@ -445,14 +238,6 @@ mod tests {
         assert_eq!(args("start"), Ok(Cmd::Start));
         assert_eq!(args("restart"), Ok(Cmd::Restart));
         assert!(args("start now").is_err());
-        assert_eq!(args("status --json"), Ok(Cmd::Status { json: true }));
-        assert_eq!(
-            args("watch --every 5"),
-            Ok(Cmd::Watch {
-                json: false,
-                every: Duration::from_secs(5)
-            })
-        );
         assert_eq!(
             args("linkcheck --label x --raw"),
             Ok(Cmd::Linkcheck(vec![
@@ -479,81 +264,20 @@ mod tests {
             })
         );
         assert!(args("update --force").is_err());
-        assert_eq!(
-            args("set --appearance.theme.dark=dracula --hotkey=Ctrl+Alt+K --reset=updates"),
-            Ok(Cmd::Set {
-                set: vec![
-                    ("appearance.theme.dark".into(), "dracula".into()),
-                    ("hotkey".into(), "Ctrl+Alt+K".into())
-                ],
-                reset: vec!["updates".into()]
-            })
-        );
-        assert!(args("set").is_err());
-        assert!(args("set theme=dracula").is_err());
-        assert!(args("set --theme").is_err());
-        assert_eq!(
-            args("get updates.check hotkey --json"),
-            Ok(Cmd::Get {
-                keys: vec!["updates.check".into(), "hotkey".into()],
-                json: true
-            })
-        );
-        assert!(args("get --all").is_err());
-        assert_eq!(
-            args("export - --format jsonl --since 7d --series icmp://* --series cpu://*"),
-            Ok(Cmd::Export(data::Export {
-                path: Some("-".into()),
-                format: Some(history::Format::Jsonl),
-                query: data::Query {
-                    since: Some("7d".into()),
-                    series: vec!["icmp://*".into(), "cpu://*".into()],
-                    ..Default::default()
-                },
-            }))
-        );
-        assert_eq!(
-            args("export"),
-            Ok(Cmd::Export(data::Export {
-                path: None,
-                format: None,
-                query: data::Query::default(),
-            }))
-        );
-        assert!(args("export a.csv b.csv").is_err());
-        assert!(args("export --resolution 2m").is_err());
-        assert!(args("export --since").is_err());
-        assert_eq!(
-            args("series --resolution 1h --json"),
-            Ok(Cmd::Series {
-                query: data::Query {
-                    resolution: Some("1h".into()),
-                    ..Default::default()
-                },
-                json: true
-            })
-        );
-        assert!(args("status --every 2").is_err());
-        assert!(args("watch --every 0").is_err());
         assert!(args("frobnicate").is_err());
+        assert_eq!(
+            args("status --json"),
+            Ok(Cmd::Shared(Shared::Status { json: true }))
+        );
+        assert!(args("watch --every 0").unwrap_err().contains("usage:"));
     }
 
+    /// `.cargo/config.toml` names both for the shared crates (ADR 0053).
     #[test]
-    fn get_prints_values_toml_or_json() {
-        let c = config::Config::default();
-        let one = |k: &str| settings_text(&c, &[k.into()], false).unwrap();
-        assert_eq!(one("updates.check"), "true\n");
-        assert_eq!(one("hotkey"), "Ctrl+Alt+B\n");
-        assert_eq!(
-            settings_text(&c, &["updates.check".into(), "hotkey".into()], false).unwrap(),
-            "updates.check = true\nhotkey = Ctrl+Alt+B\n"
-        );
-        let all = settings_text(&c, &[], false).unwrap();
-        assert!(all.contains("[updates]"), "{all}");
-        let j: serde_json::Value =
-            serde_json::from_str(&settings_text(&c, &["updates".into()], true).unwrap()).unwrap();
-        assert_eq!(j["updates"]["prereleases"], false);
-        assert!(settings_text(&c, &["nope".into()], false).is_err());
+    fn the_shared_crates_take_this_app_s_version_and_overrides() {
+        assert!(model::VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+        let mode = config::Config::default().appearance.mode;
+        assert_eq!(mode, config::Mode::Dark);
     }
 
     #[test]
@@ -565,92 +289,5 @@ mod tests {
         );
         assert!(b.contains("usage: blinkengraphs [command]"), "{b}");
         assert!(b.contains("status [--json]"), "{b}");
-    }
-
-    #[test]
-    fn status_json_is_the_verdict_record_and_more() {
-        let s = Status {
-            at: 1_800_000_000,
-            findings: vec![ipc::Finding {
-                rule: Some("dns".into()),
-                severity: "Warn".into(),
-                domain: "Dns".into(),
-                headline: "DNS is slow".into(),
-            }],
-            ..Default::default()
-        };
-        let v: serde_json::Value = serde_json::from_str(&status_json(&s)).unwrap();
-        assert_eq!(v["record"], "verdict");
-        assert_eq!(v["at"], "2027-01-15T08:00:00Z");
-        assert_eq!(
-            v["findings"],
-            serde_json::json!([{"rule": "dns", "domain": "Dns", "severity": "Warn", "headline": "DNS is slow"}])
-        );
-        assert_eq!(v["paused"], false);
-        let clear = Status {
-            findings: vec![ipc::Finding {
-                severity: "Ok".into(),
-                domain: "Clear".into(),
-                headline: "All clear".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let v: serde_json::Value = serde_json::from_str(&status_json(&clear)).unwrap();
-        assert!(v["findings"][0].get("rule").is_none());
-    }
-
-    #[test]
-    fn renders_status_as_text() {
-        let s = Status {
-            at: 1,
-            paused: false,
-            findings: vec![ipc::Finding {
-                rule: Some("dns".into()),
-                severity: "Warn".into(),
-                domain: "Dns".into(),
-                headline: "DNS is slow".into(),
-            }],
-            sections: vec![ipc::SectionStatus {
-                section: "CPU".into(),
-                value: "18%".into(),
-                detail: "CPU 18%  kernel 3%".into(),
-            }],
-            links: vec![ipc::LinkStatus {
-                alias: "Wi-Fi".into(),
-                kind: "wifi".into(),
-                followed: true,
-                probes: vec![
-                    ipc::ProbeStatus {
-                        probe: "icmp 1.1.1.1".into(),
-                        loss: 0.25,
-                        rtt_ms: Some(12.34),
-                        baseline_ms: Some(10.0),
-                        jitter_ms: None,
-                        denied: false,
-                    },
-                    ipc::ProbeStatus {
-                        probe: "tcp:443 1.1.1.1".into(),
-                        denied: true,
-                        ..Default::default()
-                    },
-                ],
-            }],
-            public: vec!["203.0.113.9".into()],
-        };
-        let text = render(&s);
-        assert!(text.starts_with("WARN  DNS is slow\n"), "{text}");
-        assert!(
-            text.contains("CPU   18%       CPU 18%  kernel 3%\n"),
-            "{text}"
-        );
-        assert!(text.contains("Wi-Fi (wifi), followed\n"), "{text}");
-        assert!(
-            text.contains("12.3 ms  loss  25%  baseline   10.0 ms  jitter        –"),
-            "{text}"
-        );
-        assert!(text.contains("tcp:443 1.1.1.1"), "{text}");
-        assert!(text.contains("not sent: refused by a firewall\n"), "{text}");
-        assert!(text.ends_with("Public address: 203.0.113.9\n"), "{text}");
     }
 }

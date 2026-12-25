@@ -2,10 +2,10 @@ name: installer
 on:
   # main also covers the app itself, which most changes touch (docs/adr/0051).
   pull_request:
-    paths: [installer/**, tools/brand/**, cli/**, crates/ipc/**, crates/update/**, .github/workflows/installer.yml]
+    paths: [installer/**, tools/brand/**, cli/**, crates/update/**, Cargo.toml, .github/workflows/installer.yml]
   push:
     branches: [main]
-    paths: [installer/**, tools/brand/**, app/**, cli/**, crates/ipc/**, crates/update/**, spec, .github/workflows/installer.yml]
+    paths: [installer/**, tools/brand/**, app/**, cli/**, crates/update/**, Cargo.toml, spec, .github/workflows/installer.yml]
   workflow_dispatch:
 
 # As screenshots.yml: each commit on main keeps its run, since its screenshots go in the notes.

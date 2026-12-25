@@ -431,6 +431,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "pkg-config",
+]
+
+[[package]]
 name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -467,16 +489,11 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 name = "blinkengraphs"
 version = "8.6.0"
 dependencies = [
+ "cli",
  "config",
- "history",
  "ipc",
  "linkcheck",
  "model",
- "probe",
- "ratatui",
- "records",
- "serde",
- "serde_json",
  "update",
  "windows-sys 0.61.2",
 ]
@@ -498,7 +515,7 @@ dependencies = [
  "ipc",
  "meters",
  "model",
- "palette 8.0.0",
+ "palette 0.1.0",
  "panel",
  "render",
  "softbuffer",
@@ -695,6 +712,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "cli"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
+dependencies = [
+ "config",
+ "history",
+ "ipc",
+ "model",
+ "probe",
+ "ratatui",
+ "records",
+ "serde_json",
+]
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -707,9 +748,12 @@ dependencies = [
 
 [[package]]
 name = "collect"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
+ "libc",
  "model",
+ "netdev",
  "windows-sys 0.61.2",
 ]
 
@@ -773,32 +817,16 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "history",
  "model",
- "palette 8.0.0",
+ "palette 0.1.0",
  "probe",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "conformance"
-version = "8.6.0"
-dependencies = [
- "config",
- "fixtures",
- "history",
- "meters",
- "model",
- "palette 8.0.0",
- "probe",
- "records",
- "render",
- "serde_json",
- "verdict",
 ]
 
 [[package]]
@@ -832,6 +860,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -844,7 +882,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c07782be35f9e1140080c6b96f0d44b739e2278479f64e02fdab4e32dfd8b081"
 dependencies = [
  "bitflags 1.3.2",
- "core-foundation",
+ "core-foundation 0.9.4",
  "core-graphics-types",
  "foreign-types",
  "libc",
@@ -857,7 +895,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "45390e6114f68f718cc7a830514a96f903cccd70d02a8f6d9f643ac4ba45afaf"
 dependencies = [
  "bitflags 1.3.2",
- "core-foundation",
+ "core-foundation 0.9.4",
  "libc",
 ]
 
@@ -1092,6 +1130,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "ecolor"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1288,7 +1332,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "collect",
  "config",
@@ -1448,7 +1493,8 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "fixtures"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "history",
  "model",
@@ -1697,6 +1743,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df"
 dependencies = [
  "unicode-width",
+]
+
+[[package]]
+name = "getrandom"
+version = "0.2.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "wasi",
 ]
 
 [[package]]
@@ -2100,7 +2157,8 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "history"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "model",
  "records",
@@ -2178,7 +2236,8 @@ dependencies = [
 
 [[package]]
 name = "ipc"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "model",
  "serde",
@@ -2547,10 +2606,10 @@ dependencies = [
 
 [[package]]
 name = "meters"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "config",
- "fixtures",
  "history",
  "ipc",
  "model",
@@ -2594,7 +2653,8 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "serde",
 ]
@@ -2695,6 +2755,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "netdev"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -3077,6 +3145,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3122,6 +3196,16 @@ dependencies = [
 
 [[package]]
 name = "palette"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
+dependencies = [
+ "model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "palette"
 version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ddeed8580d347d2abf3dcf06a5f0b3dc020258338526b277847cd4248a70fc64"
@@ -3130,15 +3214,6 @@ dependencies = [
  "libm",
  "palette_derive",
  "palette_math",
-]
-
-[[package]]
-name = "palette"
-version = "8.6.0"
-dependencies = [
- "model",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3173,7 +3248,7 @@ dependencies = [
  "fixtures",
  "history",
  "model",
- "palette 8.0.0",
+ "palette 0.1.0",
  "probe",
  "update",
  "verdict",
@@ -3434,9 +3509,14 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "probe"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
+ "libc",
  "model",
+ "netdev",
+ "rustls",
+ "rustls-native-certs",
  "socket2",
  "windows-sys 0.61.2",
 ]
@@ -3688,7 +3768,8 @@ dependencies = [
 
 [[package]]
 name = "records"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "serde_json",
 ]
@@ -3732,11 +3813,12 @@ dependencies = [
 
 [[package]]
 name = "render"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "ab_glyph",
  "model",
- "palette 8.0.0",
+ "palette 0.1.0",
  "tiny-skia 0.11.4",
 ]
 
@@ -3771,6 +3853,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "ring"
+version = "0.17.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "getrandom 0.2.17",
+ "libc",
+ "untrusted",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3860,6 +3956,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls"
+version = "0.23.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
+dependencies = [
+ "aws-lc-rs",
+ "once_cell",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
+]
+
+[[package]]
+name = "rustls-pki-types"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
+name = "rustls-webpki"
+version = "0.103.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
+dependencies = [
+ "aws-lc-rs",
+ "ring",
+ "rustls-pki-types",
+ "untrusted",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3879,6 +4022,12 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "scoped-tls"
@@ -3905,7 +4054,7 @@ dependencies = [
  "image",
  "meters",
  "model",
- "palette 8.0.0",
+ "palette 0.1.0",
  "panel",
  "probe",
  "render",
@@ -3925,6 +4074,29 @@ dependencies = [
  "memmap2",
  "smithay-client-toolkit",
  "tiny-skia 0.11.4",
+]
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation 0.10.1",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
 ]
 
 [[package]]
@@ -4282,6 +4454,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "subtle"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svgtypes"
@@ -4771,6 +4949,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
+name = "untrusted"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
 name = "update"
 version = "8.6.0"
 dependencies = [
@@ -4854,7 +5038,8 @@ dependencies = [
 
 [[package]]
 name = "verdict"
-version = "8.6.0"
+version = "0.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?rev=856938a866a4a56660835f623f71184b3d225d28#856938a866a4a56660835f623f71184b3d225d28"
 dependencies = [
  "model",
  "serde",
@@ -5537,7 +5722,7 @@ dependencies = [
  "calloop",
  "cfg_aliases",
  "concurrent-queue",
- "core-foundation",
+ "core-foundation 0.9.4",
  "core-graphics",
  "cursor-icon",
  "dpi",
@@ -5852,6 +6037,12 @@ dependencies = [
  "syn 3.0.10",
  "synstructure",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zlib-rs"

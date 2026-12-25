@@ -2,9 +2,11 @@
 
 Project memory lives in the repo: decisions `docs/adr/`, plan `docs/PLAN.md`, research `docs/research/`. Record learnings there.
 
-The spec repo, reconbot/blinkengraphs, authors the vocabulary, rules, vectors, fixtures, tokens, defaults and icon; this repo implements it. It is checked out at `spec/` as a submodule on a release tag. A rule this app needs starts as a spec PR, unless it is a departure for this app's normal use ([spec ADR 0002](https://github.com/reconbot/blinkengraphs/blob/main/docs/adr/0002-platforms-may-depart-for-their-normal-use.md)): then it is an ADR here naming the rule it replaces, and the conformance tests skip any vector it voids, by name. `cargo test -p conformance` runs every spec vector against this code; bump the submodule in a PR when the spec releases (spec `docs/sync.md`).
+The rules, History, the engine, the Probe sockets, the counters and the commands Linux shares are reconbot/blinkengraphs-rs; `Cargo.toml` pins one commit or tag of it for every crate (ADR 0053). A change to those is a PR there first, then a PR here that moves the pin. This repo holds the tray, the Panel, the installer, updates, `linkcheck` and the Windows-only commands. To try an unreleased change to a shared crate, add `[patch."https://github.com/reconbot/blinkengraphs-rs"]` with a path for each changed crate to `Cargo.toml`, uncommitted.
 
-Defaults: `config::defaults` embeds `spec/defaults.json` and merges `defaults.override.json` over it (spec `rules/defaults.md`). Override a default there, with the reason in an ADR.
+The spec repo, reconbot/blinkengraphs, authors the vocabulary, rules, vectors, fixtures, tokens, defaults and icon. blinkengraphs-rs implements it and runs its vectors; `spec/` here is a submodule for the icon, on the commit blinkengraphs-rs pins (`.github/scripts/spec_matches.sh` checks). Bump both pins in one PR (spec `docs/sync.md`). A rule this app needs starts as a spec PR, unless it is a departure for this app's normal use ([spec ADR 0002](https://github.com/reconbot/blinkengraphs/blob/main/docs/adr/0002-platforms-may-depart-for-their-normal-use.md)): then it is an ADR here naming the rule it replaces.
+
+Defaults: the shared `config` crate merges `defaults.override.json`, named in `.cargo/config.toml`, over the spec's `defaults.json` (spec `rules/defaults.md`). Override a default there, with the reason in an ADR.
 
 Skills (`mattpocock-skills`): `domain-modeling` when a term or decision changes, `codebase-design` when shaping a module interface, `tdd` for features and fixes, `writing-for-agents` for any doc or CLAUDE.md edit.
 
