@@ -119,25 +119,14 @@ The installer puts `blinkengraphs` on your PATH, and `blinken`, the same command
 
 `blinkengraphs.exe` is the command line; `blinkengraphs-tray.exe` is the app it starts ([ADR 0024](docs/adr/0024-command-line-and-tray.md)), only when asked. If the running app is another version, commands stop and say to run `blinkengraphs restart`, so two versions never share the same history and settings.
 
-## Linux
-
-The same command line runs on Linux, with no background app: it measures while it runs. Download `blinkengraphs-<version>-linux-x64.tar.gz` or `-linux-arm64.tar.gz` from the [Releases page](https://github.com/reconbot/blinkengraphs-win/releases), unpack it, and put `blinkengraphs` on your PATH. It is one file, for any distribution, and needs no root.
-
-| Command | Does |
-|---|---|
-| `blinkengraphs status` | measure for about 10 seconds, then the verdict and every readout; `--json` for scripts |
-| `blinkengraphs watch` | the same, kept up to date until Ctrl+C |
-| `blinkengraphs probe [URL ...]` | the live graph and hops, as on Windows; `?via=eth0` names an adapter |
-| `blinkengraphs get`, `set` | settings, in `~/.config/blinkengraphs/config.toml` |
-
-If it says Linux doesn't let you ping, run the `sysctl` command it names. It keeps no History yet; `probe --log FILE` keeps a log. How it measures: [ADR 0053](docs/adr/0053-the-linux-command-line.md).
-
 ## Repositories
 
 | Repo | Contents |
 |---|---|
 | [blinkengraphs](https://github.com/reconbot/blinkengraphs) | Start here: what it is, downloads, and the shared spec |
-| [blinkengraphs-win](https://github.com/reconbot/blinkengraphs-win) | Windows 11 app, and the Windows and Linux command line (Rust) |
+| [blinkengraphs-win](https://github.com/reconbot/blinkengraphs-win) | Windows 11 app and command line (Rust) |
+| [blinkengraphs-linux](https://github.com/reconbot/blinkengraphs-linux) | Linux command line (Rust) |
+| [blinkengraphs-rs](https://github.com/reconbot/blinkengraphs-rs) | Rust crates the Windows and Linux programs share |
 | [blinkengraphs-mac](https://github.com/reconbot/blinkengraphs-mac) | macOS menu bar app and command line (Swift) |
 | [blinkengraphs-ios](https://github.com/reconbot/blinkengraphs-ios) | iPhone, iPad and Apple TV app (Swift) |
 | [blinkengraphs-kit](https://github.com/reconbot/blinkengraphs-kit) | Swift package the Apple apps share |

@@ -113,48 +113,6 @@ jobs:
             target/${{ matrix.target }}/release/blinkengraphs.exe
             target/${{ matrix.target }}/release/blinkengraphs-tray.exe
 
-  # The Linux command line, static so one file runs on any distribution (ADR 0053).
-  linux:
-    needs: version
-    if: ${{ !cancelled() && needs.version.result == 'success' }}
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    env:
-      BLINKENGRAPHS_VERSION: ${{ needs.version.outputs.semver }}
-    strategy:
-      matrix:
-        include:
-          - target: x86_64-unknown-linux-musl
-            arch: x64
-            os: ubuntu-latest
-          - target: aarch64-unknown-linux-musl
-            arch: arm64
-            os: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ inputs.tag || github.sha }}
-          submodules: true
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: ${{ matrix.target }}
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs
-      - run: |
-          mkdir dist
-          cp LICENSE target/${{ matrix.target }}/release/blinkengraphs dist/
-          dist/blinkengraphs version
-          tar -C dist --owner=0 --group=0 -czf "blinkengraphs-$BLINKENGRAPHS_VERSION-linux-${{ matrix.arch }}.tar.gz" blinkengraphs LICENSE
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: dist-linux-${{ matrix.arch }}
-          retention-days: 3
-          path: blinkengraphs-*.tar.gz
-
   # Signs the exes. Runs no checkout and no build: only the Azure actions see the token.
   sign-exes:
     needs: [version, build]
@@ -319,8 +277,8 @@ jobs:
           path: dist/
 
   publish:
-    needs: [release-please, version, sign-msi, linux]
-    if: ${{ !cancelled() && needs.sign-msi.result == 'success' && needs.linux.result == 'success' }}
+    needs: [release-please, version, sign-msi]
+    if: ${{ !cancelled() && needs.sign-msi.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -345,7 +303,6 @@ jobs:
           subject-path: |
             dist/*.zip
             dist/*.msi
-            dist/*.tar.gz
       - name: publish the prerelease, keep the newest five
         if: needs.version.outputs.prerelease == 'true'
         run: |
@@ -355,7 +312,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
             --jq '.[] | select(.head.ref == "release-please--branches--main") | .body' > pending.md || : > pending.md
           python3 .github/scripts/prerelease_notes.py "$last" "$GITHUB_SHA" "$GITHUB_REPOSITORY" < pending.md > notes.md
-          gh release create "$TAG" dist/*.zip dist/*.msi dist/*.tar.gz --prerelease --target "$GITHUB_SHA" --title "$TAG" \
+          gh release create "$TAG" dist/*.zip dist/*.msi --prerelease --target "$GITHUB_SHA" --title "$TAG" \
             --notes-file notes.md
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '[.[] | select(.prerelease and (.tag_name | test("-prerelease\\.")))] | sort_by(.created_at) | reverse | .[5:] | .[].tag_name' \
@@ -368,7 +325,7 @@ jobs:
       - name: attach the files, then publish the release
         if: needs.version.outputs.prerelease != 'true'
         run: |
-          gh release upload "$TAG" dist/*.zip dist/*.msi dist/*.tar.gz --clobber
+          gh release upload "$TAG" dist/*.zip dist/*.msi --clobber
           if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true ]; then
             gh release edit "$TAG" --draft=false
           fi

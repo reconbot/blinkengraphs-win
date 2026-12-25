@@ -9,6 +9,10 @@
           "path": "Cargo.toml"
         },
         {
+          "type": "generic",
+          "path": ".cargo/config.toml"
+        },
+        {
           "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(!@.source)].version"

@@ -62,20 +62,15 @@ Budget: under 1% CPU and about 30 MB RAM when idle with the Panel closed. These 
 
 ## Architecture
 
-Platform-neutral crates build, test and render on Linux; only `collect`, `probe` and `app` call Win32 (behind `cfg(windows)` with Linux stubs).
+Everything but `app` builds, tests and renders on Linux; Win32 calls sit behind `cfg(windows)`. The crates the Linux command line shares are in [blinkengraphs-rs](https://github.com/reconbot/blinkengraphs-rs) ([ADR 0053](adr/0053-shared-crates-live-in-blinkengraphs-rs.md)); its README lists them.
 
 ```
 crates/
-  model/     Section, Metric, Sample, Probe, Target, ProbeStat, Hop types
-  config/    TOML schema, defaults, load/save
-  history/   Raw, Pauses and Archives in SQLite; graph ranges; probe stats; mtr hop rows
-  verdict/   diagnose(Input) -> Vec<Finding>
-  collect/   Collector: PDH, GetIfEntry2, NtQuerySystemInformation
-  probe/     Prober: ICMP (IcmpSendEcho2), TCP connect, UDP DNS, hop traces
-  render/    Meter and Strip images (tiny-skia, ab_glyph)
-  meters/    History + Config -> Meter/Strip images and tooltips
   panel/     egui Panel and theme
-  fixtures/  synthetic scenarios for tests and screenshots
+  softpanel/ CPU rasterizer for egui
+  update/    checks, downloads and installs a newer release
+  linkcheck/ tests each network Link on a real machine
+cli/         the command line: the shared commands, asked of the tray
 app/         engine thread, Tray Icons, Taskbar Strip window, Panel window, hotkey
 tools/screenshots/  renders Meters, Strip and Panel from fixtures to PNG
 ```

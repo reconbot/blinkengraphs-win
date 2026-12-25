@@ -1,6 +1,7 @@
 //! Finding, starting, stopping and talking to the tray (ADR 0024).
 
-use crate::{Cmd, config_file, render};
+use crate::Cmd;
+use cli::{Cmd as Shared, config_file, render, settings_text, status_json};
 use ipc::{Hello, Meeting, Request, Response, Role, pipe};
 use std::{
     fs::File,
@@ -101,12 +102,12 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             println!("Started the tray {} (pid {}).", s.tray.version, s.tray.pid);
             Ok(())
         }
-        Cmd::Status { json } => {
+        Cmd::Shared(Shared::Status { json }) => {
             let status = running()?.status()?;
             print_status(&status, json);
             Ok(())
         }
-        Cmd::Watch { json, every } => {
+        Cmd::Shared(Shared::Watch { json, every }) => {
             let mut s = running()?;
             let live = !json && std::io::stdout().is_terminal() && vt();
             loop {
@@ -122,7 +123,7 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
                 thread::sleep(every);
             }
         }
-        Cmd::Set { set, reset } => match update::guard(
+        Cmd::Shared(Shared::Set { set, reset }) => match update::guard(
             update::managed(),
             set.iter()
                 .map(|(k, _)| k.as_str())
@@ -153,7 +154,7 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
                 Ok(())
             }
         },
-        Cmd::Get { keys, json } => {
+        Cmd::Shared(Shared::Get { keys, json }) => {
             let config = match open()? {
                 Some(s) => match checked(s)?.ask(&Request::Get)? {
                     Response::Config { toml } => config::Config::parse(&toml)
@@ -163,7 +164,7 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
                 },
                 None => config_file(&config::dir().join("config.toml"))?,
             };
-            print!("{}", crate::settings_text(&config, &keys, json)?);
+            print!("{}", settings_text(&config, &keys, json)?);
             Ok(())
         }
         Cmd::Version => {
@@ -194,9 +195,7 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
         | Cmd::Help
         | Cmd::Linkcheck(_)
         | Cmd::Update { .. }
-        | Cmd::Export(_)
-        | Cmd::Probe(_)
-        | Cmd::Series { .. } => {
+        | Cmd::Shared(Shared::Export(_) | Shared::Probe(_) | Shared::Series { .. }) => {
             unreachable!("handled in main")
         }
     }
@@ -216,7 +215,7 @@ fn stop(mut s: Session) -> Result<(), String> {
 
 fn print_status(s: &ipc::Status, json: bool) {
     if json {
-        println!("{}", crate::status_json(s));
+        println!("{}", status_json(s));
     } else {
         print!("{}", render(s));
     }
