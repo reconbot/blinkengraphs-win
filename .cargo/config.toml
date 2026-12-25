@@ -1,4 +1,4 @@
 # Read by the shared crates as they build (blinkengraphs-rs ADR 0002).
 [env]
-BLINKENGRAPHS_VERSION = "8.6.0" # x-release-please-version
+BLINKENGRAPHS_VERSION = "8.7.0" # x-release-please-version
 BLINKENGRAPHS_DEFAULTS_OVERRIDE = { value = "defaults.override.json", relative = true }
