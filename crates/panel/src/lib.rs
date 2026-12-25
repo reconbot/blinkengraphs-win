@@ -3653,13 +3653,14 @@ mod tests {
     fn hovering_a_hop_reads_every_hop() {
         let mut h = History::open(None, config::Config::default().history_limits());
         let trace: Probe = "trace://1.1.1.1".parse().unwrap();
+        // Documentation addresses (RFC 5737), which no resolver names: some networks name 10.0.0.1.
         for at in 100..160 {
             for ttl in 1..=2u8 {
                 h.record_hop(&model::HopResult {
                     trace: trace.clone(),
                     at,
                     ttl,
-                    addr: Some(format!("10.0.0.{ttl}").parse().unwrap()),
+                    addr: Some(format!("192.0.2.{ttl}").parse().unwrap()),
                     rtt_ms: Some(ttl as f32 * 10.0),
                     reached: ttl == 2,
                 });
@@ -3670,12 +3671,12 @@ mod tests {
             .allow_missing_glyphs()
             .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
         harness.get_by_label("Each graph: last 60 rounds, 0–20 ms");
-        let host = harness.get_by_label("10.0.0.1").rect();
+        let host = harness.get_by_label("192.0.2.1").rect();
         harness.hover_at(host.left_center() + vec2(60.0, 14.0));
         harness.run_steps(6);
         harness.get_by_label_contains("rounds ago");
-        harness.get_by_label("1  10.0.0.1  10 ms");
-        harness.get_by_label("2  10.0.0.2  20 ms");
+        harness.get_by_label("1  192.0.2.1  10 ms");
+        harness.get_by_label("2  192.0.2.2  20 ms");
         harness.hover_at(egui::pos2(450.0, 295.0));
         harness.run_steps(3);
         assert!(harness.query_by_label_contains("rounds ago").is_none());
