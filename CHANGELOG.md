@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.7.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.6.0...v8.7.0) (2026-12-25)
+
+
+### Features
+
+* a Hop Trace or Probe set to an adapter shows that adapter's readings ([#153](https://github.com/reconbot/blinkengraphs-win/issues/153)) ([cbe599e](https://github.com/reconbot/blinkengraphs-win/commit/cbe599e24f0015bc1732eb9c58d9be1e519fd5b9))
+
 ## [8.6.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.5.0...v8.6.0) (2026-12-23)
 
 
