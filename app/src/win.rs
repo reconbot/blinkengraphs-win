@@ -194,16 +194,7 @@ pub(crate) struct App {
     /// The user is dragging an edge, or has since the Panel opened: the Panel no longer fits
     /// its height to the tab, and the height it is left at is kept.
     resized: bool,
-    updates: Arc<Mutex<Updates>>,
-}
-
-/// The newest release offered, and what installing it is doing (ADR 0028).
-#[derive(Default)]
-struct Updates {
-    checked: update::Checked,
-    step: update::Step,
-    /// Set by Cancel; the download stops at its next read.
-    cancel: Arc<std::sync::atomic::AtomicBool>,
+    updates: Arc<update::Flow>,
 }
 
 #[derive(Clone, Copy)]
@@ -319,7 +310,7 @@ impl App {
             elevated: elevated(),
             db,
             export: Arc::default(),
-            updates: check_for_updates(served.clone()),
+            updates: updates(served.clone()),
             served,
             anchor: None,
             height: config::PANEL_HEIGHT,
@@ -637,14 +628,11 @@ impl App {
         }
         let shared = self.engine.shared.clone();
         let notice = self.export.lock().unwrap().clone();
-        let (offer, update_step, update_checked) = {
-            let u = self.updates.lock().unwrap();
-            (
-                u.checked.newer_than(model::VERSION).cloned(),
-                u.step.clone(),
-                u.checked.at,
-            )
-        };
+        let update::Now {
+            offer,
+            step: update_step,
+            checked_at: update_checked,
+        } = self.updates.now(model::VERSION);
         let s = shared.lock().unwrap();
         let now = model::now();
         let path = engine::path(&s.history, &self.config, &s.links, now);
@@ -694,20 +682,17 @@ impl App {
                     let _ = self.config_changed(ui.ctx(), dragged);
                 }
                 Action::ExportHistory => self.export_history(ui.ctx().clone()),
-                Action::CheckUpdate => check_update(
-                    self.config.updates.prereleases,
-                    self.updates.clone(),
-                    ui.ctx().clone(),
-                ),
-                Action::InstallUpdate => install_update(
-                    self.config.updates.prereleases,
-                    self.updates.clone(),
-                    ui.ctx().clone(),
-                ),
-                Action::CancelUpdate => {
-                    let u = self.updates.lock().unwrap();
-                    u.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                Action::CheckUpdate => {
+                    let ctx = ui.ctx().clone();
+                    let pre = self.config.updates.prereleases;
+                    self.updates.check(pre, move || ctx.request_repaint());
                 }
+                Action::InstallUpdate => {
+                    let ctx = ui.ctx().clone();
+                    let pre = self.config.updates.prereleases;
+                    self.updates.install(pre, move || ctx.request_repaint());
+                }
+                Action::CancelUpdate => self.updates.cancel(),
                 Action::ReleaseNotes => {
                     if let Some(o) = offer
                         .as_ref()
@@ -818,142 +803,22 @@ fn save_dialog(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_wide(&file[..len])))
 }
 
-/// Checks GitHub at launch, then once a day (an hour after a failed check), while Settings allow
-/// it, and again when the prerelease choice changes. The result is also written for the command line (`update::Checked`).
-fn check_for_updates(config: Arc<Mutex<Config>>) -> Arc<Mutex<Updates>> {
-    let updates = Arc::new(Mutex::new(Updates {
-        checked: update::Checked::load(),
-        ..Default::default()
-    }));
-    let state = updates.clone();
+/// Gives the update flow a turn at launch and every ten minutes, while Settings allow it.
+fn updates(config: Arc<Mutex<Config>>) -> Arc<update::Flow> {
+    let flow = update::Flow::new(update::win::Windows {
+        version: model::VERSION,
+    });
+    let background = flow.clone();
     std::thread::spawn(move || {
-        let mut asked_for: Option<bool> = None;
         loop {
             let want = config.lock().unwrap().updates.clone();
-            let due = state.lock().unwrap().checked.due(model::now());
-            if want.check && !update::managed() && (due || asked_for != Some(want.prereleases)) {
-                let mut checked = state.lock().unwrap().checked.clone();
-                checked.record(
-                    model::now(),
-                    update::win::check(model::VERSION, want.prereleases),
-                );
-                let _ = checked.save();
-                let mut u = state.lock().unwrap();
-                // Settings says how the newest check went, but never over a click's own step.
-                match (&u.step, &checked.error) {
-                    (step, _) if step.busy() => {}
-                    (
-                        update::Step::Failed {
-                            during: update::Stage::Install,
-                            ..
-                        },
-                        _,
-                    ) => {}
-                    (_, Some(e)) => {
-                        u.step = update::Step::Failed {
-                            during: update::Stage::Check,
-                            error: e.clone(),
-                        }
-                    }
-                    (_, None) => u.step = update::Step::Idle,
-                }
-                u.checked = checked;
-                drop(u);
-                asked_for = Some(want.prereleases);
+            if want.check && !update::managed() {
+                background.background(want.prereleases);
             }
             std::thread::sleep(Duration::from_secs(600));
         }
     });
-    updates
-}
-
-/// Moves the Panel's update step on and redraws it.
-fn reporter(
-    state: &Arc<Mutex<Updates>>,
-    ctx: egui::Context,
-) -> impl Fn(update::Step) + Send + use<> {
-    let state = state.clone();
-    move |step: update::Step| {
-        state.lock().unwrap().step = step;
-        ctx.request_repaint();
-    }
-}
-
-/// Asks GitHub for the newest release and records it, which offers it.
-fn check_newest(
-    prereleases: bool,
-    state: &Arc<Mutex<Updates>>,
-) -> Result<Option<update::Offer>, String> {
-    let found = update::win::check(model::VERSION, prereleases);
-    let failed = found.as_ref().err().cloned();
-    let offer = {
-        let mut u = state.lock().unwrap();
-        u.checked.record(model::now(), found);
-        let _ = u.checked.save();
-        u.checked.offer.clone()
-    };
-    match failed {
-        Some(e) => Err(e),
-        None => Ok(offer),
-    }
-}
-
-/// Check for updates: offers a newer release without installing it.
-fn check_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
-    let say = reporter(&state, ctx);
-    say(update::Step::Checking);
-    std::thread::spawn(move || {
-        say(match check_newest(prereleases, &state) {
-            Err(error) => update::Step::Failed {
-                during: update::Stage::Check,
-                error,
-            },
-            Ok(None) => update::Step::Newest,
-            Ok(Some(_)) => update::Step::Idle,
-        })
-    });
-}
-
-/// Asks GitHub for the newest release first, since the offer shown may be a day old and
-/// superseded, then, off the UI thread, downloads and checks it and hands it to Windows
-/// Installer, which closes this tray and starts the new one.
-fn install_update(prereleases: bool, state: Arc<Mutex<Updates>>, ctx: egui::Context) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let say = reporter(&state, ctx);
-    let cancel = state.lock().unwrap().cancel.clone();
-    cancel.store(false, Relaxed);
-    say(update::Step::Checking);
-    std::thread::spawn(move || {
-        let failed = |error: String| update::Step::Failed {
-            during: update::Stage::Install,
-            error,
-        };
-        let offer = match check_newest(prereleases, &state) {
-            Err(e) => {
-                return say(failed(format!(
-                    "Couldn't check for the newest release: {e}"
-                )));
-            }
-            Ok(None) => return say(update::Step::Newest),
-            Ok(Some(offer)) => offer,
-        };
-        let Some(scope) = update::win::scope() else {
-            return say(failed(
-                "This copy isn't installed by the MSI, so it can't update itself; use Release notes to download it.".into(),
-            ));
-        };
-        let downloaded = update::win::download(&offer, &mut |step| {
-            say(step);
-            !cancel.load(Relaxed)
-        });
-        if cancel.load(Relaxed) {
-            return say(update::Step::Idle);
-        }
-        match downloaded.and_then(|msi| update::win::install(&msi, scope)) {
-            Ok(_) => say(update::Step::Installing),
-            Err(e) => say(failed(e)),
-        }
-    });
+    flow
 }
 
 /// The usable height, in physical pixels, of the monitor holding `at` (the primary one
