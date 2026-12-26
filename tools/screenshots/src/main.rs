@@ -428,6 +428,7 @@ fn offer() -> update::Offer {
 struct Scene {
     h: history::History,
     verdict: verdict::Verdict,
+    path: Option<verdict::path::Path>,
     processes: Vec<model::ProcessRow>,
     episodes: Vec<verdict::Episode>,
     public: [probe::public::Reading; 2],
@@ -450,6 +451,7 @@ impl Scene {
             captive: None,
         };
         let verdict = engine::diagnose(&h, config, &seen, NOW).unwrap_or_default();
+        let path = engine::path(&h, config, &[], NOW);
         let processes = fixtures::processes();
         // The scenario's Findings as Episodes that began two minutes in, as a running app would
         // have them.
@@ -484,6 +486,7 @@ impl Scene {
         Self {
             h,
             verdict,
+            path,
             processes,
             episodes,
             public,
@@ -498,6 +501,7 @@ impl Scene {
             history: &self.h,
             findings: &self.verdict.findings,
             walk: &self.verdict.walk,
+            path: self.path.as_ref(),
             diagnostics_off: false,
             processes: &self.processes,
             episodes: &self.episodes,

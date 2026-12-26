@@ -16,6 +16,8 @@ pub struct View<'a> {
     pub findings: &'a [Finding],
     /// Each rule as the Verdict checked it; the banner unfolds it.
     pub walk: &'a [verdict::Step],
+    /// Diagnostics' Path; `None` without one (spec `rules/path.md`, Inputs).
+    pub path: Option<&'a path::Path>,
     /// Diagnostics is off: there is no Verdict (spec `rules/probe-group.md`, Off).
     pub diagnostics_off: bool,
     pub processes: &'a [ProcessRow],
@@ -502,7 +504,7 @@ impl Panel {
             });
         }
         if !drawn(&config.graph(Section::Latency)).is_empty()
-            && let Some(p) = target_probe(view.history, config)
+            && let Some(p) = meters::latency_probe(config)
         {
             let st = probe_summary(view, config, &p);
             let value = st
@@ -1171,14 +1173,6 @@ fn spark_stroke(
     p.add(egui::Shape::line(run, stroke));
 }
 
-/// The Probe the path ends at and the PING tile reads: the first latency line that isn't the
-/// Gateway's.
-fn target_probe(h: &History, config: &Config) -> Option<Probe> {
-    latency_probes(h, config, false)
-        .into_iter()
-        .find(|p| p.target != model::Target::Gateway)
-}
-
 fn probe_summary(view: &View, config: &Config, p: &Probe) -> history::Summary {
     let v = config.probe_view(p);
     view.history
@@ -1198,44 +1192,25 @@ struct Stop {
 
 /// The path out, as PingPlotter's trace graph reads it, in one line: this PC, the Gateway,
 /// the first hop past the home network, and the target, each with its latency and loss, so
-/// where loss starts shows where the fault is (spec rules/path.md). `None` without a target Probe.
+/// where loss starts shows where the fault is (spec rules/path.md). `None` without a Path.
 fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
-    let target = target_probe(view.history, config)?;
+    let path = view.path?;
     let link = followed_link(view);
     let rtt = |v: Option<f32>| v.map(|r| model::rtt_text(r as f64)).unwrap_or("—".into());
-    let stat = |st: history::Summary| path::Stat {
-        rtt_ms: st.value,
-        loss: st.loss,
-    };
-    let gateway = view
-        .history
-        .probes()
-        .into_iter()
-        .find(|p| p.target == model::Target::Gateway)
-        .map(|g| stat(probe_summary(view, config, &g)));
-    let hops: Option<Vec<path::Hop>> = config
-        .member_trace()
-        .map(|trace| view.history.hops(&trace).iter().map(path_hop).collect());
-    let stops: Vec<Stop> = path::stops(
-        gateway,
-        stat(probe_summary(view, config, &target)),
-        hops.as_deref(),
-    )
-    .into_iter()
-    .map(|s| Stop {
+    let stop = |s: &path::Stop| Stop {
         name: match s.kind {
             path::Kind::Device => "This PC".into(),
             path::Kind::Gateway => "Gateway".into(),
             path::Kind::Isp => "ISP".into(),
-            path::Kind::Target => config.probe_name(&target),
+            path::Kind::Target => config.probe_name(&path.target),
         },
         detail: match s.stat {
             Some(st) => format!("{}  {:.0}%", rtt(st.rtt_ms), st.loss * 100.0),
             None => link.map(|l| l.alias.clone()).unwrap_or_default(),
         },
         color: severity_color(s.severity),
-    })
-    .collect();
+    };
+    let stops: Vec<Stop> = path.stops.iter().map(stop).collect();
     Some(card(ui, Section::Latency, |ui| {
         card_header(
             ui,
@@ -1272,15 +1247,6 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
             }
         });
     }))
-}
-
-fn path_hop(h: &history::Hop) -> path::Hop {
-    path::Hop {
-        ttl: h.ttl,
-        addr: h.addr,
-        loss: h.loss,
-        avg_ms: h.avg_ms,
-    }
 }
 
 fn followed_link<'a>(view: &View<'a>) -> Option<&'a Link> {
@@ -2900,6 +2866,7 @@ mod tests {
                     history: &h,
                     findings: &[],
                     walk: &[],
+                    path: None,
                     diagnostics_off: false,
                     processes: &[],
                     episodes: &[],
@@ -2962,6 +2929,7 @@ mod tests {
                         history: &h,
                         findings: &findings,
                         walk: &walk,
+                        path: None,
                         diagnostics_off: false,
                         processes: &[],
                         episodes: &[],
@@ -3011,6 +2979,7 @@ mod tests {
             history: h,
             findings: &findings,
             walk: &[],
+            path: None,
             diagnostics_off: false,
             processes: &[],
             episodes: &[],
@@ -3071,6 +3040,7 @@ mod tests {
                     history: &h,
                     findings: &[],
                     walk: &[],
+                    path: None,
                     diagnostics_off: false,
                     processes: &[],
                     episodes: &[],
@@ -3144,6 +3114,7 @@ mod tests {
                     history: &h,
                     findings: &[],
                     walk: &[],
+                    path: None,
                     diagnostics_off: false,
                     processes: &[],
                     episodes: &[],
@@ -3230,6 +3201,7 @@ mod tests {
                         history: &h,
                         findings: &[],
                         walk: &[],
+                        path: None,
                         diagnostics_off: false,
                         processes: &[],
                         episodes: &[],
@@ -3316,6 +3288,7 @@ mod tests {
                     history: &h,
                     findings: &[],
                     walk: &[],
+                    path: None,
                     diagnostics_off: false,
                     processes: &[],
                     episodes: &[],
@@ -3359,6 +3332,7 @@ mod tests {
                     history: &h,
                     findings: &[],
                     walk: &[],
+                    path: None,
                     diagnostics_off: false,
                     processes: &[],
                     episodes: &[],
@@ -3404,6 +3378,7 @@ mod tests {
                         history: &h,
                         findings: &[],
                         walk: &[],
+                        path: None,
                         diagnostics_off: false,
                         processes: &[],
                         episodes: &[],
@@ -3462,6 +3437,7 @@ mod tests {
                     history: &h,
                     findings: &[],
                     walk: &[],
+                    path: None,
                     diagnostics_off: false,
                     processes: &[],
                     episodes: &[],
@@ -3559,6 +3535,7 @@ mod tests {
             history: &h,
             findings: &[],
             walk: &[],
+            path: None,
             diagnostics_off: false,
             processes: &[],
             episodes: &[],
@@ -3804,5 +3781,95 @@ mod tests {
         assert!(!p.scroll_to_top);
         p.select(Tab::Network);
         assert!(p.scroll_to_top);
+    }
+
+    /// The Overview over `replies`, ms per Probe, and `path`.
+    fn overview_of(
+        config: config::Config,
+        replies: &[(&str, f32)],
+        path: Option<path::Path>,
+    ) -> egui_kittest::Harness<'static> {
+        let mut config = config;
+        let now = 1_800_000_000;
+        let mut h = History::open(None, config.history_limits());
+        for (url, rtt) in replies {
+            h.record_probe(&model::ProbeResult {
+                probe: url.parse().unwrap(),
+                at: now - 1,
+                rtt_ms: Some(*rtt),
+            });
+        }
+        let mut panel = Panel::default();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 1080.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .build_ui(move |ui| {
+                let view = View {
+                    history: &h,
+                    findings: &[],
+                    walk: &[],
+                    path: path.as_ref(),
+                    diagnostics_off: false,
+                    processes: &[],
+                    episodes: &[],
+                    adapters: &[],
+                    links: &[],
+                    public: None,
+                    now,
+                    elevated: false,
+                    config_error: None,
+                    notice: None,
+                    update: None,
+                    update_step: &update::Step::Idle,
+                    update_checked: 0,
+                    updates_managed: false,
+                };
+                panel.show(ui, &view, &mut config);
+            });
+        harness.run();
+        harness
+    }
+
+    #[test]
+    fn the_overview_draws_the_path_it_is_given_and_none_without() {
+        let stat = verdict::path::Stat {
+            rtt_ms: Some(14.0),
+            loss: 0.0,
+        };
+        let stop = |kind, stat| verdict::path::Stop {
+            kind,
+            stat,
+            severity: Severity::Ok,
+            hop: None,
+        };
+        let path = path::Path {
+            target: "icmp://1.1.1.1".parse().unwrap(),
+            stops: vec![
+                stop(path::Kind::Device, None),
+                stop(path::Kind::Target, Some(stat)),
+            ],
+        };
+        let own = [("icmp://1.0.0.1", 5.0)];
+        let h = overview_of(config::Config::default(), &own, Some(path));
+        assert!(h.query_by_label("This PC").is_some());
+        assert!(h.query_by_label("14 ms  0%").is_some());
+        let h = overview_of(config::Config::default(), &own, None);
+        assert!(h.query_by_label("This PC").is_none());
+    }
+
+    #[test]
+    fn the_latency_tile_reads_the_probe_on_the_latency_meter() {
+        let mut config = config::Config::default();
+        for m in &mut config.diagnostics.members {
+            m.row.options.meter = Some(vec![]);
+        }
+        let mut own = config::Row::new("icmp://1.1.1.9".parse().unwrap());
+        own.options.meter = Some(vec!["latency".into()]);
+        own.options.graph = Some(vec![]);
+        config.groups[0].probes.push(own);
+        let replies = [("icmp://1.1.1.1", 14.0), ("icmp://1.1.1.9", 37.0)];
+        let h = overview_of(config, &replies, None);
+        assert!(h.query_by_label("37 ms").is_some());
     }
 }
