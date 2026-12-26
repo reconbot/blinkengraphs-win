@@ -646,17 +646,20 @@ impl App {
             )
         };
         let s = shared.lock().unwrap();
+        let now = model::now();
+        let path = engine::path(&s.history, &self.config, &s.links, now);
         let view = View {
             history: &s.history,
             findings: &s.findings,
             walk: &s.walk,
+            path: path.as_ref(),
             diagnostics_off: s.diagnostics_off,
             processes: &s.processes,
             episodes: &s.episodes,
             adapters: &s.adapters,
             links: &s.links,
             public: s.public.as_ref(),
-            now: model::now(),
+            now,
             elevated: self.elevated,
             config_error: self.error.as_deref(),
             notice: notice.as_deref(),
