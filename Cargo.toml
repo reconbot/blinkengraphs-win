@@ -12,18 +12,18 @@ panel = { path = "crates/panel" }
 linkcheck = { path = "crates/linkcheck" }
 update = { path = "crates/update" }
 # The crates Linux shares, all at one commit, whose `spec` this repo's must match (ADR 0053).
-cli = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-config = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-engine = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-fixtures = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-history = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-ipc = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-meters = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-model = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-palette = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-probe = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-render = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
-verdict = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.0" }
+cli = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+config = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+engine = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+fixtures = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+history = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+ipc = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+meters = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+model = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+palette = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+probe = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+render = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
+verdict = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v3.0.1" }
 tiny-skia = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
