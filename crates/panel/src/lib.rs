@@ -1738,8 +1738,9 @@ fn rule_walk(ui: &mut Ui, view: &View) -> Option<Vec<verdict::Source>> {
     use verdict::Outcome;
     ui.label(
         RichText::new(format!(
-            "The rules in the order the Verdict checks them, over the last {} s:",
-            view.history.window_s()
+            "The rules in the order the Verdict checks them, over the last {} s (latency: {} s):",
+            view.history.window_s(),
+            view.history.latency_window_s()
         ))
         .small()
         .weak(),
