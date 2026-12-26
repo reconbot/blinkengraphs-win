@@ -1,5 +1,13 @@
 # Changelog
 
+## [8.8.1](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.0...v8.8.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* a Probe that was never sent says so instead of 0% loss ([#160](https://github.com/reconbot/blinkengraphs-win/issues/160)) ([912632f](https://github.com/reconbot/blinkengraphs-win/commit/912632ff3f28f4fd6551b62fb3baacf3c7a0c768))
+* an update that is declined or fails no longer sticks on Installing ([#161](https://github.com/reconbot/blinkengraphs-win/issues/161)) ([713d4ee](https://github.com/reconbot/blinkengraphs-win/commit/713d4eee58005184c44886d9c0181bc87a20ebcc))
+
 ## [8.8.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.7.0...v8.8.0) (2026-12-26)
 
 
