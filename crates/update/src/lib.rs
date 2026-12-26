@@ -1,11 +1,13 @@
 //! Finding a newer release on GitHub, and the last check's result (ADR 0028). The download,
 //! its checks and the install are Windows-only, in [`win`].
 
+mod flow;
 mod notes;
 mod step;
 #[cfg(windows)]
 pub mod win;
 
+pub use flow::{Flow, Now, Ports, still_running};
 pub use notes::{Group, Notes};
 pub use step::{Bar, Stage, Step, mb};
 

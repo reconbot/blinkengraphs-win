@@ -1,6 +1,6 @@
 //! Downloading an [`Offer`], checking it, and handing it to Windows Installer (ADR 0028).
 
-use crate::{Offer, Step, hex, msi_version};
+use crate::{Checked, Offer, Ports, Step, hex, msi_version};
 use std::{
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -177,17 +177,97 @@ pub fn scope() -> Option<Scope> {
     }
 }
 
+/// GitHub and Windows Installer, for the running program at `version`.
+pub struct Windows {
+    pub version: &'static str,
+}
+
+impl Ports for Windows {
+    fn now(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }
+
+    fn load(&self) -> Checked {
+        Checked::load()
+    }
+
+    fn save(&self, checked: &Checked) {
+        let _ = checked.save();
+    }
+
+    fn check(&self, prereleases: bool) -> Result<Option<Offer>, String> {
+        check(self.version, prereleases)
+    }
+
+    fn download(
+        &self,
+        offer: &Offer,
+        step: &mut dyn FnMut(Step) -> bool,
+    ) -> Result<PathBuf, String> {
+        if scope().is_none() {
+            return Err("This copy isn't installed by the MSI, so it can't update itself; use Release notes to download it.".into());
+        }
+        download(offer, step)
+    }
+
+    fn install(&self, msi: &Path) -> String {
+        let Some(scope) = scope() else {
+            return "This copy is no longer installed.".into();
+        };
+        match install(msi, scope).map(Installer::wait) {
+            Ok(Ok(code)) => crate::still_running(code, &log()),
+            Ok(Err(e)) | Err(e) => e,
+        }
+    }
+}
+
+/// A running `msiexec`.
+pub struct Installer {
+    pub pid: u32,
+    process: windows_sys::Win32::Foundation::HANDLE,
+}
+
+impl Installer {
+    /// Its exit code, once it ends.
+    pub fn wait(self) -> Result<u32, String> {
+        use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*};
+        let mut code = 0;
+        let ended = unsafe {
+            WaitForSingleObject(self.process, INFINITE) == WAIT_OBJECT_0
+                && GetExitCodeProcess(self.process, &mut code) != 0
+        };
+        if ended {
+            Ok(code)
+        } else {
+            let e = std::io::Error::last_os_error();
+            Err(format!("waiting for msiexec: {e}"))
+        }
+    }
+}
+
+impl Drop for Installer {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.process) };
+    }
+}
+
+fn log() -> PathBuf {
+    crate::dir().join("install.log")
+}
+
 /// Starts `msiexec` on a checked MSI and returns without waiting, so this program's own file
 /// is free to replace. Restart Manager closes a running tray and starts the new one after,
 /// since the tray registers with `RegisterApplicationRestart`.
-pub fn install(msi: &Path, scope: Scope) -> Result<u32, String> {
+pub fn install(msi: &Path, scope: Scope) -> Result<Installer, String> {
     use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
     let system = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
         .join("System32");
     let exe = system.join("msiexec.exe");
-    let log = crate::dir().join("install.log");
+    let log = log();
     let scope = match scope {
         Scope::User => "ALLUSERS=2 MSIINSTALLPERUSER=1",
         Scope::Machine => "ALLUSERS=1",
@@ -229,10 +309,12 @@ pub fn install(msi: &Path, scope: Scope) -> Result<u32, String> {
         ));
     }
     unsafe {
-        CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }
-    Ok(pi.dwProcessId)
+    Ok(Installer {
+        pid: pi.dwProcessId,
+        process: pi.hProcess,
+    })
 }
 
 fn wide(s: &str) -> Vec<u16> {

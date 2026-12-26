@@ -73,7 +73,7 @@ pub fn run(check_only: bool, yes: bool, prerelease: bool) -> Result<(), String> 
     }
     let msi = msi?;
     println!("Checked: its SHA-256, its signature by this program's publisher, and its version.");
-    let pid = update::win::install(&msi, scope)?;
+    let pid = update::win::install(&msi, scope)?.pid;
     println!(
         "Windows Installer is installing it (pid {pid}); its window shows progress. A running tray closes and starts again. `blinkengraphs version` shows the result."
     );
