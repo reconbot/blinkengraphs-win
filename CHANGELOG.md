@@ -1,5 +1,17 @@
 # Changelog
 
+## [8.8.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.7.0...v8.8.0) (2026-12-26)
+
+
+### Features
+
+* latency is p95 of the last 10 s, in the Verdict and the Path too ([#159](https://github.com/reconbot/blinkengraphs-win/issues/159)) ([e657781](https://github.com/reconbot/blinkengraphs-win/commit/e6577812bd4a2b3fc9d5b715ae5478322f0a7825))
+
+
+### Bug Fixes
+
+* the Path ends at a Diagnostics Probe, never one of your own ([#157](https://github.com/reconbot/blinkengraphs-win/issues/157)) ([78b3157](https://github.com/reconbot/blinkengraphs-win/commit/78b3157bfe3014ab9ce7a16e97ed4a009f3d8661))
+
 ## [8.7.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.6.0...v8.7.0) (2026-12-25)
 
 
