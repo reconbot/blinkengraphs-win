@@ -1,0 +1,28 @@
+name: cancel-closed
+# A concurrency group cancels a pull request's run only when a newer push starts one. This stops
+# what is still running for the last push once the pull request is merged or closed.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # By commit, not branch: a new pull request can reuse the branch's name.
+          for status in in_progress queued waiting pending; do
+            gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs" -f event=pull_request -f head_sha="$SHA" \
+              -f status="$status" -f per_page=100 --jq '.workflow_runs[].id'
+          done | sort -u | grep -vx "$GITHUB_RUN_ID" | while read -r id; do
+            echo "Cancelling $id"
+            # One can finish in between.
+            gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$id/cancel" --silent || echo "::warning::$id was not cancelled"
+          done || true
