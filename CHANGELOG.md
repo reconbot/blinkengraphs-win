@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.8.2](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.1...v8.8.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* loss on the local network is not blamed on the ISP ([#164](https://github.com/reconbot/blinkengraphs-win/issues/164)) ([f0f8f78](https://github.com/reconbot/blinkengraphs-win/commit/f0f8f78f4db1f730d8daababcfc923980b65c981))
+
 ## [8.8.1](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.0...v8.8.1) (2026-12-26)
 
 
