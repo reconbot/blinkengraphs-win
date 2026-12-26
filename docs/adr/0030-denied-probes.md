@@ -13,7 +13,7 @@ A timeout stays a loss. `IP_GENERAL_FAILURE` is generic and could have other cau
 ## How it shows
 
 - `Transport` returns `Sent::{Reply, Lost, Denied}`, and a Round carries its denied Probes apart from its results.
-- History keeps, in memory only, when each (Link, Probe) was last refused. A result sent after that clears it. While a Probe is denied within the recent window, it has no stats, so the Verdict leaves it out. It still has a Panel line, which reads "not sent".
+- History keeps, in memory only, when each (Link, Probe) was last refused. A result sent after that clears it. While a Probe is denied within the recent window, it has no stats, so the Verdict leaves it out. It still has a Panel line, which reads "not sent". So does every other readout of it, the Strip and tooltip included: they all ask `meters::reading` (blinkengraphs-rs ADR 0005), and none shows a loss for a Probe that measured nothing.
 - `blinkengraphs status` prints "not sent: refused by a firewall", and `status --json` sets `denied`.
 - `blinkengraphs ping` reports the same text as the reply's error and counts no loss.
 - A Hop Trace TTL that couldn't be sent records no hop.

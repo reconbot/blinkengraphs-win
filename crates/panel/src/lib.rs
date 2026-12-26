@@ -5,7 +5,7 @@ mod updates;
 use config::Config;
 use egui::{Align, Color32, Layout, RichText, Ui, vec2};
 use egui_plot::{Line, Plot, PlotPoints};
-use history::{GraphPoint as Point, History, Key, State};
+use history::{GraphPoint as Point, History, Key, Reading, State};
 use model::{Link, LinkId, Metric, Probe, ProcessRow, Scheme, Section, Series, Unit};
 use theme::{accent, card, card_edged, severity_color};
 use verdict::{Finding, Severity, bytes, path};
@@ -506,13 +506,14 @@ impl Panel {
         if !drawn(&config.graph(Section::Latency)).is_empty()
             && let Some(p) = meters::latency_probe(config)
         {
-            let st = probe_summary(view, config, &p);
-            let value = st
-                .value
-                .map(|r| model::rtt_text(r as f64))
-                .unwrap_or("—".into());
+            let reading = meters::reading(view.history, config, &p, view.now);
+            let value = reading.latency_text();
+            let loss = reading.loss();
             // Loss alone misses a latency fault, such as bufferbloat, that the Verdict names.
-            let color = match network_severity(view.findings).max(loss_severity(st.loss)) {
+            let severity = network_severity(view.findings).max(loss_severity(loss.unwrap_or(0.0)));
+            let color = match severity {
+                // Nothing measured, so nothing to call good.
+                Severity::Ok if loss.is_none() => theme::text_weak(),
                 Severity::Ok => theme::ok(),
                 s => severity_color(s),
             };
@@ -695,18 +696,12 @@ impl Panel {
         let probes = latency_probes(view.history, config, all);
         let lines = self.drawn_latency_lines(view, config, all);
         let value = probes.first().map(|p| {
-            let v = config.probe_view(p);
-            let st = view
-                .history
-                .aggregate(p, view.now, v.window_secs, v.aggregate);
-            let rtt = st
-                .value
-                .map(|r| model::rtt_text(r as f64))
-                .unwrap_or("—".into());
-            let text = match (latency, loss) {
-                (true, true) => format!("{rtt}  {:.0}% loss", st.loss * 100.0),
-                (true, false) => rtt,
-                _ => format!("{:.0}% loss", st.loss * 100.0),
+            let reading = meters::reading(view.history, config, p, view.now);
+            let rtt = reading.latency_text();
+            let text = match reading.loss().filter(|_| loss) {
+                Some(l) if latency => format!("{rtt}  {:.0}% loss", l * 100.0),
+                Some(l) => format!("{:.0}% loss", l * 100.0),
+                None => rtt,
             };
             RichText::new(text).size(theme::text_size(18.0)).strong()
         });
@@ -743,16 +738,15 @@ impl Panel {
                 let (l, p) = (&line.link, &line.probe);
                 let name = line_name(config, p, line.named.as_ref(), view.links);
                 let v = config.probe_view(p);
-                let sum =
-                    view.history
-                        .aggregate_on(l.as_ref(), p, view.now, v.window_secs, v.aggregate);
+                let reading = meters::reading_on(view.history, config, l.as_ref(), p, view.now);
                 let st = view.history.now_on(l.as_ref(), p, view.now);
-                // Refused by the OS, as a VPN's firewall refuses other adapters: not a loss.
-                if view.history.denied_on(l.as_ref(), p, view.now) {
+                if let Some(why) = reading.unsent(p) {
                     // The dot is in the text, so a line never breaks between them.
-                    let text = format!("●  {name}  not sent");
-                    let r = ui.label(RichText::new(text).small().color(theme::text_weak()))
-                        .on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
+                    let text = format!("●  {name}  {why}");
+                    let mut r = ui.label(RichText::new(text).small().color(theme::text_weak()));
+                    if reading == Reading::NotSent {
+                        r = r.on_hover_text("The OS refused to send it, as a VPN does to other adapters. Not counted as loss.");
+                    }
                     if self.focused_probe(p) {
                         self.flash(ui, r.rect);
                     }
@@ -764,11 +758,8 @@ impl Panel {
                     a => format!("{} ", a.label()),
                 };
                 let text = format!(
-                    "●  {name}  {named}{}  {:.0}%{}",
-                    sum.value
-                        .map(|r| model::rtt_text(r as f64))
-                        .unwrap_or("—".into()),
-                    sum.loss * 100.0,
+                    "●  {name}  {}{}",
+                    latency_and_loss(&reading, &named),
                     st.as_ref()
                         .and_then(|s| s.jitter_ms)
                         .map(|j| format!("  ±{j:.0}"))
@@ -794,17 +785,14 @@ impl Panel {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 for p in &dns {
                     let v = config.probe_view(p);
-                    let sum = view
-                        .history
-                        .aggregate(p, view.now, v.window_secs, v.aggregate);
+                    let reading = meters::reading(view.history, config, p, view.now);
+                    let named = format!("{} ", v.aggregate.label());
                     let text = format!(
-                        "{}  {} {}  {:.0}%",
+                        "{}  {}",
                         config.probe_name(p),
-                        v.aggregate.label(),
-                        sum.value
-                            .map(|r| model::rtt_text(r as f64))
-                            .unwrap_or("—".into()),
-                        sum.loss * 100.0
+                        reading
+                            .unsent(p)
+                            .unwrap_or_else(|| latency_and_loss(&reading, &named)),
                     );
                     let r = ui.label(RichText::new(text).small().color(theme::text_weak()));
                     if self.focused_probe(p) {
@@ -911,7 +899,8 @@ impl Panel {
         for (trace, name) in config.traces() {
             ui.add_space(8.0);
             card(ui, Section::Latency, |ui| {
-                hop_table(ui, view.history, &trace, &name)
+                let unsent = meters::reading(view.history, config, &trace, view.now).unsent(&trace);
+                hop_table(ui, view.history, &trace, &name, unsent)
             });
         }
         if let Some(public) = view.public {
@@ -975,7 +964,8 @@ impl Panel {
                 l.points
                     .iter()
                     .any(|g| matches!(g.state, State::Value | State::Lost))
-                    || view.history.denied_on(l.link.as_ref(), &l.probe, view.now)
+                    || meters::reading_on(view.history, config, l.link.as_ref(), &l.probe, view.now)
+                        == Reading::NotSent
             })
             .collect()
     }
@@ -1173,10 +1163,17 @@ fn spark_stroke(
     p.add(egui::Shape::line(run, stroke));
 }
 
-fn probe_summary(view: &View, config: &Config, p: &Probe) -> history::Summary {
-    let v = config.probe_view(p);
-    view.history
-        .aggregate(p, view.now, v.window_secs, v.aggregate)
+/// "p95 12 ms  0%", with `named` before a latency only; just "–" when nothing was measured.
+fn latency_and_loss(reading: &Reading, named: &str) -> String {
+    let latency = reading.latency_text();
+    match reading {
+        Reading::Measured {
+            value: Some(_),
+            loss,
+        } => format!("{named}{latency}  {:.0}%", loss * 100.0),
+        Reading::Measured { loss, .. } => format!("{latency}  {:.0}%", loss * 100.0),
+        _ => latency,
+    }
 }
 
 fn loss_severity(loss: f32) -> Severity {
@@ -2059,7 +2056,7 @@ fn table_row(ui: &mut Ui, cells: &[(f32, RichText)], stripe: bool) {
     });
 }
 
-fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
+fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str, unsent: Option<String>) {
     // Two traces to one host differ only by the adapter the user chose.
     let on = trace.via.as_ref().map(|a| format!(" · {a}"));
     ui.label(
@@ -2069,10 +2066,7 @@ fn hop_table(ui: &mut Ui, h: &History, trace: &Probe, name: &str) {
     );
     let hops = h.hops(trace);
     if hops.is_empty() {
-        let why = match &trace.via {
-            Some(alias) if h.adapter_missing(trace) => format!("{alias} is not connected"),
-            _ => "Waiting for replies…".into(),
-        };
+        let why = unsent.unwrap_or("Waiting for replies…".into());
         ui.label(RichText::new(why).weak());
         return;
     }
@@ -3573,6 +3567,45 @@ mod tests {
         assert_eq!(drawn[0].named, Some(link(1)));
     }
 
+    /// ADR 0030: a refused Probe reads "not sent" everywhere, and no readout gives it a loss.
+    #[test]
+    fn a_refused_probe_reads_not_sent_and_no_loss() {
+        let config = config::Config::default();
+        let mut h = History::open(None, config.history_limits());
+        let now = 1_800_000_000;
+        let probe = meters::latency_probe(&config).unwrap();
+        h.record_denied(None, &probe, now);
+        let view = View {
+            history: &h,
+            findings: &[],
+            walk: &[],
+            path: None,
+            diagnostics_off: false,
+            processes: &[],
+            episodes: &[],
+            adapters: &[],
+            links: &[],
+            public: None,
+            now,
+            elevated: false,
+            config_error: None,
+            notice: None,
+            update: None,
+            update_step: &update::Step::Idle,
+            update_checked: 0,
+            updates_managed: false,
+        };
+        let panel = Panel::default();
+        let all = [Series::Latency, Series::Loss];
+        let harness = egui_kittest::Harness::builder()
+            .with_size(vec2(460.0, 400.0))
+            .allow_missing_glyphs()
+            .build_ui(|ui| panel.latency_card(ui, &view, &config, true, &all));
+        harness.get_by_label("not sent");
+        harness.get_by_label("●  icmp Cloudflare IPv4  not sent");
+        assert!(harness.query_by_label_contains("% loss").is_none());
+    }
+
     #[test]
     fn silent_hops_in_a_row_show_as_one_row() {
         let mut h = History::open(None, config::Config::default().history_limits());
@@ -3595,7 +3628,7 @@ mod tests {
         let harness = egui_kittest::Harness::builder()
             .with_size(vec2(460.0, 400.0))
             .allow_missing_glyphs()
-            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
+            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1", None));
         harness.get_by_label("hops 2–3 · no reply");
         assert!(
             harness.query_by_label("2").is_none(),
@@ -3621,7 +3654,7 @@ mod tests {
         let harness = egui_kittest::Harness::builder()
             .with_size(vec2(380.0, 200.0))
             .allow_missing_glyphs()
-            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
+            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1", None));
         harness.get_by_label("Each graph: last 60 rounds, 0–50 ms");
         assert!(harness.get_by_label("Worst").rect().right() <= 380.0);
     }
@@ -3647,7 +3680,7 @@ mod tests {
         let mut harness = egui_kittest::Harness::builder()
             .with_size(vec2(460.0, 300.0))
             .allow_missing_glyphs()
-            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1"));
+            .build_ui(|ui| hop_table(ui, &h, &trace, "icmp 1.1.1.1", None));
         harness.get_by_label("Each graph: last 60 rounds, 0–20 ms");
         let host = harness.get_by_label("192.0.2.1").rect();
         harness.hover_at(host.left_center() + vec2(60.0, 14.0));
