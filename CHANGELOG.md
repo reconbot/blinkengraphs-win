@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.8.3](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.2...v8.8.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* one deadline for a whole reply, and only printable names ([#167](https://github.com/reconbot/blinkengraphs-win/issues/167)) ([e33d517](https://github.com/reconbot/blinkengraphs-win/commit/e33d517cd45a02e03598839ebb43dd271836fc12))
+
 ## [8.8.2](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.1...v8.8.2) (2026-12-26)
 
 
