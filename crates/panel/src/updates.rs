@@ -135,13 +135,12 @@ fn offer_box(
             );
             fixed_row(ui, button, |ui| {
                 if step.busy() {
-                    let cancel = matches!(step, Step::Downloading { .. });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         // Cancel, not Stop: nothing is written until the download is whole.
                         // https://learn.microsoft.com/windows/win32/uxguide/progress-bars
                         // Its room is kept in every step, so the bar never changes length.
                         if ui
-                            .add_visible(cancel, egui::Button::new("Cancel"))
+                            .add_visible(step.cancellable(), egui::Button::new("Cancel"))
                             .clicked()
                         {
                             asked.cancel_update = true;

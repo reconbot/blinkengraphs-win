@@ -60,7 +60,9 @@ pub fn download(offer: &Offer, step: &mut dyn FnMut(Step) -> bool) -> Result<Pat
     let bytes = fetch(&offer.url, size + 1, Duration::from_secs(300), &mut |got| {
         step(Step::Downloading { got, size })
     })?;
-    step(Step::Verifying);
+    if !step(Step::Verifying) {
+        return Err("cancelled".into());
+    }
     if bytes.len() as u64 != offer.size {
         return Err(format!(
             "{} is {} bytes; the release says {}",

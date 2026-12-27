@@ -3260,6 +3260,12 @@ mod tests {
     }
 
     #[test]
+    fn an_update_that_is_still_checking_can_be_cancelled() {
+        let (actions, ..) = overview_offer(update::Step::Checking, Some(offer()), Some("Cancel"));
+        assert!(actions.contains(&Action::CancelUpdate), "{actions:?}");
+    }
+
+    #[test]
     fn a_failed_install_says_why_and_tries_again() {
         let asked = updates_after(
             update::Step::Failed {
