@@ -17,7 +17,7 @@ pub trait Ports: Send + Sync {
     fn save(&self, checked: &Checked);
     /// The newest release to offer, if any.
     fn check(&self, prereleases: bool) -> Result<Option<Offer>, String>;
-    /// Downloads and checks the MSI; `step` returning false cancels it.
+    /// Downloads and checks the MSI; `step` returning false cancels it, before anything is on disk.
     fn download(
         &self,
         offer: &Offer,
@@ -31,7 +31,8 @@ pub trait Ports: Send + Sync {
 struct State {
     checked: Checked,
     step: Step,
-    cancel: bool,
+    /// Counts clicks and cancels, so work that isn't the newest click's finds out.
+    click: u64,
     /// Checks started, and the newest one whose result was kept.
     started: u64,
     kept: u64,
@@ -59,7 +60,7 @@ impl Flow {
         let state = Mutex::new(State {
             checked: ports.load(),
             step: Step::Idle,
-            cancel: false,
+            click: 0,
             started: 0,
             kept: 0,
             asked: None,
@@ -117,7 +118,7 @@ impl Flow {
         prereleases: bool,
         redraw: impl Fn() + Send + 'static,
     ) -> Option<JoinHandle<()>> {
-        self.click(Box::new(redraw), move |flow, _| {
+        self.click(Box::new(redraw), move |flow, _, _| {
             match flow.newest(prereleases) {
                 Err(e) => failed(Stage::Check, e),
                 Ok(None) => Step::Newest,
@@ -133,7 +134,7 @@ impl Flow {
         prereleases: bool,
         redraw: impl Fn() + Send + 'static,
     ) -> Option<JoinHandle<()>> {
-        self.click(Box::new(redraw), move |flow, redraw| {
+        self.click(Box::new(redraw), move |flow, click, redraw| {
             let offer = match flow.newest(prereleases) {
                 Err(e) => {
                     return failed(
@@ -144,22 +145,17 @@ impl Flow {
                 Ok(None) => return Step::Newest,
                 Ok(Some(offer)) => offer,
             };
+            if !flow.step(click, Step::Checking) {
+                return Step::Idle;
+            }
             let downloaded = flow.ports.download(&offer, &mut |step| {
-                let mut s = flow.state.lock().unwrap();
-                s.step = step;
-                let go = !s.cancel;
-                drop(s);
+                let go = flow.step(click, step);
                 redraw();
                 go
             });
-            {
-                let mut s = flow.state.lock().unwrap();
-                if s.cancel {
-                    return Step::Idle;
-                }
-                if downloaded.is_ok() {
-                    s.step = Step::Installing;
-                }
+            // Asks and moves on under one lock, so a cancel can't come between.
+            if downloaded.is_ok() && !flow.step(click, Step::Installing) {
+                return Step::Idle;
             }
             redraw();
             failed(
@@ -172,9 +168,24 @@ impl Flow {
         })
     }
 
-    /// Stops a download at its next read.
+    /// Stops a check or a download at once, and does nothing later than that. What was running
+    /// may be waiting on a server for minutes; it is left to end by itself, and changes nothing.
     pub fn cancel(&self) {
-        self.state.lock().unwrap().cancel = true;
+        let mut s = self.state.lock().unwrap();
+        if s.step.cancellable() {
+            s.click += 1;
+            s.step = Step::Idle;
+        }
+    }
+
+    /// Moves `click` on to `step`; false if it was cancelled.
+    fn step(&self, click: u64, step: Step) -> bool {
+        let mut s = self.state.lock().unwrap();
+        let go = s.click == click;
+        if go {
+            s.step = step;
+        }
+        go
     }
 
     /// Runs `work` on its own thread, ending on the step it returns. The first step is set
@@ -182,21 +193,22 @@ impl Flow {
     fn click(
         self: &Arc<Self>,
         redraw: Redraw,
-        work: impl FnOnce(&Flow, &Redraw) -> Step + Send + 'static,
+        work: impl FnOnce(&Flow, u64, &Redraw) -> Step + Send + 'static,
     ) -> Option<JoinHandle<()>> {
-        {
+        let click = {
             let mut s = self.state.lock().unwrap();
             if s.step.busy() {
                 return None;
             }
             s.step = Step::Checking;
-            s.cancel = false;
-        }
+            s.click += 1;
+            s.click
+        };
         redraw();
         let flow = self.clone();
         Some(std::thread::spawn(move || {
-            let last = work(&flow, &redraw);
-            flow.state.lock().unwrap().step = last;
+            let last = work(&flow, click, &redraw);
+            flow.step(click, last);
             redraw();
         }))
     }
@@ -327,7 +339,9 @@ mod tests {
             if !step(Step::Downloading { got: size, size }) {
                 return Err("cancelled".into());
             }
-            step(Step::Verifying);
+            if !step(Step::Verifying) {
+                return Err("cancelled".into());
+            }
             let ready = self.0.download.lock().unwrap().clone();
             ready.unwrap_or(Ok("b.msi".into()))
         }
@@ -459,6 +473,61 @@ mod tests {
         fake.answers(Ok(None));
         f.background(false);
         assert_eq!(step(&f), failed(Stage::Install, "not signed".into()));
+    }
+
+    #[test]
+    fn cancel_doesnt_wait_for_a_stalled_download() {
+        let (fake, f) = flow();
+        let (stalled, on_stalled) = channel();
+        let (resume, on_resume) = channel::<()>();
+        let on_resume = Mutex::new(on_resume);
+        *fake.0.on_download.lock().unwrap() = Some(Box::new(move || {
+            stalled.send(()).unwrap();
+            let _ = on_resume.lock().unwrap().recv();
+        }));
+        fake.answers(Ok(Some(offer("1.1.0"))));
+        let old = f.install(false, || {}).unwrap();
+        on_stalled.recv().unwrap();
+        f.cancel();
+        assert_eq!(step(&f), Step::Idle, "at once");
+        // Another click works while the old download still waits, and the old one's end is ignored.
+        let (started, answer) = fake.expect_check();
+        let new = f.check(false, || {}).unwrap();
+        started.recv().unwrap();
+        resume.send(()).unwrap();
+        old.join().unwrap();
+        assert_eq!(step(&f), Step::Checking);
+        answer.send(Ok(None)).unwrap();
+        new.join().unwrap();
+        assert_eq!(step(&f), Step::Newest);
+    }
+
+    #[test]
+    fn cancel_stops_an_update_that_is_still_checking() {
+        let (fake, f) = flow();
+        let (started, answer) = fake.expect_check();
+        let click = f.install(false, || {}).unwrap();
+        started.recv().unwrap();
+        f.cancel();
+        assert_eq!(step(&f), Step::Idle);
+        answer.send(Ok(Some(offer("1.1.0")))).unwrap();
+        click.join().unwrap();
+        assert_eq!(step(&f), Step::Idle, "nothing was downloaded");
+        assert_eq!(
+            offered(&f).as_deref(),
+            Some("1.1.0"),
+            "what it found is offered"
+        );
+    }
+
+    #[test]
+    fn an_install_that_started_isnt_cancelled() {
+        let (_, f) = flow();
+        for step in [Step::Verifying, Step::Installing, Step::Newest] {
+            f.state.lock().unwrap().step = step.clone();
+            f.cancel();
+            assert_eq!(f.now("1.0.0").step, step);
+        }
     }
 
     #[test]

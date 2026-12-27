@@ -46,12 +46,17 @@ pub enum Bar {
 const DOWNLOAD_SHARE: f32 = 0.9;
 
 impl Step {
-    /// Working: the Panel offers no second click, only Cancel while downloading.
+    /// Working: the Panel offers no second click, only Cancel while [`Step::cancellable`].
     pub fn busy(&self) -> bool {
         matches!(
             self,
             Step::Checking | Step::Downloading { .. } | Step::Verifying | Step::Installing
         )
+    }
+
+    /// Nothing is on disk yet, so stopping leaves nothing behind.
+    pub fn cancellable(&self) -> bool {
+        matches!(self, Step::Checking | Step::Downloading { .. })
     }
 
     pub fn bar(&self) -> Bar {

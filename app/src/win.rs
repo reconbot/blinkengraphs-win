@@ -692,7 +692,10 @@ impl App {
                     let pre = self.config.updates.prereleases;
                     self.updates.install(pre, move || ctx.request_repaint());
                 }
-                Action::CancelUpdate => self.updates.cancel(),
+                Action::CancelUpdate => {
+                    self.updates.cancel();
+                    ui.ctx().request_repaint();
+                }
                 Action::ReleaseNotes => {
                     if let Some(o) = offer
                         .as_ref()
