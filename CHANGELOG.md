@@ -1,5 +1,13 @@
 # Changelog
 
+## [8.8.4](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.3...v8.8.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* Cancel stops an update at once, even when the download is stuck ([#169](https://github.com/reconbot/blinkengraphs-win/issues/169)) ([2d8b06f](https://github.com/reconbot/blinkengraphs-win/commit/2d8b06fb2edad9956153cbc8cf8e4b54f1e20df2))
+* History goes on after damage to its file or a wrong clock ([#171](https://github.com/reconbot/blinkengraphs-win/issues/171)) ([431033a](https://github.com/reconbot/blinkengraphs-win/commit/431033a4b01c72b09111f654b45f48f5ef9cb3ef))
+
 ## [8.8.3](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.2...v8.8.3) (2026-12-27)
 
 
