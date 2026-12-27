@@ -9,8 +9,10 @@ on:
         required: true
 
 # Never cancel: a cancelled run can leave a release without its exes.
+# A release has a group of its own: in the shared one it waits for the last merge's prerelease,
+# and the next merge cancels it if it is still waiting (docs/adr/0027).
 concurrency:
-  group: release-${{ github.ref }}
+  group: "release-${{ inputs.tag || startsWith(github.event.head_commit.message, 'chore(main): release ') && github.sha || github.ref }}"
   cancel-in-progress: false
 
 # Each job names what it needs. Only the two signing jobs can request the OIDC token Azure
@@ -20,6 +22,9 @@ permissions: {}
 jobs:
   release-please:
     if: github.event_name == 'push'
+    concurrency:
+      group: release-please
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -30,6 +35,9 @@ jobs:
     steps:
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
         id: rp
+        with:
+          # Only the release commit's own run may tag it: another run would build the wrong commit.
+          skip-github-release: "${{ !startsWith(github.event.head_commit.message, 'chore(main): release ') }}"
 
   # One version for the exes, the MSI, the file names and the tag (ADR 0027): a release's own,
   # or for a push to main, the version release-please has pending plus this run's number.
@@ -279,6 +287,10 @@ jobs:
   publish:
     needs: [release-please, version, sign-msi]
     if: ${{ !cancelled() && needs.sign-msi.result == 'success' }}
+    # A release and a merge can finish together, and both change the prereleases.
+    concurrency:
+      group: publish
+      queue: max
     runs-on: ubuntu-latest
     permissions:
       contents: write
