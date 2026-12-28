@@ -4,6 +4,7 @@
 mod flow;
 mod notes;
 mod step;
+mod version;
 #[cfg(windows)]
 pub mod win;
 
@@ -103,14 +104,14 @@ pub fn pick(
             continue;
         }
         let version = r.tag_name.trim_start_matches('v').to_string();
-        if !ipc::newer(&version, current) {
+        if !version::newer(&version, current) {
             continue;
         }
         let body = r.body.as_deref().unwrap_or_default();
         newer.push((r.prerelease, notes::parse(&version, body)));
         if best
             .as_ref()
-            .is_some_and(|b| !ipc::newer(&version, &b.version))
+            .is_some_and(|b| !version::newer(&version, &b.version))
         {
             continue;
         }
@@ -139,13 +140,13 @@ pub fn pick(
         // A prerelease's notes cover everything since the last release, so only the offered
         // one's are shown.
         newer.retain(|(pre, n)| {
-            n.version == b.version || (!pre && ipc::newer(&b.version, &n.version))
+            n.version == b.version || (!pre && version::newer(&b.version, &n.version))
         });
         b.notes = newer.into_iter().map(|(_, n)| n).collect();
         b.notes.sort_by(|a, b| {
-            if ipc::newer(&a.version, &b.version) {
+            if version::newer(&a.version, &b.version) {
                 std::cmp::Ordering::Less
-            } else if ipc::newer(&b.version, &a.version) {
+            } else if version::newer(&b.version, &a.version) {
                 std::cmp::Ordering::Greater
             } else {
                 std::cmp::Ordering::Equal
@@ -222,7 +223,7 @@ impl Checked {
     pub fn newer_than(&self, current: &str) -> Option<&Offer> {
         self.offer
             .as_ref()
-            .filter(|o| ipc::newer(&o.version, current))
+            .filter(|o| version::newer(&o.version, current))
     }
 
     pub fn load() -> Checked {

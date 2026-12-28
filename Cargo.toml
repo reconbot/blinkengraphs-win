@@ -16,7 +16,6 @@ config = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" 
 engine = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" }
 fixtures = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" }
 history = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" }
-ipc = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" }
 meters = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" }
 model = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" }
 palette = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v5.1.0" }
