@@ -29,7 +29,9 @@ jobs:
         with:
           key: installer
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release -p blinkengraphs -p blinkengraphs-tray
+      # One command each, as release.yml.
+      - run: cargo build --release -p blinkengraphs
+      - run: cargo build --release -p blinkengraphs-tray
       - name: build MSI
         shell: bash
         run: installer/build.sh x64 target/release dist

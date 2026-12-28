@@ -63,7 +63,12 @@ jobs:
       - run: cargo test --target ${{ env.TARGET }}
       # Everything below needs the slow release build and only reports, so pull requests skip it.
       - if: github.event_name != 'pull_request'
-        run: cargo build --release --target ${{ env.TARGET }}
+        # The command line first and alone, as release.yml, so its size is the released one.
+        run: |
+          cargo build --release --target ${{ env.TARGET }} -p blinkengraphs
+          stat -c 'blinken.exe (${{ env.TARGET }}): %s bytes' target/${{ env.TARGET }}/release/blinken.exe | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo build --release --target ${{ env.TARGET }}
+        shell: bash
       - if: github.event_name != 'pull_request'
         name: tcp-hop spike
         shell: bash
@@ -76,9 +81,7 @@ jobs:
         name: exe sizes (ADR 0007)
         shell: bash
         run: |
-          for exe in blinkengraphs-tray blinkengraphs; do
-            echo "$exe.exe (${{ env.TARGET }}): $(stat -c %s target/${{ env.TARGET }}/release/$exe.exe) bytes"
-          done | tee -a "$GITHUB_STEP_SUMMARY"
+          stat -c 'blinkengraphs-tray.exe (${{ env.TARGET }}): %s bytes' target/${{ env.TARGET }}/release/blinkengraphs-tray.exe | tee -a "$GITHUB_STEP_SUMMARY"
       - if: github.event_name != 'pull_request'
         name: footprint
         shell: bash
