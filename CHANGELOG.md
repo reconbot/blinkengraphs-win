@@ -1,5 +1,21 @@
 # Changelog
 
+## [10.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v9.2.1...v10.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* `blinkengraphs.exe` is gone; the command line is `blinken.exe`. An upgrade removes the old one.
+
+### Features
+
+* the command line is called blinken ([#190](https://github.com/reconbot/blinkengraphs-win/issues/190)) ([727a3e7](https://github.com/reconbot/blinkengraphs-win/commit/727a3e79ac7d289854792e32fa8f10710d24729d))
+
+
+### Performance Improvements
+
+* blinken.exe leaves SQLite out ([#192](https://github.com/reconbot/blinkengraphs-win/issues/192)) ([16a4702](https://github.com/reconbot/blinkengraphs-win/commit/16a47023414db990e9b03065a3b07fdd86f8f27f))
+
 ## [9.2.1](https://github.com/reconbot/blinkengraphs-win/compare/v9.2.0...v9.2.1) (2026-12-28)
 
 
