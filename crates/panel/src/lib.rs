@@ -279,7 +279,6 @@ impl Panel {
                     let below = theme::window_frame().total_margin().bottom;
                     self.fit[tab.index()] = (above + out.content_size.y + below).ceil();
                 }
-                theme::glow_text(ui);
             });
         actions
     }
@@ -2860,49 +2859,17 @@ mod tests {
             before,
             "font and size stay the chosen Theme's"
         );
-        assert!(theme::style().glow > 0.0, "while Hacker's glow shows");
+        assert_eq!(
+            theme::style().fill_opacity,
+            0.0,
+            "while Hacker's Style shows"
+        );
         theme::apply(&ctx, &hacker);
         assert_ne!(
             ctx.style_of(ctx.theme()).text_styles,
             before,
             "choosing Hacker does change them"
         );
-    }
-
-    #[test]
-    fn hackers_text_glows_except_on_the_accent() {
-        let copies = |preset, on_accent| {
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
-            let appearance = config::Appearance {
-                theme: config::Themes::both(preset),
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                theme::apply(ui.ctx(), &appearance);
-                let accent_text = ui.ctx().global_style().visuals.selection.stroke.color;
-                let color = if on_accent {
-                    accent_text
-                } else {
-                    theme::text()
-                };
-                ui.colored_label(color, "12 ms");
-                theme::glow_text(ui);
-            });
-            out.textures_delta.clear();
-            fn texts(s: &egui::Shape) -> usize {
-                match s {
-                    egui::Shape::Vec(v) => v.iter().map(texts).sum(),
-                    egui::Shape::Text(_) => 1,
-                    _ => 0,
-                }
-            }
-            out.shapes.iter().map(|s| texts(&s.shape)).sum::<usize>()
-        };
-        assert_eq!(copies(palette::Preset::Default, false), 1);
-        assert_eq!(copies(palette::Preset::Synthwave84, false), 1);
-        assert!(copies(palette::Preset::Hacker, false) > 1);
-        assert_eq!(copies(palette::Preset::Hacker, true), 1);
     }
 
     #[test]
