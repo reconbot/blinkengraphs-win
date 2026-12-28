@@ -12,18 +12,18 @@ panel = { path = "crates/panel" }
 linkcheck = { path = "crates/linkcheck" }
 update = { path = "crates/update" }
 # The crates Linux shares, all at one commit, whose `spec` this repo's must match (ADR 0053).
-cli = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-config = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-engine = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-fixtures = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-history = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-ipc = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-meters = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-model = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-palette = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-probe = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-render = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
-verdict = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "7a169a60a435d3136f9c7b5bc669c3e3c02e5bcf" }
+cli = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+config = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+engine = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+fixtures = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+history = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+ipc = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+meters = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+model = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+palette = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+probe = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+render = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
+verdict = { git = "https://github.com/reconbot/blinkengraphs-rs", tag = "v4.1.0" }
 tiny-skia = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
