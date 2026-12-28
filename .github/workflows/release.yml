@@ -92,7 +92,7 @@ jobs:
     permissions:
       contents: read
     env:
-      # model::VERSION: what `blinkengraphs version`, Settings and the pipe's Hello report.
+      # model::VERSION: what `blinken version`, Settings and the pipe's Hello report.
       BLINKENGRAPHS_VERSION: ${{ needs.version.outputs.semver }}
     strategy:
       matrix:
@@ -118,7 +118,7 @@ jobs:
           name: exe-${{ matrix.arch }}
           retention-days: 3
           path: |
-            target/${{ matrix.target }}/release/blinkengraphs.exe
+            target/${{ matrix.target }}/release/blinken.exe
             target/${{ matrix.target }}/release/blinkengraphs-tray.exe
 
   # Signs the exes. Runs no checkout and no build: only the Azure actions see the token.
@@ -155,7 +155,7 @@ jobs:
           signing-account-name: ${{ vars.SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.SIGNING_PROFILE }}
           files: |
-            ${{ github.workspace }}\bin\blinkengraphs.exe
+            ${{ github.workspace }}\bin\blinken.exe
             ${{ github.workspace }}\bin\blinkengraphs-tray.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
@@ -208,13 +208,11 @@ jobs:
           installer/build.sh ${{ matrix.arch }} bin dist ${{ needs.version.outputs.msi }}
           mv dist/blinkengraphs-${{ matrix.arch }}.msi "dist/blinkengraphs-$SEMVER-${{ matrix.arch }}.msi"
           rm -rf dist/brand
-      # Portable: both programs, and `blinken`, the command line's short name. Then the command
-      # line by itself (ADR 0055).
+      # Portable: both programs. Then the command line by itself (ADR 0055).
       - shell: pwsh
         run: |
-          Copy-Item bin/blinkengraphs.exe "$env:RUNNER_TEMP/blinken.exe"
-          Compress-Archive -Path bin/blinkengraphs.exe, "$env:RUNNER_TEMP/blinken.exe", bin/blinkengraphs-tray.exe -DestinationPath "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.zip"
-          Compress-Archive -Path bin/blinkengraphs.exe, LICENSE -DestinationPath "dist/blinkengraphs-cli-$env:SEMVER-${{ matrix.arch }}.zip"
+          Compress-Archive -Path bin/blinken.exe, bin/blinkengraphs-tray.exe -DestinationPath "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.zip"
+          Compress-Archive -Path bin/blinken.exe, LICENSE -DestinationPath "dist/blinkengraphs-cli-$env:SEMVER-${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: unsigned-msi-${{ matrix.arch }}
@@ -274,7 +272,7 @@ jobs:
         name: every signature is valid and timestamped
         shell: pwsh
         run: |
-          foreach ($f in "bin/blinkengraphs.exe", "bin/blinkengraphs-tray.exe", "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.msi") {
+          foreach ($f in "bin/blinken.exe", "bin/blinkengraphs-tray.exe", "dist/blinkengraphs-$env:SEMVER-${{ matrix.arch }}.msi") {
             $s = Get-AuthenticodeSignature $f
             if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate) { throw "$f`: $($s.Status) $($s.StatusMessage)" }
             "$f`: signed by $($s.SignerCertificate.Subject)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY

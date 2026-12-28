@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+# The command (spec ADR 0023).
+[[bin]]
+name = "blinken"
+path = "src/main.rs"
+
 [dependencies]
 cli.workspace = true
 

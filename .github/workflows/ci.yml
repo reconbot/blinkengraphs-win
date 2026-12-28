@@ -92,7 +92,7 @@ jobs:
         with:
           name: blinkengraphs-${{ env.TARGET }}
           path: |
-            target/${{ env.TARGET }}/release/blinkengraphs.exe
+            target/${{ env.TARGET }}/release/blinken.exe
             target/${{ env.TARGET }}/release/blinkengraphs-tray.exe
             target/${{ env.TARGET }}/release/tcp-hop.exe
           retention-days: 7
