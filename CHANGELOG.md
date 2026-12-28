@@ -1,5 +1,17 @@
 # Changelog
 
+## [9.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v9.1.0...v9.2.0) (2026-12-28)
+
+
+### Features
+
+* provider loss is counted in pings, and `domain` shows public contacts ([#186](https://github.com/reconbot/blinkengraphs-win/issues/186)) ([692efa4](https://github.com/reconbot/blinkengraphs-win/commit/692efa431e5723face5b04bad20e0aa1daabedae))
+
+
+### Bug Fixes
+
+* "p95" above the CPU, MEM and HD graphs is no longer cut in half, and the Verdict's dot is level with its headline ([692efa4](https://github.com/reconbot/blinkengraphs-win/commit/692efa431e5723face5b04bad20e0aa1daabedae))
+
 ## [9.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v9.0.0...v9.1.0) (2026-12-28)
 
 

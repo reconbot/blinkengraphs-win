@@ -511,7 +511,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
 name = "blinkengraphs"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "cli",
  "config",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "blinkengraphs-tray"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "brand",
  "bytemuck",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "brand"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "resvg",
 ]
@@ -1590,7 +1590,7 @@ dependencies = [
 
 [[package]]
 name = "footprint"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "config",
  "engine",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "panel"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "config",
  "egui",
@@ -4096,7 +4096,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screenshots"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "config",
  "egui",
@@ -4428,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "softpanel"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "constify",
  "egui",
@@ -4600,7 +4600,7 @@ checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
 name = "tcp-hop"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "socket2",
  "windows-sys 0.61.2",
@@ -5021,7 +5021,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "update"
-version = "9.1.0"
+version = "9.2.0"
 dependencies = [
  "serde",
  "serde_json",
