@@ -10,6 +10,9 @@ on:
     paths: ['**', '!**/*.md', '!docs/**', '!.github/**', .github/workflows/screenshots.yml]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # A newer push to a pull request supersedes its last render. Each commit on main keeps its
 # own: the release notes show the commit a release is built from, and release-please's release
 # commit, pushed right after it, would otherwise cancel that render.
