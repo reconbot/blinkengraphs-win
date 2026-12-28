@@ -103,7 +103,7 @@ The installer also puts a command line on your PATH: `blinkengraphs`, or `blinke
 | `blinkengraphs check [target]` | Is it my network or the target? Measures for 8 to 20 seconds; `--every S` keeps going |
 | `blinkengraphs ping [target]` | How long do pings take? A live graph |
 | `blinkengraphs trace [target]` | Which routers are on the way? A live table |
-| `blinkengraphs domain <target>` | Who runs it, and is the domain in order? Registration, name servers, DNSSEC, certificate, records |
+| `blinkengraphs domain <target>` | Who runs it, and is the domain in order? Registration, name servers, DNSSEC, certificate, records, names in public certificates |
 | `blinkengraphs email <target>` | Does its email work? Mail servers, SPF, DMARC, DKIM, encryption, brand logo |
 | `blinkengraphs services <target>` | What does it run? Tries common ports, so check only a host you may test |
 | `blinkengraphs speed` | Is the connection fast enough? Uses up to 300 MB with Cloudflare |
