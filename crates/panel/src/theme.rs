@@ -117,13 +117,9 @@ pub fn dot(p: &egui::Painter, center: egui::Pos2, r: f32, c: Color32) {
 }
 
 /// Copies a halo is made of: distance as a share of the radius, how many around the circle, and
-/// each one's opacity. egui has no blur; these sum to a soft falloff.
-const TEXT_HALO: [(f32, u8, f32); 4] = [
-    (0.2, 6, 0.12),
-    (0.45, 8, 0.075),
-    (0.75, 10, 0.045),
-    (1.1, 12, 0.025),
-];
+/// each one's opacity. egui has no blur; these sum to a soft falloff. None sits
+/// within a pixel of the text at 100% scale, where it would thicken the letters.
+const TEXT_HALO: [(f32, u8, f32); 3] = [(0.4, 8, 0.065), (0.7, 10, 0.045), (1.1, 12, 0.03)];
 /// A line's, fewer since a graph repeats every point in each: a single wide stroke would cross
 /// itself at every peak of a jagged line.
 const LINE_HALO: [(f32, u8, f32); 3] = [(0.15, 4, 0.10), (0.45, 6, 0.05), (0.8, 8, 0.025)];
@@ -172,11 +168,13 @@ fn glow_shape(shape: &mut Shape, radius: f32, plain: Color32) {
             }
         }
         Shape::Text(text) if !text.galley.is_empty() && text_color(text) != plain => {
+            // Small letters stand closer together, so a full halo would fill the gaps between them.
+            let strength = (text.galley.rows[0].height() / 18.0).min(1.0);
             let mut out: Vec<Shape> = copies(&TEXT_HALO, radius)
                 .map(|(offset, opacity)| {
                     let mut copy = text.clone();
                     copy.pos += offset;
-                    copy.opacity_factor *= opacity;
+                    copy.opacity_factor *= opacity * strength;
                     Shape::Text(copy)
                 })
                 .collect();
