@@ -1,5 +1,16 @@
 # Changelog
 
+## [9.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.10.0...v9.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* the command line is its own program, with the ten commands ([#179](https://github.com/reconbot/blinkengraphs-win/issues/179))
+
+### Features
+
+* the command line is its own program, with the ten commands ([#179](https://github.com/reconbot/blinkengraphs-win/issues/179)) ([4fbff4d](https://github.com/reconbot/blinkengraphs-win/commit/4fbff4d83089f675b0afb299ea93ebf6f22959fa))
+
 ## [8.10.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.9.0...v8.10.0) (2026-12-28)
 
 
