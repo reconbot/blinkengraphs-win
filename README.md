@@ -9,15 +9,15 @@
 blinkengraphs puts live CPU, memory, network, disk and latency graphs in the Windows 11 taskbar. When something feels slow, click a graph: it says in plain words where the trouble is.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/strip-upload-saturation.png" width="462" alt="The graphs on a dark and a light taskbar: CPU, memory, network, disk and ping, with ping in red">
+  <img src="docs/screenshots/strip-upload-saturation.png" width="462" alt="The graphs on a dark and a light taskbar: CPU, memory, network, disk and ping, with ping in red">
 </p>
 
 <p align="center">
-  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-overview.png" width="280" alt="The Panel during a provider fault: Your provider is losing 23% of packets">
+  <img align="top" src="docs/screenshots/panel-isp-loss-overview.png" width="280" alt="The Panel during a provider fault: Your provider is losing 23% of packets">
   &nbsp;
-  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-cpu-pinned-overview.png" width="280" alt="The Panel with the CPU pinned at 96%, and the busiest processes">
+  <img align="top" src="docs/screenshots/panel-cpu-pinned-overview.png" width="280" alt="The Panel with the CPU pinned at 96%, and the busiest processes">
   &nbsp;
-  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-network.png" width="280" alt="The Network tab: latency, throughput and a trace of each router on the way">
+  <img align="top" src="docs/screenshots/panel-isp-loss-network.png" width="280" alt="The Network tab: latency, throughput and a trace of each router on the way">
 </p>
 
 <p align="center"><sub>Left to right: a fault at the internet provider, an overloaded PC, and the network in detail.</sub></p>
@@ -87,9 +87,9 @@ Every metric, Probe, interval, color and aggregate is configurable. Settings liv
 Pick a Light Theme and a Dark Theme, and the Panel switches between them with Windows. Hover a Theme in Settings to preview it.
 
 <p align="center">
-  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-themes-dark.png" width="420" alt="The Panel in each dark Theme: blinkengraphs, High contrast, Color-blind safe, GitHub, Dracula, SynthWave '84, Gruvbox, Everforest, Solarized and Hacker">
+  <img align="top" src="docs/screenshots/panel-themes-dark.png" width="420" alt="The Panel in each dark Theme: blinkengraphs, High contrast, Color-blind safe, GitHub, Dracula, SynthWave '84, Gruvbox, Everforest, Solarized and Hacker">
   &nbsp;
-  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-themes-light.png" width="420" alt="The Panel in each light Theme, including Catppuccin Latte and Windows 95">
+  <img align="top" src="docs/screenshots/panel-themes-light.png" width="420" alt="The Panel in each light Theme, including Catppuccin Latte and Windows 95">
 </p>
 
 ## Command line
