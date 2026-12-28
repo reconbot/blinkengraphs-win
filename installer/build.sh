@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: installer/build.sh <x64|arm64> <dir holding blinkengraphs.exe and blinkengraphs-tray.exe> <out dir> [version]
+# Usage: installer/build.sh <x64|arm64> <dir holding blinken.exe and blinkengraphs-tray.exe> <out dir> [version]
 set -euo pipefail
 arch=$1 bin=$2 out=$3
 here=$(cd "$(dirname "$0")" && pwd)

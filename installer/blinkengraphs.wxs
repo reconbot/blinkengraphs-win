@@ -103,13 +103,9 @@
                          Name="blinkengraphs" Type="string" Value="&quot;[#tray]&quot; --at-sign-in" KeyPath="yes" />
         </Component>
         <Component Id="Cli">
-          <File Id="cli" Source="$(Bin)\blinkengraphs.exe" KeyPath="yes">
-            <!-- `blinken`, the short name: the same program, copied at install (DuplicateFile),
-                 so the package carries it once and uninstall removes it. -->
-            <CopyFile Id="cliShort" DestinationName="blinken.exe" />
-          </File>
+          <File Id="cli" Source="$(Bin)\blinken.exe" KeyPath="yes" />
         </Component>
-        <!-- `blinkengraphs` on PATH: the user's for Just me, the machine's for Everyone. -->
+        <!-- `blinken` on PATH: the user's for Just me, the machine's for Everyone. -->
         <Component Id="PathUser" Condition="NOT ALLUSERS = 1">
           <Environment Id="PathUser" Name="PATH" Value="[APPLICATIONFOLDER]" Part="last" Action="set" System="no" />
           <RegistryValue Root="HKCU" Key="Software\blinkengraphs" Name="path" Type="integer" Value="1" KeyPath="yes" />

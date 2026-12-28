@@ -50,7 +50,7 @@ jobs:
           )
           foreach ($c in $cases) {
             Msi "/i `"$msi`" /qn /norestart /l*v msi.log $($c.args)"
-            foreach ($exe in 'blinkengraphs.exe', 'blinken.exe', 'blinkengraphs-tray.exe') {
+            foreach ($exe in 'blinken.exe', 'blinkengraphs-tray.exe') {
               if (-not (Test-Path "$($c.dir)\$exe")) {
                 Select-String -Path msi.log -Pattern 'APPLICATIONFOLDER|WixPerUserFolder|WixPerMachineFolder|ALLUSERS' | Select-Object -Last 15
                 Get-ChildItem $env:LOCALAPPDATA, $env:ProgramFiles -Recurse -Filter $exe -ErrorAction SilentlyContinue | ForEach-Object { "found: $($_.FullName)" }
@@ -130,11 +130,9 @@ jobs:
           $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /norestart /l*v msi.log $scope" -PassThru
           $p.WaitForExit()
           $dir = "$env:LOCALAPPDATA\Programs\blinkengraphs"
-          $cli = "$dir\blinkengraphs.exe"
+          $cli = "$dir\blinken.exe"
           & $cli version
           if ($LASTEXITCODE -ne 0) { throw "version exited $LASTEXITCODE" }
-          & "$dir\blinken.exe" version
-          if ($LASTEXITCODE -ne 0) { throw "blinken version exited $LASTEXITCODE" }
           & $cli status 2>$null
           if ($LASTEXITCODE -ne 2) { throw "a command that is gone exited $LASTEXITCODE, not 2" }
           $probe = & $cli probe 127.0.0.1 --count 2 --plain | Out-String
@@ -146,7 +144,7 @@ jobs:
           $tray = Start-Process "$dir\blinkengraphs-tray.exe" -PassThru
           $text = & $cli check example.com | Out-String
           if ($LASTEXITCODE -ne 0) { throw "check exited $LASTEXITCODE`n$text" }
-          @('## blinkengraphs check example.com (CI runner)', '```', $text, '```') | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          @('## blinken check example.com (CI runner)', '```', $text, '```') | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           if ($tray.HasExited) { Get-Content "$env:APPDATA\blinkengraphs\crash.log" -ErrorAction SilentlyContinue; throw "the app exited on its own (code $($tray.ExitCode))" }
           $tray | Stop-Process
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart $scope" -PassThru
@@ -161,7 +159,8 @@ jobs:
           $old = (Resolve-Path legacy/blinkengraphs-x64.msi).Path
           $new = (Resolve-Path dist/blinkengraphs-x64.msi).Path
           $scope = 'MSIINSTALLPERUSER=1 ALLUSERS=2'
-          $cli = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe"
+          $dir = "$env:LOCALAPPDATA\Programs\blinkengraphs"
+          $cli = "$dir\blinkengraphs.exe"  # 4.2.1's tray
           function Msi([string]$a) {
             $p = Start-Process msiexec -ArgumentList $a -PassThru
             $null = $p.Handle
@@ -174,8 +173,9 @@ jobs:
           Start-Sleep 65
           Msi "/i `"$new`" /qn /norestart /l*v msi.log $scope"
           if (-not $before.HasExited) { throw 'upgrade left the 4.2.1 tray running' }
-          # Restart Manager relaunches the old path, now the command line, which only prints its help.
-          # The app runs again at sign-in, or from the Start menu.
+          # Its program is gone, so Restart Manager has nothing to relaunch. The app runs again at
+          # sign-in, or from the Start menu.
+          if (Test-Path $cli) { throw 'upgrade left blinkengraphs.exe, the name before blinken.exe' }
           "upgrade from 4.2.1: closed pid $($before.Id)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           Msi "/x `"$new`" /qn /norestart /l*v msi.log $scope"
       - name: build a newer MSI for the upgrade test
@@ -212,7 +212,7 @@ jobs:
             Start-Sleep 1
           }
           if (-not $after) {
-            Select-String -Path msi.log -Pattern 'RESTART MANAGER|in use|blinkengraphs.exe' | Select-Object -Last 30
+            Select-String -Path msi.log -Pattern 'RESTART MANAGER|in use|blinkengraphs-tray.exe' | Select-Object -Last 30
             throw 'upgrade closed the app but did not relaunch it'
           }
           "upgrade: closed pid $($before.Id), relaunched as pid $($after.Id)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
