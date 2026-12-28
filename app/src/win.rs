@@ -215,7 +215,7 @@ impl App {
         let f = forward(tx.clone(), ctx.clone());
         TrayIconEvent::set_event_handler(Some(move |e| f(UiEvent::Tray(e))));
         let f = forward(tx.clone(), ctx.clone());
-        MenuEvent::set_event_handler(Some(move |e| f(UiEvent::Menu(e))));
+        MenuEvent::set_event_handler(Some(Arc::new(move |e| f(UiEvent::Menu(e)))));
         let strip_click = forward(tx.clone(), ctx.clone());
         let strip = Strip::new(move || strip_click(UiEvent::StripClick));
         let relaunch = forward(tx.clone(), ctx.clone());
