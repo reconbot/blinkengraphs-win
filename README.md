@@ -94,7 +94,7 @@ Pick a Light Theme and a Dark Theme, and the Panel switches between them with Wi
 
 ## Command line
 
-The installer also puts a command line on your PATH: `blinkengraphs`, or `blinken` for short. It is a program of its own, the same on Windows, macOS and Linux, and works whether or not the app is running.
+The installer also puts a command line on your PATH: `blinkengraphs`, or `blinken` for short. It is a program of its own, the same on Windows, macOS and Linux, and works whether or not the app is running. To have it without the app, take `blinkengraphs-cli-…zip` from the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest).
 
 `blinkengraphs example.com` checks one site. A target is a name, an address, `host:port` or a pasted link; `gateway` is your router.
 
