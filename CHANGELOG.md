@@ -1,5 +1,13 @@
 # Changelog
 
+## [9.1.0](https://github.com/reconbot/blinkengraphs-win/compare/v9.0.0...v9.1.0) (2026-12-28)
+
+
+### Features
+
+* `domain` lists the hostnames that public certificates name ([#185](https://github.com/reconbot/blinkengraphs-win/issues/185)) ([b997354](https://github.com/reconbot/blinkengraphs-win/commit/b9973546488def862d131ec51545f5ce6cae5564))
+* Hacker's text no longer glows ([#183](https://github.com/reconbot/blinkengraphs-win/issues/183)) ([36c7493](https://github.com/reconbot/blinkengraphs-win/commit/36c7493b8a32814b82e03fcc2c5b8ca26fb1f433))
+
 ## [9.0.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.10.0...v9.0.0) (2026-12-28)
 
 
