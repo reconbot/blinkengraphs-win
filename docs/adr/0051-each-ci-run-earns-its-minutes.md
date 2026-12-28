@@ -6,8 +6,8 @@ The owner asked for CI to build less. One change was compiled up to five times: 
 - **A pull request runs clippy and the tests, on x64.** The release build, exe sizes, Footprint (ADR 0007), tcp-hop and linkcheck only report, so they run on `main`. Run `ci` by hand on a branch to get its exes.
 - **arm64 builds only in `release.yml`**, on `main`.
 - **The installer test runs on a pull request only for the installer, command line, pipe and updater.** `main` runs it for the app too.
-- **Screenshots are opt-in on a pull request.** The `screenshots` label renders them, and each later push until the label comes off. `main` renders every commit that can change a picture, so the README stays current and the pictures can be reviewed before a release.
-- **A release shows its nearest rendered ancestor.** `release-screenshots.yml` looks back from the tag, and waits for a render still running.
+- **Screenshots are opt-in on a pull request.** The `screenshots` label renders them, and each later push until the label comes off. `main` renders every commit that can change a picture, so the pictures can be reviewed before a release.
+- **A release carries its nearest rendered ancestor's screenshots.** `main_screenshots.sh` looks back from the tag, and waits for a render still running. [ADR 0004](0004-ci-screenshots-from-headless-rendering.md) says where each picture goes.
 - **`docs`, `ci` and `test` commits publish no prerelease**, since the app they build is the one already published.
 - **Artifacts last 3 days between release jobs and 7 days elsewhere**, not 90.
 

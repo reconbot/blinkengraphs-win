@@ -1,0 +1,46 @@
+name: readme-screenshots
+# Puts main's newest render of each picture in docs/screenshots/ on the release pull request, so the
+# README shows what the last release looks like (docs/adr/0004). To show another picture, commit it there.
+# After screenshots.yml, which makes the pictures, and after release.yml, whose release-please
+# rewrites that branch without them.
+on:
+  workflow_run:
+    workflows: [screenshots, release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: readme-screenshots
+
+permissions: {}
+
+jobs:
+  refresh:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: release-please--branches--main
+    steps:
+      - id: pr
+        run: echo "open=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/$BRANCH" --jq 'length > 0')" >> "$GITHUB_OUTPUT"
+      - if: steps.pr.outputs.open == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.BRANCH }}
+      - if: steps.pr.outputs.open == 'true'
+        run: |
+          .github/scripts/main_screenshots.sh "$BRANCH" "$RUNNER_TEMP/shots"
+          for f in docs/screenshots/*.png; do
+            cp "$RUNNER_TEMP/shots/$(basename "$f")" "$f" || echo "::warning file=$f::main no longer renders this picture"
+          done
+          git add docs/screenshots
+          git diff --cached --quiet && exit 0
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+            commit -qm "docs: refresh the README's screenshots"
+          git push -q

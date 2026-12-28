@@ -1,0 +1,31 @@
+name: clean-screenshots
+# Deletes a pull request's screenshot branches a day after it closes, merged or not (docs/adr/0004).
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          day=$(date -u -d '1 day ago' +%FT%TZ)
+          gh api --paginate "$repo/git/matching-refs/heads/screenshots-pr-" --jq '.[].ref' > refs
+          while read -r ref; do
+            number=${ref#refs/heads/screenshots-pr-}
+            closed=$(gh api "$repo/pulls/${number%%-*}" --jq '.closed_at // empty')
+            if [[ -n "$closed" && "$closed" < "$day" ]]; then
+              echo "Deleting $ref"
+              gh api -X DELETE "$repo/git/$ref" --silent
+            fi
+          done < refs
