@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.2.1](https://github.com/reconbot/blinkengraphs-win/compare/v9.2.0...v9.2.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **tray:** tray-icon 0.29 stops a timer that kept running after a hover ([#188](https://github.com/reconbot/blinkengraphs-win/issues/188)) ([8b5ec3f](https://github.com/reconbot/blinkengraphs-win/commit/8b5ec3f2ac73ce0ccd9921601be3c62462805e8f))
+
 ## [9.2.0](https://github.com/reconbot/blinkengraphs-win/compare/v9.1.0...v9.2.0) (2026-12-28)
 
 
