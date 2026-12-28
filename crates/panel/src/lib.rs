@@ -663,7 +663,7 @@ impl Panel {
             &format!("{section:?}"),
             series,
             matches!(primary.unit(), Unit::Percent).then_some(100.0),
-            70.0,
+            84.0,
             fmt,
             self.window(view),
             match (section, s) {
@@ -1641,7 +1641,12 @@ fn verdict_banner(
         ui.set_width(ui.available_width());
         let head = ui.vertical(|ui| {
             ui.horizontal_top(|ui| {
-                dot(ui, color, 5.0);
+                // As tall as the headline's first line, so the dot is level with it.
+                let line = ui.fonts_mut(|f| {
+                    f.row_height(&egui::FontId::proportional(theme::text_size(15.0)))
+                });
+                let (at, _) = ui.allocate_exact_size(vec2(12.0, line), egui::Sense::hover());
+                theme::dot(ui.painter(), at.center(), 5.0, color);
                 let headline = egui::Label::new(
                     RichText::new(&top.headline)
                         .size(theme::text_size(15.0))
@@ -2319,6 +2324,9 @@ struct Window {
     aggregate: model::Aggregate,
 }
 
+/// The room [`aggregate_tag`]'s small text needs above the data, in points.
+const AGGREGATE_TAG_HEIGHT: f32 = 14.0;
+
 /// Names the graph aggregate in the plot's top-right corner (spec `rules/graph-aggregate.md`),
 /// above the highest point, in the plot's top margin, so it never sits on the newest data.
 /// `top` must come from the data: a Text item counts toward the auto-fitted bounds, so placing
@@ -2801,8 +2809,11 @@ fn base_plot(id: &str, height: f32, w: Window) -> Plot<'static> {
         .show_background(false)
         .y_axis_min_width(44.0)
         // Room at the top for the aggregate's name, and at the right for the open circle on
-        // the newest, still-filling bucket.
-        .set_margin_fraction(vec2(0.008, 0.14))
+        // the newest, still-filling bucket. A fraction of the data's height, not the plot's.
+        .set_margin_fraction(vec2(
+            0.008,
+            (AGGREGATE_TAG_HEIGHT / (height - 2.0 * AGGREGATE_TAG_HEIGHT)).max(0.14),
+        ))
         // The hover tooltip gives each line's value instead (`hover_values`).
         .show_crosshair(false)
         .show_x(false)
