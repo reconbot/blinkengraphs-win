@@ -70,10 +70,6 @@ jobs:
             ./target/${{ env.TARGET }}/release/tcp-hop.exe 1.1.1.1 443 15
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - if: github.event_name != 'pull_request'
-        name: linkcheck (research 08)
-        shell: bash
-        run: ./target/${{ env.TARGET }}/release/blinkengraphs.exe linkcheck --label "CI runner" | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: github.event_name != 'pull_request'
         name: exe sizes (ADR 0007)
         shell: bash
         run: |

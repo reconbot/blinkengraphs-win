@@ -69,8 +69,7 @@ crates/
   panel/     egui Panel and theme
   softpanel/ CPU rasterizer for egui
   update/    checks, downloads and installs a newer release
-  linkcheck/ tests each network Link on a real machine
-cli/         the command line: the shared commands, asked of the tray
+cli/         the command line: blinkengraphs-rs's `cli::run`
 app/         engine thread, Tray Icons, Taskbar Strip window, Panel window, hotkey
 tools/screenshots/  renders Meters, Strip and Panel from fixtures to PNG
 ```

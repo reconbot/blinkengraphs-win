@@ -1,5 +1,7 @@
 # The app updates itself from GitHub Releases, after asking, and checks the MSI before running it
 
+Since [ADR 0055](0055-the-command-line-is-its-own-program.md) only the app checks and installs; the `update` command and its notice are gone.
+
 The owner asked for updates offered in the Panel and by the command line, installed with one click or one answer, stable releases by default and prereleases by choice. Research 09 §2 weighed winget, MSIX and Velopack; each replaces the dual-scope MSI (ADR 0010) or offers no in-app prompt. So the app reads GitHub Releases and runs the same MSI a person would download (`crates/update`).
 
 ## Checking

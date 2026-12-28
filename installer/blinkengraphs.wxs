@@ -92,7 +92,7 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="APPLICATIONFOLDER" Name="blinkengraphs">
-        <!-- The tray measures and draws; the command line talks to it (ADR 0024). -->
+        <!-- The app. The command line below is a program of its own (ADR 0055). -->
         <Component Id="App">
           <File Id="tray" Source="$(Bin)\blinkengraphs-tray.exe" KeyPath="yes" />
         </Component>

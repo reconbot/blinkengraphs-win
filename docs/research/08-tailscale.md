@@ -52,6 +52,8 @@ Every column below is inferred from §1 and unverified on a machine.
 
 ## 3. What `blinkengraphs linkcheck` measures
 
+Removed with [ADR 0055](../adr/0055-the-command-line-is-its-own-program.md); releases up to 8.10 have it.
+
 `blinkengraphs linkcheck` reads the error codes that the app's Transport discards. Each run prints:
 - the adapters with `IfType`, metric and weak host send;
 - the app's Links, the followed one and the Gateway-Probe Link;

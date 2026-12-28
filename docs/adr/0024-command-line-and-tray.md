@@ -1,5 +1,7 @@
 # The command line talks to the tray over a pipe, and starts it only when asked
 
+**Status:** superseded by [ADR 0055](0055-the-command-line-is-its-own-program.md). The two programs in one folder remain; the pipe, its versions and the commands that used it are gone.
+
 The owner wants `blinkengraphs status` in a terminal. A GUI-subsystem exe can't serve that: the shell doesn't wait for it, so its output lands after the prompt. So the app is two programs in one folder, as Tailscale ships `tailscale.exe` beside its GUI:
 
 - **`blinkengraphs.exe`**, a console program: `start`, `restart`, `status`, `watch`, `--json`, `linkcheck`, `export`, `series`, `set`, `get`, `ping`, `version`, `update` (ADR 0028), `quit`. With no command it prints its version and help. Only `start` and `restart` launch the tray (5.2; before that, a bare run and `status` started it too).

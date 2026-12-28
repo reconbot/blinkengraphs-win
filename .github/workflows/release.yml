@@ -208,7 +208,7 @@ jobs:
           installer/build.sh ${{ matrix.arch }} bin dist ${{ needs.version.outputs.msi }}
           mv dist/blinkengraphs-${{ matrix.arch }}.msi "dist/blinkengraphs-$SEMVER-${{ matrix.arch }}.msi"
           rm -rf dist/brand
-      # Portable: both programs, which must sit side by side (ADR 0024), and `blinken`, the
+      # Portable: both programs, and `blinken`, the
       # command line's short name.
       - shell: pwsh
         run: |

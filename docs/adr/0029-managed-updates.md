@@ -1,5 +1,7 @@
 # An administrator turns updates off with a policy value, which the installer can write
 
+Since [ADR 0055](0055-the-command-line-is-its-own-program.md) this concerns the app alone: the command line has no updates and no settings.
+
 The owner asked for managed installations to turn auto-update (ADR 0028) off, for the command line and the tray alike. A fleet's IT deploys each release itself, and a user must not undo that.
 
 ## The switch
