@@ -8,6 +8,9 @@ on:
     paths: [installer/**, tools/brand/**, app/**, cli/**, crates/update/**, Cargo.toml, spec, .github/workflows/installer.yml]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # Each commit on main keeps its run.
 concurrency:
   group: installer-${{ github.event_name == 'push' && github.sha || github.ref }}

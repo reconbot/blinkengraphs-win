@@ -22,7 +22,7 @@ bytemuck = "1"
 winit = "0.30"
 egui-winit = { version = "0.37", default-features = false }
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
-tray-icon = "0.26"
+tray-icon = "0.29"
 global-hotkey = "0.10"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
