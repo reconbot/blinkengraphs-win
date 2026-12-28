@@ -112,7 +112,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs -p blinkengraphs-tray
+      # One command each: built together, the command line would get the tray's SQLite.
+      - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs
+      - run: cargo build --release --target ${{ matrix.target }} -p blinkengraphs-tray
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: exe-${{ matrix.arch }}

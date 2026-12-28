@@ -10,7 +10,8 @@ publish = false
 model.workspace = true
 config.workspace = true
 palette.workspace = true
-history.workspace = true
+# The database, which the command line has no use for (blinkengraphs-rs ADR 0008).
+history = { workspace = true, features = ["disk"] }
 engine.workspace = true
 render.workspace = true
 panel.workspace = true

@@ -11,17 +11,17 @@ license = "MIT"
 panel = { path = "crates/panel" }
 update = { path = "crates/update" }
 # The crates Linux shares, all at one commit, whose `spec` this repo's must match (ADR 0053).
-cli = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-config = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-engine = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-fixtures = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-history = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-meters = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-model = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-palette = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-probe = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-render = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
-verdict = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "cb66129e55579d8e3cb120874baa4fcd005d06ea" }
+cli = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+config = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+engine = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+fixtures = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+history = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+meters = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+model = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+palette = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+probe = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+render = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
+verdict = { git = "https://github.com/reconbot/blinkengraphs-rs", rev = "eb57d0229e15c3a3d7ec56f6353ef4624e338eab" }
 tiny-skia = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
