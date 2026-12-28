@@ -279,6 +279,7 @@ impl Panel {
                     let below = theme::window_frame().total_margin().bottom;
                     self.fit[tab.index()] = (above + out.content_size.y + below).ceil();
                 }
+                theme::glow_text(ui);
             });
         actions
     }
@@ -1145,7 +1146,6 @@ fn spark_stroke(
     if top <= 0.0 || w.secs <= 0.0 {
         return;
     }
-    let p = ui.painter_at(rect);
     let at = |pt: &Point, v: f64| {
         let x = rect.left() + ((pt.at as f64 - (w.now - w.secs)) / w.secs) as f32 * rect.width();
         let y = rect.bottom() - (v / top).clamp(0.0, 1.0) as f32 * rect.height();
@@ -1156,11 +1156,11 @@ fn spark_stroke(
         match pt.value {
             Some(v) => run.push(at(pt, v)),
             None => {
-                p.add(egui::Shape::line(std::mem::take(&mut run), stroke));
+                theme::line(ui, rect, std::mem::take(&mut run), stroke.0, stroke.1);
             }
         }
     }
-    p.add(egui::Shape::line(run, stroke));
+    theme::line(ui, rect, run, stroke.0, stroke.1);
 }
 
 /// "p95 12 ms  0%", with `named` before a latency only; just "–" when nothing was measured.
@@ -1233,7 +1233,7 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
             );
         }
         for (i, s) in stops.iter().enumerate() {
-            p.circle_filled(egui::pos2(x(i), rect.center().y), 5.0, s.color);
+            theme::dot(p, egui::pos2(x(i), rect.center().y), 5.0, s.color);
         }
         ui.columns(n, |cols| {
             for (s, ui) in stops.iter().zip(cols.iter_mut()) {
@@ -1887,12 +1887,7 @@ fn network_severity(findings: &[verdict::Finding]) -> Severity {
 fn dot(ui: &mut Ui, color: Color32, r: f32) {
     let (rect, _) =
         ui.allocate_exact_size(vec2(r * 2.0 + 2.0, r * 2.0 + 2.0), egui::Sense::hover());
-    let glow = theme::style().glow;
-    if glow > 0.0 {
-        ui.painter()
-            .circle_filled(rect.center(), r + glow / 2.0, theme::halo(color, 0.25));
-    }
-    ui.painter().circle_filled(rect.center(), r, color);
+    theme::dot(ui.painter(), rect.center(), r, color);
 }
 
 fn processes(ui: &mut Ui, rows: &[ProcessRow], sort: &mut ProcessSort) {
@@ -2215,7 +2210,7 @@ fn hop_graph(
                 painter.circle_filled(dot, 1.0, color);
             }
             _ => {
-                painter.line(run, egui::Stroke::new(1.0, color));
+                theme::line(ui, rect, run, 1.0, color);
             }
         }
     }
@@ -2356,17 +2351,8 @@ fn line_style(s: palette::Stroke) -> egui_plot::LineStyle {
     }
 }
 
-/// One series as plot lines in the Theme's Style: its width, fill and pattern, and under each
-/// line two wider faint copies when the Style glows.
-fn to_lines(
-    name: &str,
-    color: Color32,
-    pts: &[Point],
-    fill: bool,
-    stroke: palette::Stroke,
-    w: Window,
-) -> Vec<Line<'static>> {
-    let st = theme::style();
+/// The unbroken stretches of one series, in plot coordinates.
+fn runs(pts: &[Point], w: Window) -> Vec<Vec<[f64; 2]>> {
     let mut runs: Vec<Vec<[f64; 2]>> = Vec::new();
     let mut prev: Option<&Point> = None;
     for p in pts {
@@ -2379,37 +2365,64 @@ fn to_lines(
         }
         prev = Some(p);
     }
-    runs.into_iter()
-        .flat_map(|mut xy| {
-            // A lone bucket draws as a level segment across its width; one point draws nothing.
-            if let [[x, y]] = xy[..] {
-                let width = pts
-                    .iter()
-                    .find(|p| p.at as f64 - w.now == x)
-                    .map_or(1.0, |p| p.w as f64);
-                xy.push([x + width, y]);
-            }
-            let mut out = Vec::new();
-            if st.glow > 0.0 {
-                for (extra, alpha) in [(st.glow, 0.12), (st.glow / 2.0, 0.25)] {
-                    out.push(
-                        Line::new(name.to_string(), PlotPoints::from(xy.clone()))
-                            .color(theme::halo(color, alpha))
-                            .width(st.line_width + extra)
-                            .allow_hover(false),
-                    );
-                }
-            }
+    for xy in &mut runs {
+        // A lone bucket draws as a level segment across its width; one point draws nothing.
+        if let [[x, y]] = xy[..] {
+            let width = pts
+                .iter()
+                .find(|p| p.at as f64 - w.now == x)
+                .map_or(1.0, |p| p.w as f64);
+            xy.push([x + width, y]);
+        }
+    }
+    runs
+}
+
+/// The halos of a plot's lines, painted into `under`, a slot reserved before the plot: only once
+/// it has drawn does its transform say where its lines are.
+fn plot_halos<'a>(
+    ui: &Ui,
+    under: egui::layers::ShapeIdx,
+    t: &egui_plot::PlotTransform,
+    series: impl Iterator<Item = (Color32, &'a [Point])>,
+    w: Window,
+) {
+    let width = theme::style().line_width;
+    let mut shapes = Vec::new();
+    for (color, pts) in series {
+        for run in runs(pts, w) {
+            let points: Vec<egui::Pos2> = run
+                .into_iter()
+                .map(|xy| t.position_from_point(&xy.into()))
+                .collect();
+            shapes.extend(theme::line_halo(&points, width, color));
+        }
+    }
+    theme::halo_painter(ui, *t.frame()).set(under, shapes);
+}
+
+/// One series as plot lines in the Theme's Style: its width, fill and pattern.
+fn to_lines(
+    name: &str,
+    color: Color32,
+    pts: &[Point],
+    fill: bool,
+    stroke: palette::Stroke,
+    w: Window,
+) -> Vec<Line<'static>> {
+    let st = theme::style();
+    runs(pts, w)
+        .into_iter()
+        .map(|xy| {
             let line = Line::new(name.to_string(), PlotPoints::from(xy))
                 .color(color)
                 .width(st.line_width)
                 .style(line_style(stroke));
-            out.push(if fill && st.fill_opacity > 0.0 {
+            if fill && st.fill_opacity > 0.0 {
                 line.fill(0.0).fill_alpha(st.fill_opacity)
             } else {
                 line
-            });
-            out
+            }
         })
         .collect()
 }
@@ -2466,6 +2479,7 @@ fn sparkplot(
     // Each core now, muted, under the lines (a slot reserved before the plot paints), and the
     // lines in the text color over a card-colored halo, as the Overview's CPU tile draws them.
     let under = ui.painter().add(egui::Shape::Noop);
+    let halos = ui.painter().add(egui::Shape::Noop);
     let overlay = !cores.is_empty();
     let series: Vec<_> = if overlay {
         series
@@ -2499,6 +2513,8 @@ fn sparkplot(
         hover_marker(pu, w, series.iter().map(|s| (s.1, s.3.as_slice())));
         pu.pointer_coordinate().map(|p| p.x)
     });
+    let lit = series.iter().map(|s| (s.1, s.3.as_slice()));
+    plot_halos(ui, halos, &shown.transform, lit, w);
     if overlay {
         let t = &shown.transform;
         let floor = t
@@ -2682,6 +2698,7 @@ fn multiplot(
     height: f32,
     w: Window,
 ) {
+    let halos = ui.painter().add(egui::Shape::Noop);
     let shown = base_plot(id, height, w)
         .include_y(0.0)
         .y_axis_formatter(|m, _| format!("{:.0} ms", m.value))
@@ -2725,6 +2742,8 @@ fn multiplot(
             hover_marker(pu, w, series.iter().map(|s| (s.1, s.2.as_slice())));
             pu.pointer_coordinate().map(|p| p.x)
         });
+    let lit = series.iter().map(|s| (s.1, s.2.as_slice()));
+    plot_halos(ui, halos, &shown.transform, lit, w);
     let lines: Vec<_> = series
         .iter()
         .map(|(n, c, p)| (n.clone(), *c, p.as_slice()))
@@ -2843,6 +2862,42 @@ mod tests {
             before,
             "choosing Hacker does change them"
         );
+    }
+
+    #[test]
+    fn hackers_text_glows_except_on_the_accent() {
+        let copies = |preset, on_accent| {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let appearance = config::Appearance {
+                theme: config::Themes::both(preset),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                theme::apply(ui.ctx(), &appearance);
+                let accent_text = ui.ctx().global_style().visuals.selection.stroke.color;
+                let color = if on_accent {
+                    accent_text
+                } else {
+                    theme::text()
+                };
+                ui.colored_label(color, "12 ms");
+                theme::glow_text(ui);
+            });
+            out.textures_delta.clear();
+            fn texts(s: &egui::Shape) -> usize {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().map(texts).sum(),
+                    egui::Shape::Text(_) => 1,
+                    _ => 0,
+                }
+            }
+            out.shapes.iter().map(|s| texts(&s.shape)).sum::<usize>()
+        };
+        assert_eq!(copies(palette::Preset::Default, false), 1);
+        assert_eq!(copies(palette::Preset::Synthwave84, false), 1);
+        assert!(copies(palette::Preset::Hacker, false) > 1);
+        assert_eq!(copies(palette::Preset::Hacker, true), 1);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use config::Appearance;
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Frame, Margin, Stroke, Ui,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Frame, Margin, Shape, Stroke, Ui,
     Visuals,
 };
 use model::{Probe, Section};
@@ -75,9 +75,124 @@ pub fn radius() -> CornerRadius {
     CornerRadius::same(with(|p| p.style.corner_radius).round() as u8)
 }
 
-/// `color` faded to `alpha`, for the halo a Style's glow draws around lines and dots.
-pub fn halo(c: Color32, alpha: f32) -> Color32 {
+/// `color` faded to `alpha`.
+pub fn faded(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha * 255.0) as u8)
+}
+
+/// The halo the Style's glow draws under a graph line; nothing without a glow.
+pub fn line_halo(points: &[egui::Pos2], width: f32, c: Color32) -> Vec<Shape> {
+    let glow = style().glow;
+    if glow <= 0.0 || points.len() < 2 {
+        return Vec::new();
+    }
+    copies(&LINE_HALO, glow)
+        .map(|(offset, opacity)| {
+            let moved = points.iter().map(|p| *p + offset).collect();
+            Shape::line(moved, Stroke::new(width + glow * 0.25, faded(c, opacity)))
+        })
+        .collect()
+}
+
+/// A painter for the halos of the lines in `clip`, which they may leave.
+pub fn halo_painter(ui: &Ui, clip: egui::Rect) -> egui::Painter {
+    ui.painter_at(clip.expand(style().glow).intersect(ui.clip_rect()))
+}
+
+/// A graph line over its halo. `clip` is the graph's own area.
+pub fn line(ui: &Ui, clip: egui::Rect, points: Vec<egui::Pos2>, width: f32, c: Color32) {
+    halo_painter(ui, clip).extend(line_halo(&points, width, c));
+    ui.painter_at(clip).line(points, Stroke::new(width, c));
+}
+
+/// A dot over its halo.
+pub fn dot(p: &egui::Painter, center: egui::Pos2, r: f32, c: Color32) {
+    let glow = style().glow;
+    if glow > 0.0 {
+        for (share, opacity) in DOT_HALO {
+            p.circle_filled(center, r + glow * share, faded(c, opacity));
+        }
+    }
+    p.circle_filled(center, r, c);
+}
+
+/// Copies a halo is made of: distance as a share of the radius, how many around the circle, and
+/// each one's opacity. egui has no blur; these sum to a soft falloff. None sits
+/// within a pixel of the text at 100% scale, where it would thicken the letters.
+const TEXT_HALO: [(f32, u8, f32); 3] = [(0.4, 8, 0.065), (0.7, 10, 0.045), (1.1, 12, 0.03)];
+/// A line's, fewer since a graph repeats every point in each: a single wide stroke would cross
+/// itself at every peak of a jagged line.
+const LINE_HALO: [(f32, u8, f32); 3] = [(0.15, 4, 0.10), (0.45, 6, 0.05), (0.8, 8, 0.025)];
+/// A dot's: how far each disc reaches past its edge, and its opacity.
+const DOT_HALO: [(f32, f32); 5] = [
+    (1.0, 0.06),
+    (0.75, 0.08),
+    (0.5, 0.11),
+    (0.3, 0.15),
+    (0.15, 0.2),
+];
+
+/// Where each copy in `halo` goes, with its opacity.
+fn copies(halo: &[(f32, u8, f32)], radius: f32) -> impl Iterator<Item = (egui::Vec2, f32)> {
+    halo.iter().flat_map(move |&(share, count, opacity)| {
+        (0..count).map(move |i| {
+            let angle = std::f32::consts::TAU * f32::from(i) / f32::from(count);
+            (egui::Vec2::angled(angle) * radius * share, opacity)
+        })
+    })
+}
+
+/// Draws the Style's text glow behind every text `ui`'s layer holds so far, each in its own colors.
+/// Text on the accent stays plain: its halo would be a dark smudge on the fill.
+pub fn glow_text(ui: &Ui) {
+    let radius = style().text_glow;
+    if radius <= 0.0 {
+        return;
+    }
+    let plain = with(|p| color(p.accent_text));
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        for i in 0..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |s| {
+                glow_shape(&mut s.shape, radius, plain);
+            });
+        }
+    });
+}
+
+fn glow_shape(shape: &mut Shape, radius: f32, plain: Color32) {
+    match shape {
+        Shape::Vec(shapes) => {
+            for s in shapes {
+                glow_shape(s, radius, plain);
+            }
+        }
+        Shape::Text(text) if !text.galley.is_empty() && text_color(text) != plain => {
+            // Small letters stand closer together, so a full halo would fill the gaps between them.
+            let strength = (text.galley.rows[0].height() / 18.0).min(1.0);
+            let mut out: Vec<Shape> = copies(&TEXT_HALO, radius)
+                .map(|(offset, opacity)| {
+                    let mut copy = text.clone();
+                    copy.pos += offset;
+                    copy.opacity_factor *= opacity * strength;
+                    Shape::Text(copy)
+                })
+                .collect();
+            out.push(Shape::Text(text.clone()));
+            *shape = Shape::Vec(out);
+        }
+        _ => {}
+    }
+}
+
+/// The color a text starts in.
+fn text_color(text: &egui::epaint::TextShape) -> Color32 {
+    text.override_text_color.unwrap_or_else(|| {
+        match text.galley.job.sections.first().map(|s| s.format.color) {
+            Some(c) if c != Color32::PLACEHOLDER => c,
+            _ => text.fallback_color,
+        }
+    })
 }
 
 /// Same colors as the Meters so a Tray Icon and its Panel card read as one thing.

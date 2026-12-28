@@ -103,8 +103,8 @@ fn offer_box(
         accent(ui)
     };
     egui::Frame::new()
-        .fill(theme::halo(color, 0.12))
-        .stroke(egui::Stroke::new(1.0, theme::halo(color, 0.6)))
+        .fill(theme::faded(color, 0.12))
+        .stroke(egui::Stroke::new(1.0, theme::faded(color, 0.6)))
         .corner_radius(6.0)
         .inner_margin(8.0)
         .show(ui, |ui| {
