@@ -32,15 +32,19 @@ jobs:
       - if: steps.pr.outputs.open == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
       - if: steps.pr.outputs.open == 'true'
         run: |
-          .github/scripts/main_screenshots.sh "$BRANCH" "$RUNNER_TEMP/shots"
+          .github/scripts/main_screenshots.sh "$GITHUB_SHA" "$RUNNER_TEMP/shots"
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git switch -q "$BRANCH"
+          # release-please leaves the branch behind main when a merge changes nothing it writes.
+          git merge -q --no-edit -X ours "$GITHUB_SHA"
           for f in docs/screenshots/*.png; do
             cp "$RUNNER_TEMP/shots/$(basename "$f")" "$f" || echo "::warning file=$f::main no longer renders this picture"
           done
           git add docs/screenshots
           git diff --cached --quiet && exit 0
-          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
-            commit -qm "docs: refresh the README's screenshots"
-          git push -q
+          git commit -qm "docs: refresh the README's screenshots"
+          git push -q origin "$BRANCH"
