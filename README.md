@@ -94,30 +94,22 @@ Pick a Light Theme and a Dark Theme, and the Panel switches between them with Wi
 
 ## Command line
 
-The installer puts `blinkengraphs` on your PATH, and `blinken`, the same command with a shorter name. Start with `blinkengraphs status`, or `blinkengraphs probe example.com` for a live graph in the terminal.
+The installer also puts a command line on your PATH: `blinkengraphs`, or `blinken` for short. It is a program of its own, the same on Windows, macOS and Linux, and works whether or not the app is running. To have it without the app, take `blinkengraphs-cli-…zip` from the [latest release](https://github.com/reconbot/blinkengraphs-win/releases/latest).
 
-<details><summary>Every command</summary>
+`blinkengraphs example.com` checks one site. A target is a name, an address, `host:port` or a pasted link; `gateway` is your router.
 
-| Command | Does |
+| Command | Answers |
 |---|---|
-| `blinkengraphs` | its version and help |
-| `blinkengraphs start` | start the tray, unless it is already running |
-| `blinkengraphs restart` | quit the running tray, whatever its version, and start this one |
-| `blinkengraphs status` | the verdict, each readout and every Link's Probes; `--json` for scripts, as the spec's Verdict record with the rest beside it ([ADR 0043](docs/adr/0043-cli-output-is-the-spec-s-records.md)) |
-| `blinkengraphs watch` | `status` every second until Ctrl+C; `--every S`, `--json` (one object per line) |
-| `blinkengraphs linkcheck` | test routes and pinned sends on each network Link ([research 08](docs/research/08-tailscale.md)) |
-| `blinkengraphs export [PATH]` | stored History as the spec's Export Rows, CSV or JSON Lines (`--format`), filtered by `--since`/`--until` (`24h`, `7d` or a UTC date), `--series GLOB` and `--resolution 5m\|1h\|1d`; `-` writes to stdout |
-| `blinkengraphs series` | each stored series with its resolutions, first and last time and row count; the same filters, and `--json` |
-| `blinkengraphs set --KEY=VALUE` | change settings by dotted key, such as `--appearance.theme.dark=dracula`; `--reset=KEY` restores a default. A running tray applies and saves them |
-| `blinkengraphs get [KEY]` | every setting as TOML, or the ones named; `--json` |
-| `blinkengraphs probe [URL ...]` | a live round-trip graph, as gping draws, above the hops to each Probe, as mtr lists them, with reverse DNS names. A Probe is a spec URL: `icmp://host`, `tcp://host:port`, `dns://host`, `http(s)://…` or `trace://host`; a bare host or `gateway` is ICMP; `?via=Wi-Fi` sends it out that adapter instead of the default route's ([ADR 0040](docs/adr/0040-probe-replaces-ping.md)). Keys add and remove Probes, switch panes and columns, pause, scroll the graph back through what's kept, its figures following ([ADR 0033](docs/adr/0033-ping-scroll-back.md)). `--log FILE` appends each round's spec Result record, with its traced hops, as CSV or JSON Lines, replaying the file's last 24 h (`--memory`) into the graphs first; nothing is written by default. Piped, stdout gets the same records; `--plain` prints lines and, after `--count N` rounds, a report ([ADR 0032](docs/adr/0032-ping-log.md), [ADR 0043](docs/adr/0043-cli-output-is-the-spec-s-records.md)). `[cli.probe]` in config.toml sets its defaults |
-| `blinkengraphs version` | its version and the running tray's |
-| `blinkengraphs update` | install a newer release after asking; `--check` only reports it ([ADR 0028](docs/adr/0028-auto-update.md)) |
-| `blinkengraphs quit` | save and close the tray |
+| `blinkengraphs check [target]` | Is it my network or the target? Measures for 8 to 20 seconds; `--every S` keeps going |
+| `blinkengraphs ping [target]` | How long do pings take? A live graph |
+| `blinkengraphs trace [target]` | Which routers are on the way? A live table |
+| `blinkengraphs domain <target>` | Who runs it, and is the domain in order? Registration, name servers, DNSSEC, certificate, records |
+| `blinkengraphs email <target>` | Does its email work? Mail servers, SPF, DMARC, DKIM, encryption, brand logo |
+| `blinkengraphs services <target>` | What does it run? Tries common ports, so check only a host you may test |
+| `blinkengraphs speed` | Is the connection fast enough? Uses up to 300 MB with Cloudflare |
+| `blinkengraphs probe [URL ...]` | A live graph and hop table of any number of Probes: `icmp://host`, `tcp://host:port`, `dns://host`, `https://…` |
 
-</details>
-
-`blinkengraphs.exe` is the command line; `blinkengraphs-tray.exe` is the app it starts ([ADR 0024](docs/adr/0024-command-line-and-tray.md)), only when asked. If the running app is another version, commands stop and say to run `blinkengraphs restart`, so two versions never share the same history and settings.
+`blinkengraphs help <command>` lists a command's options. `--json` prints records for a script, and `--fail-on warn` or `bad` makes a fault the exit code 3. The [spec](https://github.com/reconbot/blinkengraphs/blob/main/rules/cli.md) has every record and rule.
 
 ## Repositories
 

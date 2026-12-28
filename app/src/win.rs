@@ -42,10 +42,6 @@ enum UiEvent {
     Relaunched,
     /// An installer's Restart Manager, or sign-out, asked the app to close.
     EndSession,
-    /// The command line asked the tray to quit (ADR 0024).
-    Quit,
-    /// The command line's `set`: apply these settings, then say whether they were saved.
-    Apply(Box<Config>, mpsc::Sender<Result<(), String>>),
 }
 
 const SHOW_EVENT: &str = "Local\\blinkengraphs-show\0";
@@ -226,7 +222,6 @@ impl App {
         watch_relaunch(move || relaunch(UiEvent::Relaunched));
         let end = forward(tx.clone(), ctx.clone());
         watch_session_end(move || end(UiEvent::EndSession));
-        let quit = forward(tx.clone(), ctx.clone());
         let f = forward(tx.clone(), ctx.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e| f(UiEvent::Hotkey(e))));
 
@@ -244,19 +239,6 @@ impl App {
         );
         watch_power(engine.commands());
         let served = Arc::new(Mutex::new(config.clone()));
-        let apply = forward(tx.clone(), ctx.clone());
-        serve_cli(
-            engine.shared.clone(),
-            served.clone(),
-            move || quit(UiEvent::Quit),
-            move |c: Config| {
-                let (reply, answer) = mpsc::channel();
-                apply(UiEvent::Apply(Box::new(c), reply));
-                answer
-                    .recv_timeout(Duration::from_secs(10))
-                    .unwrap_or_else(|_| Err("the tray didn't apply it in time".into()))
-            },
-        );
 
         let px = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) }.max(16) as u32;
         let mut menu = Vec::new();
@@ -597,14 +579,9 @@ impl App {
                 UiEvent::Hotkey(_) => {}
                 UiEvent::StripClick => self.toggle(ctx, None),
                 UiEvent::Relaunched => self.show(ctx, None, None),
-                UiEvent::EndSession | UiEvent::Quit => {
+                UiEvent::EndSession => {
                     self.keep_dragged_height(ctx);
                     self.quit()
-                }
-                UiEvent::Apply(c, reply) => {
-                    let dragged = self.config.panel_height;
-                    self.config = *c;
-                    let _ = reply.send(self.config_changed(ctx, dragged));
                 }
             }
         }
@@ -726,7 +703,7 @@ impl App {
         }
     }
 
-    /// Saves and applies `self.config` after Settings or `blinkengraphs set` changed it.
+    /// Saves and applies `self.config` after Settings changed it.
     /// `dragged` is the Panel height before the change.
     fn config_changed(&mut self, ctx: &egui::Context, dragged: Option<f32>) -> Result<(), String> {
         if self.visible && dragged.is_some() && self.config.panel_height.is_none() {
@@ -1063,79 +1040,6 @@ fn watch_relaunch(on_show: impl Fn() + Send + 'static) {
                 return;
             }
             on_show();
-        }
-    });
-}
-
-/// Answers the command line over the pipe (ADR 0024). Without the pipe, which only fails if
-/// another process holds its name, the tray runs on and the command line reports it.
-fn serve_cli(
-    shared: Arc<Mutex<engine::Shared>>,
-    config: Arc<Mutex<Config>>,
-    quit: impl Fn() + Send + Sync + Clone + 'static,
-    apply: impl Fn(Config) -> Result<(), String> + Send + Sync + Clone + 'static,
-) {
-    std::thread::spawn(move || {
-        let me = ipc::Hello::me(ipc::Role::Tray);
-        let r = ipc::pipe::serve(
-            move |file| {
-                let mut w = match file.try_clone() {
-                    Ok(w) => w,
-                    Err(_) => return,
-                };
-                let mut r = std::io::BufReader::new(file);
-                let answered = ipc::serve(&mut r, &mut w, &me, |req| match req {
-                    ipc::Request::Status => {
-                        let config = config.lock().unwrap().clone();
-                        let s = shared.lock().unwrap();
-                        let public = s
-                            .public
-                            .iter()
-                            .flat_map(|[v4, v6]| {
-                                [
-                                    panel::public_line(false, v4).0,
-                                    panel::public_line(true, v6).0,
-                                ]
-                            })
-                            .collect();
-                        ipc::Response::Status(Box::new(meters::status(
-                            &s.history,
-                            &config,
-                            &s.findings,
-                            &s.links,
-                            public,
-                            s.paused,
-                            model::now(),
-                        )))
-                    }
-                    ipc::Request::Quit => ipc::Response::Quitting,
-                    ipc::Request::Get => ipc::Response::Config {
-                        toml: config.lock().unwrap().to_toml(),
-                    },
-                    ipc::Request::Set { set, reset } => {
-                        let keys = set.iter().map(|(k, _)| k.as_str());
-                        let next = update::guard(
-                            update::managed(),
-                            keys.chain(reset.iter().map(String::as_str)),
-                        )
-                        .and_then(|()| config.lock().unwrap().with(set, reset));
-                        match next.and_then(|c| {
-                            let toml = c.to_toml();
-                            apply(c).map(|()| toml)
-                        }) {
-                            Ok(toml) => ipc::Response::Config { toml },
-                            Err(message) => ipc::Response::Error { message },
-                        }
-                    }
-                });
-                if matches!(answered, Ok(true)) {
-                    quit();
-                }
-            },
-            |e| crash_log(&format!("command-line pipe: {e}")),
-        );
-        if let Err(e) = r {
-            crash_log(&format!("command-line pipe unavailable: {e}"));
         }
     });
 }

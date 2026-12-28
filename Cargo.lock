@@ -146,6 +146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aho-corasick"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -491,11 +500,7 @@ version = "8.10.0"
 dependencies = [
  "cli",
  "config",
- "ipc",
- "linkcheck",
  "model",
- "update",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -512,10 +517,9 @@ dependencies = [
  "engine",
  "global-hotkey",
  "history",
- "ipc",
  "meters",
  "model",
- "palette 5.0.0",
+ "palette 5.1.0",
  "panel",
  "render",
  "softbuffer",
@@ -713,17 +717,23 @@ dependencies = [
 
 [[package]]
 name = "cli"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "config",
+ "engine",
  "history",
  "ipc",
+ "lookups",
  "model",
  "probe",
  "ratatui",
  "records",
+ "serde",
  "serde_json",
+ "target",
+ "verdict",
+ "wire",
 ]
 
 [[package]]
@@ -748,8 +758,8 @@ dependencies = [
 
 [[package]]
 name = "collect"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "libc",
  "model",
@@ -817,12 +827,12 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "history",
  "model",
- "palette 5.0.0",
+ "palette 5.1.0",
  "probe",
  "serde",
  "serde_json",
@@ -1332,8 +1342,8 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "engine"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "collect",
  "config",
@@ -1493,8 +1503,8 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "fixtures"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "history",
  "model",
@@ -2157,8 +2167,8 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "history"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "model",
  "records",
@@ -2236,8 +2246,8 @@ dependencies = [
 
 [[package]]
 name = "ipc"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "model",
  "serde",
@@ -2528,17 +2538,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
-name = "linkcheck"
-version = "8.10.0"
-dependencies = [
- "model",
- "probe",
- "serde_json",
- "socket2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2570,6 +2569,19 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lookups"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
+dependencies = [
+ "memchr",
+ "regex",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "unicode-general-category",
+]
 
 [[package]]
 name = "lru"
@@ -2606,8 +2618,8 @@ dependencies = [
 
 [[package]]
 name = "meters"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "config",
  "history",
@@ -2653,8 +2665,8 @@ dependencies = [
 
 [[package]]
 name = "model"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "serde",
 ]
@@ -2759,8 +2771,8 @@ dependencies = [
 
 [[package]]
 name = "netdev"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "libc",
 ]
@@ -3208,8 +3220,8 @@ dependencies = [
 
 [[package]]
 name = "palette"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "model",
  "serde",
@@ -3249,7 +3261,7 @@ dependencies = [
  "history",
  "meters",
  "model",
- "palette 5.0.0",
+ "palette 5.1.0",
  "probe",
  "update",
  "verdict",
@@ -3510,8 +3522,8 @@ checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
 name = "probe"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "libc",
  "model",
@@ -3769,8 +3781,8 @@ dependencies = [
 
 [[package]]
 name = "records"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "serde_json",
 ]
@@ -3813,13 +3825,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-automata"
+version = "0.4.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-syntax",
+]
+
+[[package]]
+name = "regex-syntax"
+version = "0.8.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
 name = "render"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "ab_glyph",
  "model",
- "palette 5.0.0",
+ "palette 5.1.0",
  "tiny-skia 0.11.4",
 ]
 
@@ -4055,7 +4096,7 @@ dependencies = [
  "image",
  "meters",
  "model",
- "palette 5.0.0",
+ "palette 5.1.0",
  "panel",
  "probe",
  "render",
@@ -4526,6 +4567,18 @@ dependencies = [
  "pkg-config",
  "toml 0.8.2",
  "version-compare",
+]
+
+[[package]]
+name = "target"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
+dependencies = [
+ "config",
+ "model",
+ "serde",
+ "serde_json",
+ "verdict",
 ]
 
 [[package]]
@@ -5039,8 +5092,8 @@ dependencies = [
 
 [[package]]
 name = "verdict"
-version = "5.0.0"
-source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.0.0#ea0018e3ff3e3e27f16b85ef0cc513f9a1e9afd3"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
 dependencies = [
  "model",
  "serde",
@@ -5285,6 +5338,15 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
+dependencies = [
+ "rustls-pki-types",
 ]
 
 [[package]]
@@ -5792,6 +5854,23 @@ checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "wire"
+version = "5.1.0"
+source = "git+https://github.com/reconbot/blinkengraphs-rs?tag=v5.1.0#e4fdb255c5704f06c90e5107718f977e793ffe64"
+dependencies = [
+ "flate2",
+ "lookups",
+ "model",
+ "probe",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "webpki-roots",
 ]
 
 [[package]]

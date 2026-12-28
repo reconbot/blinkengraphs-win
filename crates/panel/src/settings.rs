@@ -230,7 +230,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, view: &View, asked: &mut Asked) ->
             if ui
                 .button("Export all…")
                 .on_hover_text(
-                    "Every stored 5-minute, hourly and daily row of every series, as CSV or JSON Lines, wherever you choose. `blinkengraphs export` filters by time, series and resolution",
+                    "Every stored 5-minute, hourly and daily row of every series, as CSV or JSON Lines, wherever you choose",
                 )
                 .clicked()
             {

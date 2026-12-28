@@ -65,10 +65,6 @@ struct Asset {
     size: u64,
 }
 
-/// What `update` and a refused setting say while [`managed`].
-pub const MANAGED: &str =
-    "updates are turned off by policy: DisableUpdates under SOFTWARE\\Policies\\blinkengraphs";
-
 /// An administrator turned updates off (ADR 0029): no check, no offer, no install, and the
 /// `updates` settings locked. Read once, so a policy change applies when the process restarts.
 pub fn managed() -> bool {
@@ -79,15 +75,6 @@ pub fn managed() -> bool {
         #[cfg(not(windows))]
         false
     })
-}
-
-/// Refuses a change to any `updates` setting while `managed`.
-pub fn guard<'a>(managed: bool, keys: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
-    let locked = |k: &str| k.is_empty() || k == "updates" || k.starts_with("updates.");
-    match keys.into_iter().find(|k| locked(k)) {
-        Some(k) if managed => Err(format!("{k}: {MANAGED}")),
-        _ => Ok(()),
-    }
 }
 
 /// The MSI's architecture in its file name.
@@ -462,14 +449,6 @@ mod tests {
         let mut v = serde_json::to_value(offer("7.0.0")).unwrap();
         v.as_object_mut().unwrap().remove("notes");
         assert_eq!(serde_json::from_value::<Offer>(v).unwrap(), offer("7.0.0"));
-    }
-
-    #[test]
-    fn a_managed_install_locks_only_the_updates_settings() {
-        assert!(guard(true, ["updates.check"]).is_err());
-        assert!(guard(true, ["hotkey", "updates"]).is_err());
-        assert!(guard(true, ["hotkey", "updates_x"]).is_ok());
-        assert!(guard(false, ["updates.check"]).is_ok());
     }
 
     #[test]

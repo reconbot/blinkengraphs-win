@@ -108,24 +108,17 @@ jobs:
             $p.ExitCode
           }
           $key = 'HKLM:\SOFTWARE\Policies\blinkengraphs'
-          $cli = "$env:ProgramFiles\blinkengraphs\blinkengraphs.exe"
           function Policy { Get-ItemProperty $key -Name DisableUpdates -ErrorAction SilentlyContinue }
           if ((Msi "/i `"$msi`" MSIINSTALLPERUSER=1 ALLUSERS=2 UPDATES=0") -eq 0) { throw 'a per-user install accepted UPDATES=0' }
           if ((Msi "/i `"$msi`" ALLUSERS=1 UPDATES=0") -ne 0) { Get-Content msi.log -Tail 60; throw 'UPDATES=0 install failed' }
           if ((Policy).DisableUpdates -ne 1) { throw 'UPDATES=0 wrote no DisableUpdates' }
-          $out = & $cli update --check 2>&1 | Out-String
-          if ($LASTEXITCODE -eq 0 -or $out -notmatch 'policy') { throw "update ran under the policy: $out" }
-          & $cli set --updates.check=true 2>$null
-          if ($LASTEXITCODE -eq 0) { throw 'set changed a locked updates setting' }
-          & $cli set --hotkey=Ctrl+Alt+J
-          if ($LASTEXITCODE -ne 0) { throw 'the policy locked a setting outside updates' }
           # A second build has a new ProductCode, so this is a major upgrade without UPDATES.
           if ((Msi "/i `"$next`" ALLUSERS=1") -ne 0) { Get-Content msi.log -Tail 60; throw 'upgrade failed' }
           if ((Policy).DisableUpdates -ne 1) { throw 'the upgrade dropped the policy' }
           if ((Msi "/x `"$next`" ALLUSERS=1") -ne 0) { throw 'uninstall failed' }
           if (Policy) { throw 'uninstall left the policy' }
-          'UPDATES=0: per-user refused, policy written, update and set refused, kept on upgrade, removed on uninstall' | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
-      - name: the command line starts the tray only when asked, reads its status and closes it (ADR 0024)
+          'UPDATES=0: per-user refused, policy written, kept on upgrade, removed on uninstall' | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+      - name: the command line runs by itself, and with the app running (ADR 0055)
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -133,64 +126,26 @@ jobs:
           $scope = 'MSIINSTALLPERUSER=1 ALLUSERS=2'
           $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /norestart /l*v msi.log $scope" -PassThru
           $p.WaitForExit()
-          $cli = "$env:LOCALAPPDATA\Programs\blinkengraphs\blinkengraphs.exe"
-          function Tray { Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue }
+          $dir = "$env:LOCALAPPDATA\Programs\blinkengraphs"
+          $cli = "$dir\blinkengraphs.exe"
           & $cli version
-          $short = Join-Path (Split-Path $cli) 'blinken.exe'
-          & $short version
+          if ($LASTEXITCODE -ne 0) { throw "version exited $LASTEXITCODE" }
+          & "$dir\blinken.exe" version
           if ($LASTEXITCODE -ne 0) { throw "blinken version exited $LASTEXITCODE" }
-          & $cli
-          & $cli status --json 2>$null
-          if ($LASTEXITCODE -ne 1) { throw "status with no tray exited $LASTEXITCODE, not 1" }
-          if (Tray) { throw 'a command other than start started the tray' }
-          & $cli start
-          if ($LASTEXITCODE -ne 0) { Get-Content "$env:APPDATA\blinkengraphs\crash.log" -ErrorAction SilentlyContinue; throw "start exited $LASTEXITCODE" }
-          $first = Tray
-          if (-not $first) { throw 'start did not start the tray' }
-          & $cli start
-          if ($LASTEXITCODE -ne 0) { throw "start with the tray running exited $LASTEXITCODE" }
-          $json = & $cli status --json
-          if ($LASTEXITCODE -ne 0) { throw "status exited $LASTEXITCODE" }
-          $status = $json | ConvertFrom-Json
-          if ($status.sections.Count -ne 5) { throw "status has $($status.sections.Count) sections: $json" }
-          if ($status.record -ne 'verdict') { throw "status --json is not a verdict record: $json" }
-          $text = & $cli status | Out-String
-          @('## blinkengraphs status (CI runner)', '```', $text, '```') | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
-          & $cli set --updates.prereleases=true --appearance.theme.dark=dracula
-          if ($LASTEXITCODE -ne 0) { throw "set exited $LASTEXITCODE" }
-          if ((& $cli get appearance.theme.dark) -ne 'dracula') { throw 'get did not read back what set wrote through the tray' }
-          & $cli set --reset=appearance.theme --reset=updates
-          if ((& $cli get appearance.theme.dark) -ne 'blinkengraphs') { throw 'reset did not restore the default theme' }
-          & $cli set --no.such.setting=1 2>$null
-          if ($LASTEXITCODE -ne 1) { throw "an unknown setting exited $LASTEXITCODE, not 1" }
-          & $cli restart
-          if ($LASTEXITCODE -ne 0) { throw "restart exited $LASTEXITCODE" }
-          $second = Tray
-          if (-not $second -or $second.Id -eq $first.Id) { throw 'restart did not replace the tray' }
-          & $cli quit
-          if ($LASTEXITCODE -ne 0) { throw "quit exited $LASTEXITCODE" }
-          Start-Sleep 1
-          if (Tray) { throw 'quit left the tray running' }
+          & $cli status 2>$null
+          if ($LASTEXITCODE -ne 2) { throw "a command that is gone exited $LASTEXITCODE, not 2" }
           $probe = & $cli probe 127.0.0.1 --count 2 --plain | Out-String
           if ($LASTEXITCODE -ne 0 -or $probe -notmatch 'Loss%') { throw "probe exited $LASTEXITCODE`n$probe" }
-          $out = & $cli probe 127.0.0.1 --count 1 --json | Out-String
+          $out = & $cli ping 127.0.0.1 --count 1 --json | Out-String
           $reply = $out -split "`n" | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.record -eq 'result' }
-          if ($reply.status -ne 'success' -or $reply.probe -ne 'icmp://127.0.0.1') { throw "probe --json wrote no successful result record`n$out" }
-          $log = Join-Path $env:RUNNER_TEMP 'probe.csv'
-          & $cli probe 127.0.0.1 --count 1 --plain --log $log | Out-Null
-          $out = & $cli probe 127.0.0.1 --count 1 --plain --log $log | Out-String
-          if ($out -notmatch '127\.0\.0\.1.*\s2\s') { throw "probe --log replayed nothing`n$out`n$(Get-Content $log)" }
-          # With no tray, set edits config.toml.
-          & $cli set --hotkey=Ctrl+Alt+K
-          if ((& $cli get hotkey) -ne 'Ctrl+Alt+K') { throw 'set without a tray did not change config.toml' }
-          # History is read straight from the file, with no tray running.
-          & $cli series --json
-          if ($LASTEXITCODE -ne 0) { throw "series exited $LASTEXITCODE" }
-          & $cli export - --format jsonl --since 1h
-          if ($LASTEXITCODE -ne 0) { throw "export exited $LASTEXITCODE" }
-          & $cli export
-          if ($LASTEXITCODE -ne 0) { throw "export to a file exited $LASTEXITCODE" }
-          if (-not (Get-ChildItem blinkengraphs-history-*.csv)) { throw 'export wrote no file' }
+          if ($reply.status -ne 'success' -or $reply.probe -ne 'icmp://127.0.0.1') { throw "ping --json wrote no successful result record`n$out" }
+          if (Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue) { throw 'the command line started the app' }
+          $tray = Start-Process "$dir\blinkengraphs-tray.exe" -PassThru
+          $text = & $cli check example.com | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "check exited $LASTEXITCODE`n$text" }
+          @('## blinkengraphs check example.com (CI runner)', '```', $text, '```') | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          if ($tray.HasExited) { Get-Content "$env:APPDATA\blinkengraphs\crash.log" -ErrorAction SilentlyContinue; throw "the app exited on its own (code $($tray.ExitCode))" }
+          $tray | Stop-Process
           $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart $scope" -PassThru
           $p.WaitForExit()
       - name: upgrading from 4.2.1, the last release without a command line, closes its tray
@@ -216,14 +171,9 @@ jobs:
           Start-Sleep 65
           Msi "/i `"$new`" /qn /norestart /l*v msi.log $scope"
           if (-not $before.HasExited) { throw 'upgrade left the 4.2.1 tray running' }
-          # Restart Manager relaunches the old path, now the command line, which no longer starts
-          # the tray; it runs again at sign-in, or now with `start` (ADR 0024).
-          & $cli start
-          if ($LASTEXITCODE -ne 0) { throw "start after the upgrade exited $LASTEXITCODE" }
-          $tray = Get-Process blinkengraphs-tray -ErrorAction SilentlyContinue
-          if (-not $tray) { throw 'start after the upgrade left no tray running' }
-          "upgrade from 4.2.1: closed pid $($before.Id); start ran pid $($tray.Id)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
-          & $cli quit
+          # Restart Manager relaunches the old path, now the command line, which only prints its help.
+          # The app runs again at sign-in, or from the Start menu.
+          "upgrade from 4.2.1: closed pid $($before.Id)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
           Msi "/x `"$new`" /qn /norestart /l*v msi.log $scope"
       - name: build a newer MSI for the upgrade test
         shell: bash
