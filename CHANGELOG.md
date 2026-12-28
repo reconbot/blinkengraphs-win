@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.9.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.4...v8.9.0) (2026-12-28)
+
+
+### Features
+
+* Hacker's text, dots and graph lines glow ([#172](https://github.com/reconbot/blinkengraphs-win/issues/172)) ([aadaf22](https://github.com/reconbot/blinkengraphs-win/commit/aadaf22b89dc1ca66476a26c10e5a114f74763d9))
+
 ## [8.8.4](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.3...v8.8.4) (2026-12-27)
 
 
