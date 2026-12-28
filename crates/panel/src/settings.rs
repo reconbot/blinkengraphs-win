@@ -752,6 +752,17 @@ fn diagnostics(ui: &mut Ui, config: &mut Config, view: &View) {
             },
         );
     });
+    let hosts: Vec<_> = d.reference_hosts.iter().map(|h| h.name.as_str()).collect();
+    if hosts.len() > 1 {
+        ui.label(
+            RichText::new(format!(
+                "Each internet check also runs against {}, whichever it doesn't name, and the Verdict reads the one losing less.",
+                hosts.join(" or ")
+            ))
+            .small()
+            .weak(),
+        );
+    }
     let defaults = config::defaults::get().diagnostics;
     for (i, m) in d.members.iter_mut().enumerate() {
         ui.push_id(("member", i), |ui| {

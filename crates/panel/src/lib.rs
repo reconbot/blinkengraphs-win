@@ -1202,7 +1202,12 @@ fn path_card(ui: &mut Ui, view: &View, config: &Config) -> Option<egui::Rect> {
             path::Kind::Target => config.probe_name(&path.target),
         },
         detail: match s.stat {
-            Some(st) => format!("{}  {:.0}%", rtt(st.rtt_ms), st.loss * 100.0),
+            Some(path::Stat {
+                loss: Some(loss),
+                rtt_ms,
+            }) => format!("{}  {:.0}%", rtt(rtt_ms), loss * 100.0),
+            // The Gateway, when its silence is no loss.
+            Some(_) => "ignores ping".into(),
             None => link.map(|l| l.alias.clone()).unwrap_or_default(),
         },
         color: severity_color(s.severity),
@@ -3023,7 +3028,7 @@ mod tests {
             rule: None,
             domain,
             severity: Severity::Warn,
-            headline: "Sign-in page is blocking the internet".into(),
+            headline: "This network wants you to sign in".into(),
         }];
         let view = |h| View {
             history: h,
@@ -3930,7 +3935,11 @@ mod tests {
     fn the_overview_draws_the_path_it_is_given_and_none_without() {
         let stat = verdict::path::Stat {
             rtt_ms: Some(14.0),
-            loss: 0.0,
+            loss: Some(0.0),
+        };
+        let ignores = verdict::path::Stat {
+            rtt_ms: None,
+            loss: None,
         };
         let stop = |kind, stat| verdict::path::Stop {
             kind,
@@ -3942,6 +3951,7 @@ mod tests {
             target: "icmp://1.1.1.1".parse().unwrap(),
             stops: vec![
                 stop(path::Kind::Device, None),
+                stop(path::Kind::Gateway, Some(ignores)),
                 stop(path::Kind::Target, Some(stat)),
             ],
         };
@@ -3949,6 +3959,7 @@ mod tests {
         let h = overview_of(config::Config::default(), &own, Some(path));
         assert!(h.query_by_label("This PC").is_some());
         assert!(h.query_by_label("14 ms  0%").is_some());
+        assert!(h.query_by_label("ignores ping").is_some());
         let h = overview_of(config::Config::default(), &own, None);
         assert!(h.query_by_label("This PC").is_none());
     }

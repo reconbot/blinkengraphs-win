@@ -13,7 +13,7 @@ blinkengraphs puts live CPU, memory, network, disk and latency graphs in the Win
 </p>
 
 <p align="center">
-  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-overview.png" width="280" alt="The Panel during a provider fault: Gateway OK, 1.1.1.1 losing 23%: ISP problem">
+  <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-isp-loss-overview.png" width="280" alt="The Panel during a provider fault: Your provider is losing 23% of packets">
   &nbsp;
   <img align="top" src="https://raw.githubusercontent.com/reconbot/blinkengraphs-win/ci-screenshots/main/panel-cpu-pinned-overview.png" width="280" alt="The Panel with the CPU pinned at 96%, and the busiest processes">
   &nbsp;
@@ -78,7 +78,7 @@ A portable zip is in the same release; keep its programs together. Every push to
 | Memory | commit charge, paging in from disk | physical, compressed, top processes |
 | Network | download and upload on the adapter in use | per adapter, errors |
 | Disk | active time % | MB/s, response time, queue |
-| Latency | round trip and loss to 1.1.1.1 | checks of your router and Cloudflare by ping, HTTPS and DNS, over IPv4 and IPv6; a sign-in page check; a trace of each hop; and your own Probes |
+| Latency | round trip and loss to 1.1.1.1 | checks of your router, Cloudflare and Google by ping, HTTPS and DNS, over IPv4 and IPv6; a sign-in page check; a trace of each hop; and your own Probes |
 
 Every metric, Probe, interval, color and aggregate is configurable. Settings live in `%APPDATA%\blinkengraphs\config.toml`, and the Settings tab edits them live. History is `history-10.db` in the same folder.
 
