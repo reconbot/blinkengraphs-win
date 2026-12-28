@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.10.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.9.0...v8.10.0) (2026-12-28)
+
+
+### Features
+
+* the spec's plain Verdict, judged by two hosts ([#174](https://github.com/reconbot/blinkengraphs-win/issues/174)) ([8e0da71](https://github.com/reconbot/blinkengraphs-win/commit/8e0da716ff0b9768e9f8c7c47bea2d059aecc3d2))
+
 ## [8.9.0](https://github.com/reconbot/blinkengraphs-win/compare/v8.8.4...v8.9.0) (2026-12-28)
 
 
